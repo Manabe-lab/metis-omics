@@ -13,14 +13,14 @@ st.set_page_config(page_title="Data File Browser", page_icon="📁", layout="wid
 st.title("📁 Data File Browser")
 
 st.markdown("""
-サーバー上のデータファイルを閲覧・管理できます。ディレクトリによってアクセス権限が異なります。
+Browse and manage data files on the server. Access permissions vary by directory.
 """)
 
 # Define directories with their permissions
 DIRECTORIES = {
     "cellxgene-data (Read Only)": {
         "path": "/path/to/data",
-        "description": "cellxgeneで公開されているデータ。閲覧とダウンロードのみ可能。",
+        "description": "Data published on cellxgene. Browsing and downloading only.",
         "can_download": True,
         "can_upload": False,
         "can_new_folder": False,
@@ -28,7 +28,7 @@ DIRECTORIES = {
     },
     "cellxgene Upload": {
         "path": "/path/to/data",
-        "description": "cellxgene用のデータアップロードフォルダ。ファイルのアップロード、フォルダ作成、削除が可能。",
+        "description": "Data upload folder for cellxgene. Upload files, create folders, and delete are available.",
         "can_download": True,
         "can_upload": True,
         "can_new_folder": True,
@@ -36,7 +36,7 @@ DIRECTORIES = {
     },
     "SCALA Personal Folders": {
         "path": "/path/to/data",
-        "description": "SCALA用の個人フォルダ。ファイルのアップロード、フォルダ作成、削除が可能。",
+        "description": "Personal folders for SCALA. Upload files, create folders, and delete are available.",
         "can_download": True,
         "can_upload": True,
         "can_new_folder": True,
@@ -46,7 +46,7 @@ DIRECTORIES = {
 
 # Directory selection
 selected_dir = st.selectbox(
-    "ディレクトリを選択:",
+    "Select directory:",
     options=list(DIRECTORIES.keys()),
     key="selected_directory"
 )
@@ -84,7 +84,7 @@ st.divider()
 
 # Check if directory exists
 if not os.path.exists(base_path):
-    st.error(f"❌ ディレクトリが存在しません: {base_path}")
+    st.error(f"Directory does not exist: {base_path}")
     st.stop()
 
 # ========================================
@@ -105,10 +105,10 @@ try:
         show_preview=False,
     )
 except FileNotFoundError as e:
-    st.error(f"❌ ファイルアクセスエラー: 壊れたシンボリックリンクがあります。")
+    st.error(f"File access error: There is a broken symbolic link.")
     event = None
 except Exception as e:
-    st.error(f"❌ エラー: {str(e)}")
+    st.error(f"Error: {str(e)}")
     event = None
 
 st.divider()
@@ -139,7 +139,7 @@ if selected_file_path and os.path.exists(selected_file_path):
     file_size = os.path.getsize(selected_file_path) if not selected_is_dir else 0
     size_str = f"{file_size / (1024*1024):.1f} MB" if file_size > 0 else "Directory"
 
-    st.success(f"選択中: **{selected_file_name}** ({size_str})")
+    st.success(f"Selected: **{selected_file_name}** ({size_str})")
 
     col1, col2 = st.columns(2)
 
@@ -147,16 +147,16 @@ if selected_file_path and os.path.exists(selected_file_path):
     with col1:
         if dir_config["can_download"] and not selected_is_dir:
             if file_size > 500 * 1024 * 1024:
-                st.warning("⚠️ 大きなファイルです。ダウンロードに時間がかかります。")
+                st.warning("This is a large file. Download may take some time.")
 
             # Two-step download to avoid loading file on every selection
-            if st.button("📥 ダウンロード準備", key="prepare_download_btn"):
+            if st.button("Prepare Download", key="prepare_download_btn"):
                 st.session_state.ready_to_download = selected_file_path
 
             if st.session_state.get('ready_to_download') == selected_file_path:
                 with open(selected_file_path, 'rb') as f:
                     st.download_button(
-                        label="📥 ダウンロード実行",
+                        label="Execute Download",
                         data=f,
                         file_name=selected_file_name,
                         key="download_btn"
@@ -165,30 +165,30 @@ if selected_file_path and os.path.exists(selected_file_path):
     # Delete button
     with col2:
         if dir_config["can_delete"]:
-            if st.button("🗑️ 削除", key="delete_btn", type="secondary"):
+            if st.button("Delete", key="delete_btn", type="secondary"):
                 st.session_state.confirm_delete = selected_file_path
 
             if st.session_state.get('confirm_delete') == selected_file_path:
-                st.warning(f"本当に削除しますか？ **{selected_file_name}**")
+                st.warning(f"Are you sure you want to delete? **{selected_file_name}**")
                 col_yes, col_no = st.columns(2)
                 with col_yes:
-                    if st.button("はい、削除する", key="confirm_yes", type="primary"):
+                    if st.button("Yes, delete", key="confirm_yes", type="primary"):
                         try:
                             if selected_is_dir:
                                 shutil.rmtree(selected_file_path)
                             else:
                                 os.remove(selected_file_path)
-                            st.success(f"✓ 削除しました: {selected_file_name}")
+                            st.success(f"Deleted: {selected_file_name}")
                             st.session_state.confirm_delete = None
                             st.rerun()
                         except Exception as e:
-                            st.error(f"削除エラー: {e}")
+                            st.error(f"Delete error: {e}")
                 with col_no:
-                    if st.button("キャンセル", key="confirm_no"):
+                    if st.button("Cancel", key="confirm_no"):
                         st.session_state.confirm_delete = None
                         st.rerun()
 else:
-    st.info("👆 ファイルを選択してください")
+    st.info("Please select a file")
 
 st.divider()
 
@@ -209,39 +209,39 @@ if dir_config["can_upload"]:
 
         # Show relative path (or "root" if it's the base path)
         if upload_dir == base_path:
-            st.info(f"アップロード先: **ルートディレクトリ**")
+            st.info(f"Upload destination: **Root directory**")
         else:
-            st.info(f"アップロード先: **{os.path.relpath(upload_dir, base_path)}/**")
+            st.info(f"Upload destination: **{os.path.relpath(upload_dir, base_path)}/**")
     else:
         upload_dir = base_path
-        st.info(f"アップロード先: **ルートディレクトリ**（ファイル/フォルダを選択すると変更できます）")
+        st.info(f"Upload destination: **Root directory** (Select a file/folder to change)")
 
     uploaded_file = st.file_uploader(
-        "ファイルを選択",
+        "Select file",
         key="file_uploader",
-        help="アップロードするファイルを選択してください"
+        help="Select a file to upload"
     )
 
     if uploaded_file is not None:
         dest_path = os.path.join(upload_dir, uploaded_file.name)
 
         if os.path.exists(dest_path):
-            st.warning(f"⚠️ 同名ファイルが存在します: {uploaded_file.name}")
-            overwrite = st.checkbox("上書きする", key="overwrite_check")
+            st.warning(f"A file with the same name already exists: {uploaded_file.name}")
+            overwrite = st.checkbox("Overwrite", key="overwrite_check")
         else:
             overwrite = True
 
-        if st.button("📤 アップロード実行", key="upload_btn", type="primary"):
+        if st.button("Execute Upload", key="upload_btn", type="primary"):
             if overwrite:
                 try:
                     with open(dest_path, 'wb') as f:
                         f.write(uploaded_file.getbuffer())
-                    st.success(f"✓ アップロード完了: {uploaded_file.name}")
+                    st.success(f"Upload complete: {uploaded_file.name}")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"アップロードエラー: {e}")
+                    st.error(f"Upload error: {e}")
             else:
-                st.error("上書きを許可してください")
+                st.error("Please allow overwrite")
 
 # ========================================
 # New Folder Section
@@ -260,32 +260,32 @@ if dir_config["can_new_folder"]:
 
         # Show relative path (or "root" if it's the base path)
         if parent_dir == base_path:
-            st.info(f"作成先: **ルートディレクトリ**")
+            st.info(f"Create in: **Root directory**")
         else:
-            st.info(f"作成先: **{os.path.relpath(parent_dir, base_path)}/** 内")
+            st.info(f"Create in: **{os.path.relpath(parent_dir, base_path)}/**")
     else:
         parent_dir = base_path
-        st.info(f"作成先: **ルートディレクトリ**（ファイル/フォルダを選択すると変更できます）")
+        st.info(f"Create in: **Root directory** (Select a file/folder to change)")
 
-    new_folder_name = st.text_input("フォルダ名", key="new_folder_name")
+    new_folder_name = st.text_input("Folder name", key="new_folder_name")
 
-    if st.button("📁 フォルダ作成", key="create_folder_btn"):
+    if st.button("Create Folder", key="create_folder_btn"):
         if new_folder_name:
             # Sanitize folder name
             safe_name = "".join(c for c in new_folder_name if c.isalnum() or c in ('_', '-', '.', ' '))
             new_folder_path = os.path.join(parent_dir, safe_name)
 
             if os.path.exists(new_folder_path):
-                st.error(f"同名のフォルダが既に存在します: {safe_name}")
+                st.error(f"A folder with the same name already exists: {safe_name}")
             else:
                 try:
                     os.makedirs(new_folder_path)
-                    st.success(f"✓ フォルダを作成しました: {safe_name}")
+                    st.success(f"Folder created: {safe_name}")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"フォルダ作成エラー: {e}")
+                    st.error(f"Folder creation error: {e}")
         else:
-            st.error("フォルダ名を入力してください")
+            st.error("Please enter a folder name")
 
 # Show event details (for debugging)
 if event is not None:
