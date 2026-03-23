@@ -5,8 +5,9 @@ import subprocess
 import multiprocessing
 import zipfile
 from functools import reduce
+from pathlib import Path
 
-ROOT_DIR = '/path/to/data'
+ROOT_DIR = str(Path.home() / 'sftp-data' / 'METIS_data')
 
 def get_directory_structure(rootdir):
     dir_structure = {}

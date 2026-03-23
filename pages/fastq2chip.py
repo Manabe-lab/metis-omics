@@ -367,7 +367,7 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
 
     if lab_ngs_available:
         save_to_lab = st.checkbox(
-            "Save to lab_NGS (shared storage)",
+            "Save to shared storage",
             value=default_save_to_lab,
             key=f"{key_prefix}_save_to_lab",
         )
@@ -385,9 +385,9 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
         # Display current path
         rel = os.path.relpath(current_path, LAB_NGS_BASE)
         if rel == ".":
-            st.markdown("📁 **lab_NGS/**")
+            st.markdown("📁 **shared_storage/**")
         else:
-            st.markdown(f"📁 **lab_NGS/{rel}/**")
+            st.markdown(f"📁 **shared_storage/{rel}/**")
 
         # Folder tree display
         if current_path != LAB_NGS_BASE:
@@ -551,7 +551,7 @@ with tab_sftp:
 
     remote_dir = st.text_input(
         "Remote directory path",
-        value=st.session_state.get("chip_sftp_remote_dir", "/path/to/remote"),
+        value=st.session_state.get("chip_sftp_remote_dir", "/data/sequencing"),
         key="chip_remote_dir_input",
     )
 
