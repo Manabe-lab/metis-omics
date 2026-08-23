@@ -475,6 +475,7 @@ pg = st.navigation({
         st.Page("pages/sccoda_analysis.py", title="scCODA compositional analysis"),
         st.Page("pages/add_metadata.py", title="Add metadata to h5ad"),
         st.Page("pages/celltypist.py", title="CellTypist annotation"),
+        st.Page("pages/singleR.py", title="SingleR annotation"),
         st.Page("pages/compass_analysis.py", title="COMPASS metabolic analysis"),
         st.Page("pages/compass_postprocess.py", title="COMPASS postprocess"),
         st.Page("pages/scFEA_analysis.py", title="scFEA metabolic analysis"),
