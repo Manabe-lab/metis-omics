@@ -180,7 +180,8 @@ if uploaded_file is not None:
     data_source = st.selectbox(
         "Expression matrix to use",
         options=source_options,
-        help="SingleR uses within-cell gene ranks, so results are robust to normalization. "
+        help="Log-normalized data is the first choice. SingleR uses within-cell gene ranks, "
+             "so raw counts give nearly identical results — but never use scaled (z-scored) data. "
              "Use the matrix covering the most genes (often raw.X if X is subset to HVGs)."
     )
 
