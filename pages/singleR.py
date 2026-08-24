@@ -170,33 +170,65 @@ def get_expression_matrix(adata, source):
     return mat, list(features)
 
 
-# Reference selection (main area)
-st.markdown("### Reference Selection")
+# Main content
+st.markdown("### Upload Data")
 
-col1, col2 = st.columns([2, 1])
-with col2:
-    species_filter = st.multiselect(
-        "Filter by species",
-        options=['Human', 'Mouse'],
-        default=['Human', 'Mouse']
-    )
+uploaded_file = st.file_uploader(
+    "Upload h5ad file (AnnData format)",
+    type=['h5ad'],
+    help="Upload a single-cell RNA-seq dataset in h5ad format. "
+         "SingleR ranks genes within each cell, so raw or log-normalized counts both work."
+)
 
-ref_options = [name for name, (sp_name, _) in CELLDEX_REFS.items() if sp_name in species_filter]
+if uploaded_file is not None:
+    with st.spinner("Loading data..."):
+        file_bytes = uploaded_file.getvalue()
+        file_hash = get_file_hash(file_bytes)
+        adata = read_h5ad_cached(file_bytes, file_hash)
 
-if not ref_options:
-    st.warning("No reference matches the species filter.")
-    st.stop()
+    st.success(f"Loaded: {adata.n_obs} cells x {adata.n_vars} genes")
 
-with col1:
-    selected_ref = st.selectbox(
-        "Select reference",
-        options=ref_options,
-        format_func=lambda x: f"{x} ({CELLDEX_REFS[x][0]})"
-    )
-    st.caption(CELLDEX_REFS[selected_ref][1])
+    detected_species = detect_species_from_genes(adata)
 
-with st.expander("📖 How to choose a reference"):
-    st.markdown("""
+    col1, col2 = st.columns(2)
+    with col1:
+        st.markdown("**Cell metadata columns:**")
+        st.write(list(adata.obs.columns))
+    with col2:
+        st.markdown("**Available embeddings:**")
+        st.write(list(adata.obsm.keys()) if adata.obsm else "None")
+
+    st.info(f"**Detected species from gene names:** {detected_species}")
+
+    # Reference selection — filtered by the detected species (override possible)
+    st.markdown("### Reference Selection")
+
+    col1, col2 = st.columns([2, 1])
+    with col2:
+        species_filter = st.multiselect(
+            "Filter by species",
+            options=['Human', 'Mouse'],
+            default=[detected_species],
+            key=f"species_filter_{file_hash}",
+            help="Auto-set from the detected species. Add the other species to override."
+        )
+
+    ref_options = [name for name, (sp_name, _) in CELLDEX_REFS.items() if sp_name in species_filter]
+
+    if not ref_options:
+        st.warning("No reference matches the species filter.")
+        st.stop()
+
+    with col1:
+        selected_ref = st.selectbox(
+            "Select reference",
+            options=ref_options,
+            format_func=lambda x: f"{x} ({CELLDEX_REFS[x][0]})"
+        )
+        st.caption(CELLDEX_REFS[selected_ref][1])
+
+    with st.expander("📖 How to choose a reference"):
+        st.markdown("""
 SingleR is a reference-based method: each cell is assigned the label of the most
 correlated profile in the selected reference, so **the choice of reference determines
 the label vocabulary and the quality of the annotation**.
@@ -222,8 +254,13 @@ Guidelines:
   for subtypes of interest. label.ont gives Cell Ontology IDs for programmatic use.
 """)
 
-col1, col2 = st.columns(2)
-with col1:
+    ref_species = CELLDEX_REFS[selected_ref][0]
+    if detected_species != ref_species:
+        st.warning(
+            f"⚠️ Species mismatch: data looks like **{detected_species}** but the selected "
+            f"reference ({selected_ref}) is **{ref_species}**. Gene symbols will not match."
+        )
+
     label_level = st.selectbox(
         "Label granularity",
         options=['label.main', 'label.fine', 'label.ont'],
@@ -231,53 +268,16 @@ with col1:
         help="'label.main': broad cell types. 'label.fine': fine-grained subtypes. 'label.ont': Cell Ontology IDs."
     )
 
-with st.expander("Advanced parameters"):
-    quantile = st.slider(
-        "Correlation quantile", min_value=0.5, max_value=1.0, value=0.8, step=0.05,
-        help="Per-label score = this quantile of correlations to that label's reference samples (SingleR default: 0.8)"
-    )
-    fine_tune = st.checkbox(
-        "Fine-tuning", value=True,
-        help="Iteratively re-score cells among top labels using their marker genes (SingleR default: on)"
-    )
-    num_threads = st.number_input("Threads", min_value=1, max_value=16, value=4)
-
-# Main content
-st.markdown("### Upload Data")
-
-uploaded_file = st.file_uploader(
-    "Upload h5ad file (AnnData format)",
-    type=['h5ad'],
-    help="Upload a single-cell RNA-seq dataset in h5ad format. "
-         "SingleR ranks genes within each cell, so raw or log-normalized counts both work."
-)
-
-if uploaded_file is not None:
-    with st.spinner("Loading data..."):
-        file_bytes = uploaded_file.getvalue()
-        file_hash = get_file_hash(file_bytes)
-        adata = read_h5ad_cached(file_bytes, file_hash)
-
-    st.success(f"Loaded: {adata.n_obs} cells x {adata.n_vars} genes")
-
-    detected_species = detect_species_from_genes(adata)
-    ref_species = CELLDEX_REFS[selected_ref][0]
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("**Cell metadata columns:**")
-        st.write(list(adata.obs.columns))
-    with col2:
-        st.markdown("**Available embeddings:**")
-        st.write(list(adata.obsm.keys()) if adata.obsm else "None")
-
-    st.info(f"**Detected species from gene names:** {detected_species}")
-    if detected_species != ref_species:
-        st.warning(
-            f"⚠️ Species mismatch: data looks like **{detected_species}** but the selected "
-            f"reference ({selected_ref}) is **{ref_species}**. Gene symbols will not match — "
-            f"select a {detected_species} reference in the sidebar."
+    with st.expander("Advanced parameters"):
+        quantile = st.slider(
+            "Correlation quantile", min_value=0.5, max_value=1.0, value=0.8, step=0.05,
+            help="Per-label score = this quantile of correlations to that label's reference samples (SingleR default: 0.8)"
         )
+        fine_tune = st.checkbox(
+            "Fine-tuning", value=True,
+            help="Iteratively re-score cells among top labels using their marker genes (SingleR default: on)"
+        )
+        num_threads = st.number_input("Threads", min_value=1, max_value=16, value=4)
 
     # Data source selection
     st.markdown("### Annotation Settings")
