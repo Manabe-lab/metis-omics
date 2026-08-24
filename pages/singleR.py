@@ -98,6 +98,27 @@ def detect_species_from_genes(adata):
         return 'Human' if upper_count > len(genes) / 2 else 'Mouse'
 
 
+def aggregate_by_cluster(mat, clusters):
+    """Sum expression across cells per cluster (genes x clusters).
+
+    Mirrors R SingleR's clusters= mode, which classifies per-cluster profiles
+    aggregated with scrapper::aggregateAcrossCells (sums). Ranking within a
+    profile is identical for sums and means, so results match R.
+    """
+    cats = pd.Categorical(clusters)
+    indicator = sp.csr_matrix(
+        (np.ones(len(cats)), (np.arange(len(cats)), cats.codes)),
+        shape=(len(cats), len(cats.categories))
+    )
+    agg = mat @ indicator
+    if sp.issparse(agg):
+        agg = agg.tocsc()
+        agg.sort_indices()
+    else:
+        agg = np.asarray(agg)
+    return agg, [str(c) for c in cats.categories]
+
+
 def get_expression_matrix(adata, source):
     """Return (genes x cells matrix, feature names) for the selected data source"""
     if source == 'X':
@@ -208,7 +229,31 @@ if uploaded_file is not None:
              "Use the matrix covering the most genes (often raw.X if X is subset to HVGs)."
     )
 
-    analysis_key = f"{file_hash}_{selected_ref}_{label_level}_{quantile}_{fine_tune}_{data_source}"
+    # Annotation level: per cell, or one label per cluster
+    level = st.radio(
+        "Annotation level",
+        options=["Each cell", "Each cluster"],
+        horizontal=True,
+        help="'Each cluster' sums expression per cluster and assigns one label per cluster "
+             "(same as R SingleR's clusters= mode). Faster and less noisy; per-cell mode "
+             "can reveal heterogeneity within clusters."
+    )
+    cluster_col = None
+    if level == "Each cluster":
+        cat_cols = [c for c in adata.obs.columns
+                    if adata.obs[c].dtype.name in ('category', 'object')
+                    or adata.obs[c].dtype.kind in 'iu']
+        if not cat_cols:
+            st.error("No categorical metadata column found for clusters.")
+            st.stop()
+        default_col = next((c for c in ['leiden', 'louvain', 'seurat_clusters'] if c in cat_cols), cat_cols[0])
+        cluster_col = st.selectbox(
+            "Cluster column",
+            options=cat_cols,
+            index=cat_cols.index(default_col)
+        )
+
+    analysis_key = f"{file_hash}_{selected_ref}_{label_level}_{quantile}_{fine_tune}_{data_source}_{level}_{cluster_col}"
 
     if st.button("Run SingleR", type="primary"):
         try:
@@ -218,6 +263,11 @@ if uploaded_file is not None:
             with st.spinner("Running SingleR annotation..."):
                 start_time = time.time()
                 mat, features = get_expression_matrix(adata, data_source)
+                if level == "Each cluster":
+                    cluster_values = adata.obs[cluster_col].astype(str)
+                    mat, profile_names = aggregate_by_cluster(mat, cluster_values)
+                else:
+                    profile_names = list(adata.obs_names)
                 results = singler.annotate_single(
                     test_data=mat,
                     test_features=features,
@@ -228,18 +278,35 @@ if uploaded_file is not None:
                 )
                 elapsed = time.time() - start_time
 
-            labels = list(results.get_column("best"))
-            delta = np.asarray(results.get_column("delta"))
+            profile_labels = list(results.get_column("best"))
+            profile_delta = np.asarray(results.get_column("delta"))
             scores_bf = results.get_column("scores")
             scores_df = pd.DataFrame(
                 {name: scores_bf.get_column(name) for name in scores_bf.get_column_names()},
-                index=adata.obs_names
+                index=profile_names
             )
+
+            if level == "Each cluster":
+                label_map = dict(zip(profile_names, profile_labels))
+                delta_map = dict(zip(profile_names, profile_delta))
+                labels = [label_map[c] for c in cluster_values]
+                delta = np.array([delta_map[c] for c in cluster_values])
+                cluster_table = pd.DataFrame({
+                    'Cluster': profile_names,
+                    'SingleR label': profile_labels,
+                    'Delta': np.round(profile_delta, 3),
+                    'Cells': [int((cluster_values == c).sum()) for c in profile_names],
+                })
+            else:
+                labels = profile_labels
+                delta = profile_delta
+                cluster_table = None
 
             st.session_state['singler_key'] = analysis_key
             st.session_state['singler_labels'] = labels
             st.session_state['singler_delta'] = delta
             st.session_state['singler_scores'] = scores_df
+            st.session_state['singler_cluster_table'] = cluster_table
             st.session_state['singler_elapsed'] = elapsed
 
         except Exception as e:
@@ -254,6 +321,7 @@ if uploaded_file is not None:
         labels = st.session_state['singler_labels']
         delta = st.session_state['singler_delta']
         scores_df = st.session_state['singler_scores']
+        cluster_table = st.session_state.get('singler_cluster_table')
         elapsed = st.session_state.get('singler_elapsed', 0)
 
         adata.obs['singler_labels'] = pd.Categorical(labels)
@@ -262,6 +330,10 @@ if uploaded_file is not None:
         st.success(f"Annotation completed in {elapsed:.1f} seconds")
 
         st.markdown("### Results Summary")
+
+        if cluster_table is not None:
+            st.markdown("**Cluster assignments:**")
+            st.dataframe(cluster_table, hide_index=True)
         cell_counts = adata.obs['singler_labels'].value_counts()
 
         col1, col2 = st.columns([1, 2])
