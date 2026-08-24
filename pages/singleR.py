@@ -55,7 +55,30 @@ def read_h5ad_cached(_file_bytes, file_hash):
 
 @st.cache_resource
 def fetch_reference_cached(ref_name):
-    """Fetch a celldex reference (downloaded once, then cached on disk and in memory)"""
+    """Fetch a celldex reference (downloaded once, then cached on disk and in memory).
+
+    The download runs in a throwaway subprocess with a timeout so that a stalled
+    download fails visibly instead of deadlocking the streamlit process; the
+    in-process fetch afterwards is a pure disk-cache hit.
+    """
+    import subprocess
+    import sys
+    code = (
+        "import celldex; "
+        f"celldex.fetch_reference({ref_name!r}, {CELLDEX_VERSION!r}, realize_assays=False)"
+    )
+    try:
+        subprocess.run([sys.executable, "-c", code], timeout=600, check=True,
+                       capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Downloading reference '{ref_name}' timed out after 10 minutes. "
+            "Check the network connection and try again."
+        )
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(
+            f"Reference download failed: {(e.stderr or '')[-500:]}"
+        )
     return celldex.fetch_reference(ref_name, CELLDEX_VERSION, realize_assays=True)
 
 
