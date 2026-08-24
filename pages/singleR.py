@@ -54,7 +54,7 @@ def read_h5ad_cached(_file_bytes, file_hash):
 
 
 def run_singler_worker(mat, features, ref_name, label_level, quantile, fine_tune,
-                       num_threads, timeout=1800):
+                       num_threads, timeout=3600):
     """Run SingleR annotation in a separate worker process.
 
     The singlepp C++ classification deadlocks when called inside the streamlit
@@ -265,7 +265,9 @@ Guidelines:
         "Label granularity",
         options=['label.main', 'label.fine', 'label.ont'],
         index=0,
-        help="'label.main': broad cell types. 'label.fine': fine-grained subtypes. 'label.ont': Cell Ontology IDs."
+        help="'label.main': broad cell types. 'label.fine': fine-grained subtypes. 'label.ont': Cell Ontology IDs. "
+             "label.fine/ont are ~20-30x slower than label.main in per-cell mode "
+             "(fine-tuning iterates over many more labels) — use cluster mode or label.main first."
     )
 
     with st.expander("Advanced parameters"):
@@ -277,7 +279,7 @@ Guidelines:
             "Fine-tuning", value=True,
             help="Iteratively re-score cells among top labels using their marker genes (SingleR default: on)"
         )
-        num_threads = st.number_input("Threads", min_value=1, max_value=16, value=4)
+        num_threads = st.number_input("Threads", min_value=1, max_value=32, value=8)
 
     # Data source selection
     st.markdown("### Annotation Settings")
