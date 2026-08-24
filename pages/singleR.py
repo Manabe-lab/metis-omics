@@ -170,14 +170,16 @@ def get_expression_matrix(adata, source):
     return mat, list(features)
 
 
-# Sidebar: reference selection
-st.sidebar.header("Reference Selection")
+# Reference selection (main area)
+st.markdown("### Reference Selection")
 
-species_filter = st.sidebar.multiselect(
-    "Filter by species",
-    options=['Human', 'Mouse'],
-    default=['Human', 'Mouse']
-)
+col1, col2 = st.columns([2, 1])
+with col2:
+    species_filter = st.multiselect(
+        "Filter by species",
+        options=['Human', 'Mouse'],
+        default=['Human', 'Mouse']
+    )
 
 ref_options = [name for name, (sp_name, _) in CELLDEX_REFS.items() if sp_name in species_filter]
 
@@ -185,32 +187,60 @@ if not ref_options:
     st.warning("No reference matches the species filter.")
     st.stop()
 
-selected_ref = st.sidebar.selectbox(
-    "Select reference",
-    options=ref_options,
-    format_func=lambda x: f"{x} ({CELLDEX_REFS[x][0]})"
-)
-st.sidebar.caption(CELLDEX_REFS[selected_ref][1])
+with col1:
+    selected_ref = st.selectbox(
+        "Select reference",
+        options=ref_options,
+        format_func=lambda x: f"{x} ({CELLDEX_REFS[x][0]})"
+    )
+    st.caption(CELLDEX_REFS[selected_ref][1])
 
-label_level = st.sidebar.selectbox(
-    "Label granularity",
-    options=['label.main', 'label.fine', 'label.ont'],
-    index=0,
-    help="'label.main': broad cell types. 'label.fine': fine-grained subtypes. 'label.ont': Cell Ontology IDs."
-)
+with st.expander("📖 How to choose a reference"):
+    st.markdown("""
+SingleR is a reference-based method: each cell is assigned the label of the most
+correlated profile in the selected reference, so **the choice of reference determines
+the label vocabulary and the quality of the annotation**.
 
-st.sidebar.markdown("---")
-st.sidebar.header("Parameters")
+| Reference | Species | Best for |
+|---|---|---|
+| **immgen** | Mouse | Immune cells — finest immune subset labels |
+| **mouse_rnaseq** | Mouse | General mouse tissues (brain, stroma, mixed organs) |
+| **hpca** (Human Primary Cell Atlas) | Human | General human tissues — good first choice |
+| **blueprint_encode** | Human | Immune + stromal cells, clean broad labels |
+| **dice** | Human | Immune cells (largest sample count) |
+| **monaco_immune** | Human | PBMC / blood |
+| **novershtern_hematopoietic** | Human | Hematopoietic / bone marrow |
 
-quantile = st.sidebar.slider(
-    "Correlation quantile", min_value=0.5, max_value=1.0, value=0.8, step=0.05,
-    help="Per-label score = this quantile of correlations to that label's reference samples (SingleR default: 0.8)"
-)
-fine_tune = st.sidebar.checkbox(
-    "Fine-tuning", value=True,
-    help="Iteratively re-score cells among top labels using their marker genes (SingleR default: on)"
-)
-num_threads = st.sidebar.number_input("Threads", min_value=1, max_value=16, value=4)
+Guidelines:
+- **Match the species** of your data — with a mismatched species, gene symbols do not
+  intersect and results are meaningless (the page warns if a mismatch is detected).
+- **Match the tissue**: mouse immune → immgen; mouse other/mixed tissue → mouse_rnaseq;
+  human general → hpca; human blood/immune → monaco_immune or dice.
+- When in doubt, **run two references and compare** the agreement — consistent labels
+  across references are more trustworthy.
+- Label granularity: start with **label.main** (broad types), then use label.fine
+  for subtypes of interest. label.ont gives Cell Ontology IDs for programmatic use.
+""")
+
+col1, col2 = st.columns(2)
+with col1:
+    label_level = st.selectbox(
+        "Label granularity",
+        options=['label.main', 'label.fine', 'label.ont'],
+        index=0,
+        help="'label.main': broad cell types. 'label.fine': fine-grained subtypes. 'label.ont': Cell Ontology IDs."
+    )
+
+with st.expander("Advanced parameters"):
+    quantile = st.slider(
+        "Correlation quantile", min_value=0.5, max_value=1.0, value=0.8, step=0.05,
+        help="Per-label score = this quantile of correlations to that label's reference samples (SingleR default: 0.8)"
+    )
+    fine_tune = st.checkbox(
+        "Fine-tuning", value=True,
+        help="Iteratively re-score cells among top labels using their marker genes (SingleR default: on)"
+    )
+    num_threads = st.number_input("Threads", min_value=1, max_value=16, value=4)
 
 # Main content
 st.markdown("### Upload Data")
