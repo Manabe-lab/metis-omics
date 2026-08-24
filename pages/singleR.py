@@ -4,15 +4,15 @@ import pandas as pd
 import numpy as np
 import scipy.sparse as sp
 import os
+import json
 import hashlib
 import tempfile
-import time
 import matplotlib.pyplot as plt
 
-import singler
-import celldex
-
 st.set_page_config(page_title="SingleR", page_icon="🔬")
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(SCRIPT_DIR)
 
 st.markdown("## SingleR - Reference-Based Cell Type Annotation")
 st.markdown("""
@@ -53,33 +53,67 @@ def read_h5ad_cached(_file_bytes, file_hash):
     return adata
 
 
-@st.cache_resource
-def fetch_reference_cached(ref_name):
-    """Fetch a celldex reference (downloaded once, then cached on disk and in memory).
+def run_singler_worker(mat, features, ref_name, label_level, quantile, fine_tune,
+                       num_threads, timeout=1800):
+    """Run SingleR annotation in a separate worker process.
 
-    The download runs in a throwaway subprocess with a timeout so that a stalled
-    download fails visibly instead of deadlocking the streamlit process; the
-    in-process fetch afterwards is a pure disk-cache hit.
+    The singlepp C++ classification deadlocks when called inside the streamlit
+    process (all threads futex-wait, 0% CPU) while completing in seconds in a
+    fresh process, so the computation is delegated to singler_worker.py. This
+    also bounds the runtime: a hung worker is killed at the timeout instead of
+    freezing the app forever.
+
+    Returns (labels, delta, scores_df_columns, elapsed).
     """
     import subprocess
     import sys
-    code = (
-        "import celldex; "
-        f"celldex.fetch_reference({ref_name!r}, {CELLDEX_VERSION!r}, realize_assays=False)"
-    )
+    workdir = tempfile.mkdtemp(prefix="singler_")
     try:
-        subprocess.run([sys.executable, "-c", code], timeout=600, check=True,
-                       capture_output=True, text=True)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(
-            f"Downloading reference '{ref_name}' timed out after 10 minutes. "
-            "Check the network connection and try again."
-        )
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(
-            f"Reference download failed: {(e.stderr or '')[-500:]}"
-        )
-    return celldex.fetch_reference(ref_name, CELLDEX_VERSION, realize_assays=True)
+        if sp.issparse(mat):
+            matrix_path = os.path.join(workdir, "matrix.npz")
+            sp.save_npz(matrix_path, mat.tocsc())
+            is_sparse = True
+        else:
+            matrix_path = os.path.join(workdir, "matrix.npy")
+            np.save(matrix_path, np.asarray(mat))
+            is_sparse = False
+        features_path = os.path.join(workdir, "features.json")
+        with open(features_path, "w") as f:
+            json.dump(list(features), f)
+        out_prefix = os.path.join(workdir, "out")
+        cfg = {
+            "matrix_path": matrix_path, "sparse": is_sparse,
+            "features_path": features_path,
+            "ref_name": ref_name, "celldex_version": CELLDEX_VERSION,
+            "label_level": label_level, "quantile": quantile,
+            "fine_tune": fine_tune, "num_threads": int(num_threads),
+            "out_prefix": out_prefix,
+        }
+        cfg_path = os.path.join(workdir, "config.json")
+        with open(cfg_path, "w") as f:
+            json.dump(cfg, f)
+
+        worker = os.path.join(BASE_DIR, "singler_worker.py")
+        try:
+            proc = subprocess.run([sys.executable, worker, cfg_path],
+                                  timeout=timeout, capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"SingleR worker timed out after {timeout // 60} minutes and was killed. "
+                "Try cluster-level annotation or label.main for large datasets."
+            )
+        if proc.returncode != 0:
+            raise RuntimeError(f"SingleR worker failed: {(proc.stderr or '')[-800:]}")
+
+        with open(out_prefix + "_result.json") as f:
+            result = json.load(f)
+        npz = np.load(out_prefix + "_scores.npz", allow_pickle=True)
+        scores_cols = {str(n): npz["scores"][:, i]
+                       for i, n in enumerate(npz["label_names"])}
+        return result["labels"], np.array(result["delta"]), scores_cols, result["elapsed"]
+    finally:
+        import shutil
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def detect_species_from_genes(adata):
@@ -257,34 +291,19 @@ if uploaded_file is not None:
 
     if st.button("Run SingleR", type="primary"):
         try:
-            with st.spinner(f"Fetching reference {selected_ref} (cached after first download)..."):
-                ref = fetch_reference_cached(selected_ref)
-
-            with st.spinner("Running SingleR annotation..."):
-                start_time = time.time()
+            with st.spinner("Running SingleR annotation (in worker process)..."):
                 mat, features = get_expression_matrix(adata, data_source)
                 if level == "Each cluster":
                     cluster_values = adata.obs[cluster_col].astype(str)
                     mat, profile_names = aggregate_by_cluster(mat, cluster_values)
                 else:
                     profile_names = list(adata.obs_names)
-                results = singler.annotate_single(
-                    test_data=mat,
-                    test_features=features,
-                    ref_data=ref,
-                    ref_labels=label_level,
-                    classify_args={'quantile': quantile, 'use_fine_tune': fine_tune},
-                    num_threads=int(num_threads),
+                profile_labels, profile_delta, scores_cols, elapsed = run_singler_worker(
+                    mat, features, selected_ref, label_level,
+                    quantile, fine_tune, num_threads
                 )
-                elapsed = time.time() - start_time
 
-            profile_labels = list(results.get_column("best"))
-            profile_delta = np.asarray(results.get_column("delta"))
-            scores_bf = results.get_column("scores")
-            scores_df = pd.DataFrame(
-                {name: scores_bf.get_column(name) for name in scores_bf.get_column_names()},
-                index=profile_names
-            )
+            scores_df = pd.DataFrame(scores_cols, index=profile_names)
 
             if level == "Each cluster":
                 label_map = dict(zip(profile_names, profile_labels))
