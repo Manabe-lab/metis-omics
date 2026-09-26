@@ -16,7 +16,7 @@ st.set_page_config(page_title="CellTypist", page_icon="🔬")
 
 # Set custom model directory (relative to streamlit directory)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_DIR = os.path.dirname(SCRIPT_DIR)  # /home/user/streamlit
+BASE_DIR = os.path.dirname(SCRIPT_DIR)
 MODEL_DIR = os.path.join(BASE_DIR, "db", "celltypist", "data", "models")
 
 st.markdown("## CellTypist - Automated Cell Type Annotation")
@@ -91,6 +91,16 @@ def run_celltypist(_adata, model_name, mode='best match', majority_voting=True, 
 st.sidebar.header("Model Selection")
 
 model_df = get_model_list()
+
+# If cached result was empty but models now exist, clear cache and retry
+if model_df.empty and os.path.exists(MODEL_DIR) and any(
+        f.endswith('.pkl') for f in os.listdir(MODEL_DIR)):
+    get_model_list.clear()
+    model_df = get_model_list()
+
+if model_df.empty:
+    st.warning("No model files found. Please place .pkl files in `db/celltypist/data/models/`.")
+    st.stop()
 
 # Species filter
 species_filter = st.sidebar.multiselect(
@@ -191,11 +201,11 @@ if uploaded_file is not None:
             help="Convert human gene names to mouse orthologs. Recommended when analyzing mouse data with human-trained models."
         )
         if convert_to_mouse:
-            st.warning("⚠️ Cross-species results should be interpreted with caution.")
+            st.warning("Cross-species results should be interpreted with caution.")
     else:
         convert_to_mouse = False
         if detected_species == 'Mouse':
-            st.success("✓ Mouse model selected for mouse data")
+            st.success("Mouse model selected for mouse data")
 
     # PCA selection for majority voting
     pca_keys = [k for k in adata.obsm.keys() if 'pca' in k.lower()]
@@ -277,7 +287,7 @@ if uploaded_file is not None:
         majority_voting = st.session_state.get('celltypist_majority', True)
 
         if convert_to_mouse:
-            st.success(f"Annotation completed in {elapsed:.1f} seconds (Human→Mouse converted)")
+            st.success(f"Annotation completed in {elapsed:.1f} seconds (Human to Mouse converted)")
         else:
             st.success(f"Annotation completed in {elapsed:.1f} seconds")
 
@@ -424,6 +434,6 @@ else:
 # Footer
 st.markdown("---")
 st.markdown("""
-**Reference:** Domínguez Conde, C., et al. (2022). Cross-tissue immune cell analysis reveals tissue-specific
+**Reference:** Dominguez Conde, C., et al. (2022). Cross-tissue immune cell analysis reveals tissue-specific
 features in humans. Science, 376(6594), eabl5197.
 """)
