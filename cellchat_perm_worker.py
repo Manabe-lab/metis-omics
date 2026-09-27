@@ -295,7 +295,7 @@ def run_pipeline(job_dir, config, logger):
     n_cpus = config["n_cpus"]
     use_gpu = config.get("use_gpu", False)
     gpu_precision = config.get("gpu_precision", False)
-    do_every_deg = config.get("do_every_deg", True)
+    do_every_deg = config.get("do_every_deg", False)
     union_mode = config.get("union_mode", "individual")
     population_size = config.get("population_size", False)
     fun_type = config.get("fun_type", "triMean")
@@ -415,12 +415,14 @@ def run_pipeline(job_dir, config, logger):
     # calls so they match the actual DEG step.
     # NOTE: R CellChat identifyOverExpressedGenes uses thresh.pc=0 by default
     # (expr_prop is a Python-specific Hill function floor, NOT the DE pct
-    # threshold). thresh.fc=0 by default. Use job_config-supplied
-    # de_thresh_pc / de_thresh_fc if provided, else R-standard 0.
+    # threshold). thresh.fc=0 by default. Use the config-supplied
+    # de_thresh_pc / de_thresh_fc if provided, else the R-standard 0.
+    # Confirmed against R CellChat 2.1.2's identifyOverExpressedGenes,
+    # where thresh.pc = 0 and thresh.fc = 0 (2026-09).
     deg_params = {
         "thresh_p": thresh_p,
-        "thresh_pct": job_config.get("de_thresh_pc", 0),
-        "thresh_fc": job_config.get("de_thresh_fc", 0),
+        "thresh_pct": config.get("de_thresh_pc", 0),
+        "thresh_fc": config.get("de_thresh_fc", 0),
         "min_cells": min_cells,
     }
     perm_results = run_permutation_cellchat(

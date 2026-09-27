@@ -176,7 +176,7 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
                         cofactor_input,
                         resource,
                         cell_types, n_perm=100, n_jobs=4,
-                        use_gpu=False, gpu_precision=True, hybrid_mode=True, do_every_deg=True,
+                        use_gpu=False, gpu_precision=True, hybrid_mode=True, do_every_deg=False,
                         union_mode="individual",feature_list_g1=None, feature_list_g2=None, r_patcher=False,
                         deg_params=None, **kwargs):
     # GPU initialization: gpu_precision is a bool
@@ -322,7 +322,7 @@ def run_permutation_batch_gpu(
     cell_types, n1, permutation,
     use_gpu=False,
     gpu_precision=True,
-    do_every_deg=True,
+    do_every_deg=False,
     union_mode="individual",
     deg_params=None,
     r_patcher=False,
@@ -3047,8 +3047,31 @@ def render_analysis_tab():
                             help="Number of permutations for statistical testing"
                         )
                         
-                        do_every_deg = st.checkbox("Calc DEG every premutation step?", value = True,
-                            help="Recomputes DEGs for every permutation. If unchecked, all computations use the genes from the first DEG analysis. Faithfully reproducing CellChat's permutation procedure requires recomputing DEGs every time.")
+                        do_every_deg = st.checkbox(
+                            "Calc DEG every permutation step?", value=False,
+                            help=(
+                                "**This setting changes which null hypothesis you are testing. "
+                                "The default is off, which follows R CellChat.**\n\n"
+                                "**Off (default, recommended)** - the genes and L-R pairs settled by the "
+                                "initial DEG analysis are held fixed; each permutation only reshuffles the "
+                                "cluster labels of cells and recomputes the communication probability.\n"
+                                "- Null hypothesis: for this fixed set of L-R pairs, the association between "
+                                "cluster label and expression is random.\n"
+                                "- This is the procedure in R CellChat 2.1.2's computeCommunProb: it never "
+                                "calls identifyOverExpressedGenes inside the permutation loop, and the L-R set "
+                                "(nLR) is settled before it. **Use this if you want to compare against R.**\n\n"
+                                "**On** - DEGs are recomputed for every permutation, so the gene set is rebuilt "
+                                "each time.\n"
+                                "- Null hypothesis: the output of the whole analysis procedure, gene selection "
+                                "included, is random.\n"
+                                "- Folding the variability of gene selection into the null makes the test more "
+                                "conservative (p-values tend to be larger).\n"
+                                "- It is **not the published CellChat method, so its p-values are not directly "
+                                "comparable with R CellChat's.**\n"
+                                "- It also takes considerably longer, since DEGs are computed per permutation.\n\n"
+                                "Either way, the permutation DEG thresholds are kept identical to the observed "
+                                "run (thresh.pc=0 / thresh.fc=0, the R defaults)."
+                            ))
 
                         if do_every_deg:
                             union_mode  = st.radio(
