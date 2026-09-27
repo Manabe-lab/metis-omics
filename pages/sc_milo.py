@@ -19,6 +19,79 @@ st.set_page_config(page_title="Milo DA Analysis", page_icon="📍", layout="wide
 st.title("Milo Differential Abundance Analysis")
 st.caption("Perform neighborhood-level differential abundance analysis (pertpy).")
 
+with st.expander("📖 What does Milo tell you? / How it differs from scCODA and Propeller", expanded=False):
+    st.markdown("""
+**Milo detects differences in abundance (cell numbers) between groups.** It does **not** look at
+differential gene expression.
+
+## What makes Milo different
+
+- **Unit of testing**: **KNN neighborhoods** (~30 cells each), not clusters
+- **Test**: a GLM (edgeR / pyDESeq2) on the sample x condition counts in each neighborhood
+- **Multiple testing**: **SpatialFDR**, which accounts for the overlap between adjacent
+  neighborhoods and is usually more accurate here than plain BH
+- **Strength**: because it does not depend on cluster boundaries, it picks up
+  **continuous shifts in abundance, rare populations and sub-cluster changes**
+
+### Questions Milo suits
+- "Which cell subsets changed in number between conditions?"
+- "I want to see continuous change without carving the data into clusters"
+- "I want to catch condition-dependent changes in a rare population"
+
+### Questions Milo does not suit
+- "Did gene X change between treated and control?" -> Pseudobulk DEA / memento DE
+- "What are the marker genes?" -> Marker gene analysis / Spectra
+
+---
+
+## How it differs from scCODA and Propeller
+
+All three ask whether population numbers or proportions changed, but **the unit of testing and
+the statistics differ**:
+
+| | **Milo** | **scCODA** | **Propeller** |
+|---|---|---|---|
+| Unit of testing | **KNN neighborhood** (no clusters needed) | cell type (cluster label) | cell type (cluster label) |
+| Statistics | edgeR / pyDESeq2 GLM | **Bayesian hierarchical Dirichlet-multinomial** | transformed proportions (arcsin/logit) + **limma empirical Bayes** |
+| Significance | SpatialFDR + logFC | **inclusion probability >= 0.95** (not a p-value) | moderated t/F + BH-FDR |
+| Multiple testing | SpatialFDR (accounts for adjacent neighborhoods) | not needed (Bayesian) | BH, per cluster |
+| Reference | not needed | **a reference cell type is required** | not needed |
+| Compositional constraint | implicit (count form) | **modelled explicitly** (sum-to-one via DM) | independent per-cluster tests (constraint ignored) |
+| Small samples | 3 or more samples recommended | very robust (Bayesian + sparsity prior) | very robust (variance shrinkage across cell types) |
+| Rare populations | picked up at neighborhood level | DM can be unstable for rare types | handled via the logit transform |
+
+---
+
+## Which to use
+
+| Question / situation | Recommended |
+|---|---|
+| Look for abundance changes without trusting the clustering | **Milo** (this app) |
+| Rigorous compositional change relative to a reference cell type | **scCODA** (`sccoda_analysis.py`) |
+| Test proportions per cluster, stable with few samples | **Propeller** (an option in `analyze_freq.py`) |
+| Joint compositional model over all populations | Dirichlet regression (`analyze_freq.py`) |
+
+## A combined workflow
+
+```
+1. Use Milo to find neighborhood-level changes without clustering
+   -> map the neighborhoods of interest back to cell types via your annotation
+2. Re-check at cluster level with Propeller (analyze_freq), which is stable thanks to
+   variance shrinkage
+   -> if you need a stricter compositional assessment
+3. Re-evaluate with scCODA against a reference cell type
+```
+
+Going the other way is just as common: start cluster-based with Propeller or scCODA, then use
+Milo to inspect sub-clusters when a cluster behaves oddly.
+
+---
+
+**References**: Dann et al. *Nature Biotechnology* 2022 (Milo) /
+Büttner et al. *Nature Communications* 2021 (scCODA) /
+Phipson et al. *Bioinformatics* 2022 (Propeller)
+""")
+
 # Check pertpy availability (cached to avoid slow reimport of JAX ecosystem)
 @st.cache_resource
 def _load_pertpy_milo():

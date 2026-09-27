@@ -130,8 +130,7 @@ st.title("deepTools Heatmap / Profile")
 st.markdown(
     "BAM/bigWig + peak BED → `computeMatrix` → `plotHeatmap` / `plotProfile`\n\n"
     "A tool for visually validating peak calling results. "
-    "Displays the signal distribution around peak centers (or across whole regions) "
-    "as heatmaps and profile plots."
+    "Displays the signal distribution around peak centers (or across whole regions) as heatmaps and profile plots."
 )
 
 tab_run, tab_monitor = st.tabs(["Configuration & Run", "Job Monitor"])

@@ -390,8 +390,8 @@ if df is not None:
     # Convert to float - typo correction
     df = df.astype(float)
 
-    if not float.is_integer(df.iloc[:,0].sum()*1000):
-        st.markdown("# It is likely that your data are normalized. Please upload unnormalized raw count data.")
+    if (df.iloc[:50,:2] % 1 != 0).any().any():
+        st.warning("Data contains non-integer values. If this is Salmon output, fractional counts are expected and will be rounded. If this is normalized data (TPM, FPKM, etc.), please upload unnormalized raw counts instead.")
 
     df = df.round(0)
 

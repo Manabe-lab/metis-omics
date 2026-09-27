@@ -354,8 +354,24 @@ are a good starting point if you are not sure which tool you need.
 - **anthropic** - Powers the optional in-app AI assistant (app navigation help and parameter advice); requires `ANTHROPIC_API_KEY`
 
 ### External / non-pip dependencies
-- **MEME Suite (`tomtom` on PATH)** - Required by the Motif Re-annotation (Tomtom) page and the Motif → TF Inference Pipeline; install the MEME Suite separately and ensure `tomtom` is reachable on PATH.
-- **pyVIA** - The PyVIA analysis page runs pyVIA in its own dedicated conda environment (not the main app environment) due to dependency conflicts; see the pyVIA page for setup instructions.
+
+These are command-line tools the background workers invoke. Each must be reachable on
+`PATH` unless noted otherwise.
+
+- **MEME Suite** (`tomtom`, `streme`) - motif comparison and de-novo motif discovery, used by the Motif Re-annotation page, the Motif → TF Inference Pipeline and the STREME page.
+- **IDR** (`idr`) - irreproducible discovery rate analysis for replicate peak sets.
+- **samtools**, **bedtools**, **deepTools** (`bamCoverage`, `computeMatrix`, `plotHeatmap`) - BAM/BED manipulation, coverage tracks and signal heatmaps.
+- **Homer** (`findPeaks`, `annotatePeaks.pl`, `makeTagDirectory`, …) - peak calling, annotation and motif analysis. Set `HOMER_ANN_DIR` if its annotation files live outside the Homer installation.
+- **MACS3**, **GoPeaks**, **SEACR**, **Omnipeak**, **LanceOtron** - the peak callers offered by the Peak Calling pages.
+- **ChromHMM** (Java jar) and a **JRE** - chromatin state segmentation.
+- **STAR**, **Salmon**, **Cell Ranger** - alignment and quantification in the FASTQ pipelines. Point `CELLRANGER_REF_DIR` at your reference bundles.
+- **Velocyto** - spliced/unspliced counting; override its location with `METIS_VELOCYTO_BIN`.
+- **R** with the Bioconductor packages the DE and single-cell pages call through rpy2 (DESeq2, edgeR, limma, sva, RUVSeq, isva, propeller, DirichletReg, aPEAR, WebGestaltR, CellChat, nichenetr, …).
+
+Several pages run a tool in its **own conda environment** rather than the main app
+environment, because of dependency conflicts: pyVIA, UniTVelo, noSpliceVelo, RegVelo,
+CellOracle, TFvelo and scFEA. Each page shows the interpreter path it will use and lets
+you change it; the defaults follow `~/anaconda3/envs/<name>_env/bin/python`.
 
 ## License
 

@@ -153,8 +153,7 @@ with tab_run:
         min_value=0.0, max_value=1.0, value=0.01, step=0.01,
         help="Top n fraction of peaks based on total signal within peaks. "
              "Ignored when a control file is used.")
-    st.caption("**Recommended thresholds** (without control): "
-               "narrow marks (e.g. H3K27ac) → **0.01**, "
+    st.caption("**Recommended thresholds** (without control): narrow marks (e.g. H3K27ac) → **0.01**, "
                "broad marks (e.g. H3K27me3) → **0.1** "
                "(Abbasova et al., *Nat Commun* 2025; stringent mode)")
     st.markdown("---")
@@ -207,21 +206,17 @@ with tab_run:
             "SEACR Normalization", ["norm", "non"],
             help=("**norm** (recommended): Scales the control (IgG) background "
                   "to the target. Default recommended by the SEACR README and "
-                  "its authors. Correct choice for raw (non-normalized) "
-                  "bedgraphs + IgG."
+                  "its authors. Correct choice for raw (non-normalized) bedgraphs + IgG."
                   "  \n**non**: Use only when target and IgG are already "
                   "normalized to each other, e.g. via spike-in (including when "
-                  "'Normalization of bedgraphs' above was applied to both). "
-                  "Using non with raw bedgraphs + sparse IgG can cause "
-                  "over-calling (documented in SEACR issue #2)."))
+                  "'Normalization of bedgraphs' above was applied to both). Using non "
+                  "with raw bedgraphs + sparse IgG can cause over-calling (documented in SEACR issue #2)."))
 
     mode = st.radio("Mode", ["stringent", "relaxed"],
-                    help=("**stringent** (recommended): Best for CUT&Tag data; "
-                          "maintains high precision (>75%). Systematically "
-                          "validated in Abbasova et al. (Nat Commun 2025)."
-                          "  \n**relaxed**: For exploratory analysis or "
-                          "recovering weak candidate peaks. Precision drops, so "
-                          "not recommended for final peak sets."))
+                    help=("**stringent** (recommended): Best for CUT&Tag data; maintains high "
+                          "precision (>75%). Systematically validated in Abbasova et al. (Nat Commun 2025)."
+                          "  \n**relaxed**: For exploratory analysis or recovering weak candidate peaks. "
+                          "Precision drops, so not recommended for final peak sets."))
 
     peak_extension = st.number_input(
         "Peak extension constant", min_value=0.0, max_value=1.0,
@@ -232,8 +227,7 @@ with tab_run:
 
     # --- Blacklist ---
     st.markdown("##### Blacklist")
-    st.caption("Peaks overlapping blacklist regions are removed after "
-               "peak calling.")
+    st.caption("Peaks overlapping blacklist regions are removed after peak calling.")
     _BL_DIR = os.path.join(_STREAMLIT_DIR, "db", "blacklist")
     _BL_TYPES = ["CUT&RUN", "ENCODEv2", "ATAC+ENCODEv2", "ENCODEv1",
                  "ATAC (mitoblacklist)", "None"]
