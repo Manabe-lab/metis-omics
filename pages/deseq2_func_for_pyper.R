@@ -13,7 +13,7 @@ dds <- suppressMessages(DESeq(dds))
 }
 
 calc_dds_batch <- function(cts, coldata, r_batch ) {
-dds <- DESeqDataSetFromMatrix(countData = round(cts), # エラーが出るためroundを追加した
+dds <- DESeqDataSetFromMatrix(countData = round(cts), # round() added because this errors out otherwise
 							  colData = coldata,
 							  design= ~batch + condition)
 dds <- suppressMessages(DESeq(dds))
@@ -21,10 +21,10 @@ dds <- suppressMessages(DESeq(dds))
 }
 
 make_coldata <- function(cts, condition, batch, ref_group){
-coldata <- data.frame(factor(condition) )# conditionのデータフレームを作る
+coldata <- data.frame(factor(condition) )# build a data frame of the condition
 rownames(coldata) <- colnames(cts)
 colnames(coldata) <-'condition'
-# cellをつける
+# attach the cell name
 coldata['cell'] <- colnames(cts)
 if (batch[1] != 'No batch') {
 	coldata['batch'] <- batch
@@ -46,7 +46,7 @@ unshrunk_table <- data.frame(assay(rld))
 
 row_name <-rownames(res_table)
 
-# combinationsの組み合わせを計算
+# compute the combinations
 comb <- combn(x=levels(coldata[["condition"]]),m=2)
 ncomb <-  dim(comb)[2]
 
@@ -57,9 +57,9 @@ for (i in c(1: ncomb)) {
 		var1 <- comb[,i][2]
 		var2 <- comb[,i][1]
 
-			if (deseq2) { # deseq2のオリジナル表記
+			if (deseq2) { # DESeq2's original notation
 				comp_name <- str_replace(i, pattern="condition_", replacement="")
-				} else { # homer的に逆転
+				} else { # reversed, Homer style
 				comp_name <- paste(var2, var1, sep="_vs_")
 				}
 
@@ -70,8 +70,8 @@ for (i in c(1: ncomb)) {
 
 			cat('Filter Threshold: ')
 			cat(metadata(res)$filterThreshold)
-			# contrastを使うとapeglmが使えなくなる。
-			# 改善法はhttp://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
+			# apeglm cannot be used together with contrast.
+			# See http://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
 
 			resLFC <- suppressMessages(lfcShrink(dds, contrast=c("condition", var1, var2), res=res, type = 'ashr'))
 			res_table[paste(comp_name, 'log2FC',sep='.')] <- resLFC['log2FoldChange'][[1]]
@@ -110,7 +110,7 @@ if (class(svseq) == "try-error") {
 	cat("!!!!svseq error. nSV is set as 2.\n")
 	svn <- 2
 } else {
-svn <- svseq$n.sv # SVAでの変数の数)}
+svn <- svseq$n.sv # number of surrogate variables from SVA)}
 }
 
 cat("\n")
@@ -122,7 +122,7 @@ sva_pre_res <- Hmisc::llist(svn, dat, mod, mod0)
 calc_svseq <- function(sva_pre_res, coldata, dds, return_res, type) {
 n.sv <- sva_pre_res$svn
 svseq <- try(svaseq(sva_pre_res$dat, sva_pre_res$mod, sva_pre_res$mod0, n.sv))
-# エラーがないときだけ処理
+# only proceed when there is no error
 if (class(svseq) == "try-error") {
 	cat('SVA error. Skip this step.\n\n\n')
 	devoff()
@@ -149,7 +149,7 @@ for (i in 1:n.sv){
 design(ddssva) <- as.formula(paste(paste("~", paste(factors, collapse=" + ")), "+ condition", collapse = ''))
 
 ddssva <- suppressMessages(DESeq(ddssva))
-# 全ての条件について表示する
+# display all conditions
 res_table = return_res$res_table
 unshrunk_table = return_res$unshrunk_table
 sink("SVA_output.txt")
@@ -159,9 +159,9 @@ for (i in c(1: ncomb)) {
 		var1 <- comb[,i][2]
 		var2 <- comb[,i][1]
 
-			if (deseq2) { # deseq2のオリジナル表記
+			if (deseq2) { # DESeq2's original notation
 				comp_name <- str_replace(i, pattern="condition_", replacement="")
-				} else { # homer的に逆転
+				} else { # reversed, Homer style
 				comp_name <- paste(var2, var1, sep="_vs_")
 				comp_name <- paste('SVA1', comp_name, sep = '_')
 				}
@@ -171,8 +171,8 @@ for (i in c(1: ncomb)) {
 
 			print(summary(res))
 			res <- results(ddssva, contrast=c("condition", var1, var2), independentFiltering = independentFiltering)
-			# contrastを使うとapeglmが使えなくなる。
-			# 改善法はhttp://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
+			# apeglm cannot be used together with contrast.
+			# See http://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
 			resLFC <- suppressMessages(lfcShrink(ddssva, contrast=c("condition", var1, var2), res=res, type = type))
 			res_table[paste(comp_name, 'log2FC',sep='.')] <- resLFC['log2FoldChange'][[1]]
 			unshrunk_table[paste(comp_name, 'log2FC',sep='.')] <- res['log2FoldChange'][[1]]
