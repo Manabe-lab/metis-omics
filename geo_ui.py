@@ -141,8 +141,7 @@ def geo_source_ui(key_prefix, default_dir, assay_label="bulk RNA-seq"):
         and all(re.fullmatch(r"[A-Za-z0-9_\-]+", n or "") for n in names)
     )
     if not names_valid:
-        st.error("sample_name values are duplicated or contain invalid characters "
-                 "(alphanumeric, _ and - only).")
+        st.error("sample_name values are duplicated or contain invalid characters (alphanumeric, _ and - only).")
 
     # Disk estimate (bulk downloads everything at once)
     sel_runs = [r for g in selected for r in samples[g]]
@@ -165,8 +164,7 @@ def geo_source_ui(key_prefix, default_dir, assay_label="bulk RNA-seq"):
         f"Free {_format_size(free_bytes)}"
     )
     if need_bytes > free_bytes:
-        st.error("Not enough free disk space. Reduce the number of samples or "
-                 "change the destination folder.")
+        st.error("Not enough free disk space. Reduce the number of samples or change the destination folder.")
         return None, meta["accession"], meta["taxon"]
     if not names_valid:
         return None, meta["accession"], meta["taxon"]

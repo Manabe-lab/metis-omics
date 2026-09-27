@@ -22,7 +22,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helper_func import server_file_browser  # noqa: E402
+from helper_func import server_file_tree_browser  # noqa: E402
 
 st.set_page_config(page_title="Super-Enhancer (ROSE2)", page_icon="🌟", layout="wide")
 st.title("🌟 Super-Enhancer detection (ROSE2)")
@@ -104,12 +104,12 @@ with tab_run:
         help="MACS / Homer / SEACR peak BED can be passed as-is. Minimum 3 columns (chr, start, end)",
     )
 
-    bam_path = server_file_browser(
+    bam_path = server_file_tree_browser(
         label="Signal BAM (for ranking, e.g. H3K27ac/BRD4)",
         file_extensions=(".bam",), key_prefix="se_signal_bam",
         multiple=False,
     )
-    control_bam_path = server_file_browser(
+    control_bam_path = server_file_tree_browser(
         label="Control BAM (optional, IgG/Input, background subtraction)",
         file_extensions=(".bam",), key_prefix="se_control_bam",
         multiple=False,

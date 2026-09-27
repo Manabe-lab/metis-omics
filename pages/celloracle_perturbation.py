@@ -232,8 +232,7 @@ if not obsm_keys:
 # Step 2: Build GRN
 # ---------------------------------------------------------------------------
 st.header("Step 2: Build cluster-specific GRN")
-st.caption("GRN inference (get_links) is a heavy computation (minutes or more). "
-           "Once done, the Step 3 perturbation is fast.")
+st.caption("GRN inference (get_links) is a heavy computation (minutes or more). Once done, the Step 3 perturbation is fast.")
 
 c1, c2, c3 = st.columns(3)
 with c1:
@@ -504,8 +503,7 @@ def perturbation_step():
     def _show(res):
         st.subheader("Simulated shift (grid vector field)")
         st.image(res["flow_png"], use_container_width=True)
-        st.caption("Arrows show where each grid point moves after the perturbation. "
-                   "Flow away from a lineage = that TF is required to maintain that lineage.")
+        st.caption("Arrows show where each grid point moves after the perturbation. Flow away from a lineage = that TF is required to maintain that lineage.")
         st.subheader("Simulated vs randomized background")
         st.image(res["rand_png"], use_container_width=True)
         if res.get("quiver_png") and os.path.exists(res["quiver_png"]):

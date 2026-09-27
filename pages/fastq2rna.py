@@ -435,8 +435,7 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
             convert_bam = st.checkbox(
                 "Keep sorted BAM", value=True,
                 key=f"{key_prefix}_bam",
-                help="Keep the sorted BAM (+index) as an output. Always created when "
-                     "generating a bigWig.",
+                help="Keep the sorted BAM (+index) as an output. Always created when generating a bigWig.",
             )
             if make_bigwig:
                 convert_bam = True  # bigWig requires a BAM
@@ -588,8 +587,7 @@ def submit_job(config, force=False):
         _ld = config.get("local_dir") or ""
         if (not _ld or not os.path.isabs(_ld)
                 or os.path.realpath(_ld.rstrip("/")) == os.path.realpath(LAB_NGS_BASE)):
-            st.error("The save directory is not set. Please select or create a "
-                      "subfolder rather than the shared storage root.")
+            st.error("The save directory is not set. Please select or create a subfolder rather than the shared storage root.")
             return None
 
     job_id = str(int(time.time()))

@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import zipfile
 import io
+from helper_func import (server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 def install_r_packages():
     """Install required R packages"""
@@ -220,6 +222,13 @@ The handling of mixed cases (where only one of the two PCCs exceeds test_cor) di
         return
 
     uploaded_file = st.file_uploader("Choose AUC_per_cell.txt", type="txt", key='auc_file')
+    if uploaded_file is None:
+        _p = server_file_tree_browser(
+            label="Or select from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=('.txt',),
+            key_prefix="csi_auc", multiple=False)
+        if _p:
+            uploaded_file = ServerUploadedFile(_p)
 
     if uploaded_file is not None:
         try:

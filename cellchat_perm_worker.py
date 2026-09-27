@@ -402,7 +402,7 @@ def run_pipeline(job_dir, config, logger):
         "raw_use": True,
         "population_size": population_size,
         "nboot": 100,
-        "seed": 12345,
+        "seed": 4,  # Item C: match R CellChat's default seed.use = 4L
         "key_added": "cellchat_res",
         "trim": trim,
         "apply_pval_filter": apply_pval_filter,
@@ -411,6 +411,18 @@ def run_pipeline(job_dir, config, logger):
 
     cell_types = cell_list
 
+    # Item F: pass user-specified DEG thresholds into per-permutation DEG
+    # calls so they match the actual DEG step.
+    # NOTE: R CellChat identifyOverExpressedGenes uses thresh.pc=0 by default
+    # (expr_prop is a Python-specific Hill function floor, NOT the DE pct
+    # threshold). thresh.fc=0 by default. Use job_config-supplied
+    # de_thresh_pc / de_thresh_fc if provided, else R-standard 0.
+    deg_params = {
+        "thresh_p": thresh_p,
+        "thresh_pct": job_config.get("de_thresh_pc", 0),
+        "thresh_fc": job_config.get("de_thresh_fc", 0),
+        "min_cells": min_cells,
+    }
     perm_results = run_permutation_cellchat(
         adata1_filtered=adata1_filtered,
         adata2_filtered=adata2_filtered,
@@ -430,6 +442,7 @@ def run_pipeline(job_dir, config, logger):
         feature_list_g1=list(feature_list_g1) if union_mode == "individual" else None,
         feature_list_g2=list(feature_list_g2) if union_mode == "individual" else None,
         r_patcher=r_patcher,
+        deg_params=deg_params,
         **cellchat_params,
     )
 
