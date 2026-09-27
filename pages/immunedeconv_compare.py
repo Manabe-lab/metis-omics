@@ -247,8 +247,7 @@ selected = st.multiselect(
     _options,
     default=_default_keys,
     format_func=lambda k: f"{_label_by_key[k]}  ·  {_type_by_key[k]}",
-    help="Select several to run them all at once and compare results side by side."
-         " CIBERSORT/TIMER need the additional settings below.",
+    help="Select several to run them all at once and compare results side by side. CIBERSORT/TIMER need the additional settings below.",
 )
 with st.expander("Description of each method", expanded=False):
     for k, lbl, t, h in _ms:

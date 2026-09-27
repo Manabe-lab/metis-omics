@@ -270,8 +270,7 @@ with c2:
     ei = _pick_embedding(obsm_keys)
     embedding = st.selectbox(
         "Embedding (obsm)", obsm_keys, index=ei,
-        help="2D embedding onto which the perturbation shift is projected. "
-             "Continuity-preserving embeddings work best. "
+        help="2D embedding onto which the perturbation shift is projected. Continuity-preserving embeddings work best. "
              "Recommended: force-directed graph (X_draw_graph_fa/X_fa2) / diffusion map / PHATE. "
              "UMAP etc. also work; t-SNE and PCA are discouraged. See details below.")
 with c3:
@@ -354,9 +353,8 @@ if hvg_mode == "dispersion" and adata.n_vars > n_top:
 force_genes_raw = st.text_area(
     "Genes to always include (force-include, case-insensitive)",
     value="",
-    help="Keeps these genes in the gene set even if dropped by HVG selection "
-         "(comma/space/newline separated). To be perturbable a gene must be a TF "
-         "(non-TF genes are kept as targets).")
+    help="Keeps these genes in the gene set even if dropped by HVG selection (comma/space/newline separated). "
+         "To be perturbable a gene must be a TF (non-TF genes are kept as targets).")
 force_genes = [g.strip() for g in force_genes_raw.replace(",", "\n").replace("\t", "\n").split("\n") if g.strip()]
 if force_genes:
     st.caption(f"force-include: {len(force_genes)} genes")
@@ -372,9 +370,8 @@ with st.expander("Advanced (GRN inference)"):
     with a3:
         top_edges = st.number_input("Max edges/cluster", 500, 20000, 2000, step=500)
         n_jobs = st.number_input("n jobs (CPU cores)", 1, 64, 8,
-                                 help="Number of CPU workers for get_links. BLAS threads are pinned to 1, "
-                                      "so n_jobs maps almost one-to-one onto cores. On shared machines, "
-                                      "stay within the physical core count.")
+                                 help="Number of CPU workers for get_links. BLAS threads are pinned to 1, so n_jobs maps "
+                                      "almost one-to-one onto cores. On shared machines, stay within the physical core count.")
 
 if base_grn == "scatac" and species != "mouse":
     st.warning("The scATAC base GRN is mouse only. For other species, select promoter.")

@@ -104,15 +104,13 @@ def _save_uploaded(uploaded, updir):
 
 st.title("ChIP-Atlas Enrichment")
 st.markdown(
-    "Overlaps input peaks with **public TF ChIP-seq experiments from "
-    "ChIP-Atlas** (per SRX) and ranks TFs by \"which TFs are actually "
-    "bound in these regions\" using a one-sided Fisher's exact test + BH "
-    "correction. This gives **occupancy evidence** that is independent of "
-    "motif enrichment (e.g. HOMER; sequence-based evidence).\n\n"
-    "**For the background, use all peaks that entered the differential "
-    "analysis (or peaks that did not change).** Using a random genome "
-    "background will always rank TFs that are generally abundant in open "
-    "chromatin (PU.1, CTCF, AP-1, etc.) at the top."
+    "Overlaps input peaks with **public TF ChIP-seq experiments from ChIP-Atlas** (per SRX) and "
+    "ranks TFs by \"which TFs are actually bound in these regions\" using a one-sided "
+    "Fisher's exact test + BH correction. This gives **occupancy evidence** that is independent "
+    "of motif enrichment (e.g. HOMER; sequence-based evidence).\n\n"
+    "**For the background, use all peaks that entered the differential analysis "
+    "(or peaks that did not change).** Using a random genome background will always rank "
+    "TFs that are generally abundant in open chromatin (PU.1, CTCF, AP-1, etc.) at the top."
 )
 
 tab_run, tab_monitor = st.tabs(["Run", "Job Monitor"])
@@ -127,8 +125,7 @@ with tab_run:
             f"(requires the allPeaks_light download).")
 
     st.markdown("#### Foreground peaks (peaks to analyze)")
-    st.caption("e.g. peaks that became differentially open, "
-               "condition-specific peaks")
+    st.caption("e.g. peaks that became differentially open, condition-specific peaks")
     fg_uploaded = st.file_uploader(
         "Upload foreground BED",
         type=["bed", "narrowPeak", "broadPeak", "txt"], key="ca_fg_up")
@@ -140,9 +137,7 @@ with tab_run:
             key_prefix="ca_fg", multiple=False)
 
     st.markdown("#### Background peaks (comparison set)")
-    st.caption("e.g. all peaks that entered the differential analysis. "
-               "Peaks overlapping the foreground are excluded "
-               "automatically")
+    st.caption("e.g. all peaks that entered the differential analysis. Peaks overlapping the foreground are excluded automatically")
     bg_uploaded = st.file_uploader(
         "Upload background BED",
         type=["bed", "narrowPeak", "broadPeak", "txt"], key="ca_bg_up")

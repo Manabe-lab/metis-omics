@@ -26,15 +26,13 @@ os.makedirs(TEMP_DIR, exist_ok=True)
 
 st.title("Motif Re-annotation (Tomtom)")
 st.markdown(
-    "Matches **de novo motifs** from HOMER / STREME against up-to-date motif "
-    "databases (JASPAR 2026 / HOCOMOCO v14 / CisBP 3.1 = Codebook 2026 "
-    "release) via Tomtom and returns a q-value-ranked list of candidate "
-    "TFs.\n\n"
-    "TFs in the same family have very similar PWMs, so **sequence alone can "
-    "never uniquely determine the bound TF**. The output here is a "
-    "\"candidate list of TFs/families that could recognize this motif\". "
-    "Interpret it together with actual binding evidence from ChIP-Atlas "
-    "Enrichment / TOBIAS footprinting."
+    "Matches **de novo motifs** from HOMER / STREME against up-to-date motif databases "
+    "(JASPAR 2026 / HOCOMOCO v14 / CisBP 3.1 = Codebook 2026 release) via Tomtom and returns "
+    "a q-value-ranked list of candidate TFs.\n\n"
+    "TFs in the same family have very similar PWMs, so **sequence alone can never uniquely "
+    "determine the bound TF**. The output here is a \"candidate list of TFs/families that "
+    "could recognize this motif\". Interpret it together with actual binding evidence from "
+    "ChIP-Atlas Enrichment / TOBIAS footprinting."
 )
 
 # --- Input ---

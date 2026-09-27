@@ -782,8 +782,7 @@ with tab_gene:
         _cts_file = st.file_uploader(
             "Count matrix (gene x sample, TSV/CSV)",
             type=["tsv", "txt", "csv"], key="bqc_gc_up",
-            help="Column 1 is the gene name, remaining columns are samples. "
-                 "E.g. counts_salmon.tsv")
+            help="Column 1 is the gene name, remaining columns are samples. E.g. counts_salmon.tsv")
         if _cts_file is not None:
             try:
                 _sep = "," if _cts_file.name.endswith(".csv") else "\t"

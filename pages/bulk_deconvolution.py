@@ -558,10 +558,8 @@ if method.startswith("ImmuCellAI"):
         immucellai_ref_type = "mouse_v1"
         st.warning(
             "⚠️ **ImmuCellAI 2.0 is officially human-only**. For mouse, this uses the v1 R implementation's reference"
-            " (17,502 genes × 36 cell types, log scale), converted to linear (2^x-1) and fed to the v2 algorithm — a"
-            " **non-standard approximation**."
-            " Exact agreement with the official v1 results is not guaranteed for every cell type (the algorithms differ:"
-            " ssGSEA vs. Gibbs MCMC)."
+            " (17,502 genes × 36 cell types, log scale), converted to linear (2^x-1) and fed to the v2 algorithm — a **non-standard approximation**."
+            " Exact agreement with the official v1 results is not guaranteed for every cell type (the algorithms differ: ssGSEA vs. Gibbs MCMC)."
             " **Treat this as a reference value only, and also report mMCPcounter / BisqueRNA / MuSiC results for publication.**"
         )
 
