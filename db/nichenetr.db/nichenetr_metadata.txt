@@ -1,0 +1,20 @@
+NichenetR Database Files
+========================
+
+Created: Sun Jul  6 03:46:31 PM JST 2025
+Source: local db directory
+
+Files:
+- nichenetr_v1_original.csv: Original NichenetR v1 (geneinfo_human)
+- nichenetr_v1_corrected.csv: Corrected NichenetR v1 (Ccl2, Ccl3, Cxcl1 fixed)
+- nichenetr_v2_original.csv: Original NichenetR v2 (geneinfo_2022)  
+- nichenetr_v2_corrected.csv: Corrected NichenetR v2 (Ccl2, Ccl3, Cxcl1 fixed)
+
+Corrections applied:
+- Ccl2: CCL13 -> CCL2 (MCP-1 functional equivalence)
+- Ccl3: CCL3L3 -> CCL3 (MIP-1α functional equivalence)  
+- Cxcl1: CXCL2 -> CXCL1 (KC/GRO-α functional equivalence)
+
+Usage:
+- Use corrected versions for immunology/inflammation research
+- Use original versions for phylogenetic analysis
