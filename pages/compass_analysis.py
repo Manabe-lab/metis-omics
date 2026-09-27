@@ -15,7 +15,8 @@ import subprocess
 import shutil
 import zipfile
 from io import BytesIO
-from helper_func import clear_old_directories, clear_old_files, check_species_index
+from helper_func import (clear_old_directories, clear_old_files, check_species_index,
+                         server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT)
 
 # --- background job constants ---
 _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -143,6 +144,13 @@ uploaded_h5ad = st.file_uploader(
     key="compass_h5ad_upload",
     help="AnnData h5ad file. Raw counts in layers/raw.X are automatically CPM normalized"
 )
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select h5ad from server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="cmp_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
@@ -158,8 +166,15 @@ if uploaded_h5ad is not None:
                 # The previous file may be a hardlink, so remove it and
                 # write a fresh copy instead of overwriting in place
                 os.remove(temp_h5ad_path)
-            with open(temp_h5ad_path, "wb") as f:
-                f.write(uploaded_h5ad.read())
+            if isinstance(uploaded_h5ad, ServerUploadedFile):
+                # Server-side files are hardlinked/copied instead of loading into memory
+                try:
+                    os.link(uploaded_h5ad.path, temp_h5ad_path)
+                except OSError:
+                    shutil.copy2(uploaded_h5ad.path, temp_h5ad_path)
+            else:
+                with open(temp_h5ad_path, "wb") as f:
+                    f.write(uploaded_h5ad.read())
 
             # Read metadata
             adata = sc.read_h5ad(temp_h5ad_path)

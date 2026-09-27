@@ -25,7 +25,8 @@ from pathlib import Path
 from datetime import datetime
 
 _STREAMLIT_DIR = os.path.dirname(os.path.abspath(__file__))
-CELLRANGER = os.environ.get("CELLRANGER", "cellranger")
+_HOME = str(Path.home())
+CELLRANGER = os.path.join(_HOME, "Programs", "Chromium", "cellranger")
 _CELLRANGER_MAJOR = None
 
 
@@ -44,6 +45,8 @@ def _cellranger_major():
 
 
 OSSUTIL = os.path.join(_STREAMLIT_DIR, "ossutil")
+sys.path.insert(0, _STREAMLIT_DIR)
+from alignment_lock import alignment_lock
 
 
 # =============================================================================
@@ -352,7 +355,7 @@ def download_oss_files(config, job_dir, logger):
 
 def _find_tool(name):
     """Resolve sra-tools binaries etc. (PATH, then ~/Programs/NGStools)."""
-    return shutil.which(name) or os.path.join(str(Path.home()), "Programs", "NGStools", name)
+    return shutil.which(name) or os.path.join(_HOME, "Programs", "NGStools", name)
 
 
 def _wget_resume(url, dest, expected_bytes, job_dir, label, logger):
@@ -783,7 +786,7 @@ Notes:
 
     client = anthropic.Anthropic(api_key=api_key)
     response = client.messages.create(
-        model="claude-sonnet-4-6",
+        model="claude-sonnet-5",
         max_tokens=2000,
         messages=[{"role": "user", "content": prompt}],
     )
@@ -954,7 +957,7 @@ def run_cellranger_count(config, fastq_dir, job_dir, logger):
         shutil.rmtree(pipestance_dir)
 
     update_status(job_dir, status="cellranger",
-                  step=f"Running cellranger count ({sample_name})...", progress_pct=40)
+                  step=f"Waiting for alignment slot (cellranger count)...", progress_pct=40)
 
     cmd = [
         CELLRANGER, "count",
@@ -973,23 +976,27 @@ def run_cellranger_count(config, fastq_dir, job_dir, logger):
 
     logger.info(f"Running: {' '.join(cmd)}")
 
-    # Stream output and parse progress
-    process = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, cwd=work_dir,
-    )
+    with alignment_lock(job_dir, update_status, logger):
+        update_status(job_dir,
+                      step=f"Running cellranger count ({sample_name})...", progress_pct=40)
 
-    for line in process.stdout:
-        logger.info(line.rstrip())
-        # Parse Cell Ranger progress from stdout
-        pct = _parse_cellranger_progress(line)
-        if pct is not None:
-            update_status(job_dir, progress_pct=int(40 + pct * 0.5),
-                          step=f"cellranger count ({sample_name}): {pct}%")
+        # Stream output and parse progress
+        process = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, cwd=work_dir,
+        )
 
-    process.wait()
-    if process.returncode != 0:
-        raise RuntimeError(f"cellranger count failed (exit {process.returncode})")
+        for line in process.stdout:
+            logger.info(line.rstrip())
+            # Parse Cell Ranger progress from stdout
+            pct = _parse_cellranger_progress(line)
+            if pct is not None:
+                update_status(job_dir, progress_pct=int(40 + pct * 0.5),
+                              step=f"cellranger count ({sample_name}): {pct}%")
+
+        process.wait()
+        if process.returncode != 0:
+            raise RuntimeError(f"cellranger count failed (exit {process.returncode})")
 
     logger.info(f"cellranger count complete: {run_id}")
     return os.path.join(work_dir, run_id)
@@ -1015,7 +1022,7 @@ def run_cellranger_multi(multi_config, config, fastq_dir, job_dir, logger):
     localmem = config.get("localmem", 128)
 
     update_status(job_dir, status="cellranger",
-                  step=f"Running cellranger multi ({run_id})...", progress_pct=40)
+                  step=f"Waiting for alignment slot (cellranger multi)...", progress_pct=40)
 
     # Generate and write multi.csv
     multi_csv_content = multi_config["multi_csv_content"]
@@ -1041,21 +1048,25 @@ def run_cellranger_multi(multi_config, config, fastq_dir, job_dir, logger):
 
     logger.info(f"Running: {' '.join(cmd)}")
 
-    process = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, cwd=work_dir,
-    )
+    with alignment_lock(job_dir, update_status, logger):
+        update_status(job_dir,
+                      step=f"Running cellranger multi ({run_id})...", progress_pct=40)
 
-    for line in process.stdout:
-        logger.info(line.rstrip())
-        pct = _parse_cellranger_progress(line)
-        if pct is not None:
-            update_status(job_dir, progress_pct=int(40 + pct * 0.5),
-                          step=f"cellranger multi ({run_id}): {pct}%")
+        process = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, cwd=work_dir,
+        )
 
-    process.wait()
-    if process.returncode != 0:
-        raise RuntimeError(f"cellranger multi ({run_id}) failed (exit {process.returncode})")
+        for line in process.stdout:
+            logger.info(line.rstrip())
+            pct = _parse_cellranger_progress(line)
+            if pct is not None:
+                update_status(job_dir, progress_pct=int(40 + pct * 0.5),
+                              step=f"cellranger multi ({run_id}): {pct}%")
+
+        process.wait()
+        if process.returncode != 0:
+            raise RuntimeError(f"cellranger multi ({run_id}) failed (exit {process.returncode})")
 
     logger.info(f"cellranger multi complete: {run_id}")
     return os.path.join(work_dir, run_id)

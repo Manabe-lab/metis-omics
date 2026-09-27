@@ -13,9 +13,6 @@ Supports two data sources:
   - oss: Azenta/GENEWIZ (ossutil)
 
 Designed to run detached from Streamlit via nohup.
-
-NOTE: This worker imports functions from Fastq2RNA.py.
-      Ensure Fastq2RNA.py is available on sys.path (e.g. in a scripts directory).
 """
 
 import sys
@@ -30,9 +27,11 @@ from pathlib import Path
 
 _STREAMLIT_DIR = os.path.dirname(os.path.abspath(__file__))
 _OSSUTIL = os.path.join(_STREAMLIT_DIR, "ossutil")
+sys.path.insert(0, _STREAMLIT_DIR)
+from alignment_lock import alignment_lock
 
-# Import pipeline functions from Fastq2RNA.py
-# Users should ensure Fastq2RNA.py is on sys.path or in the same directory
+# Import functions from Fastq2RNA.py
+sys.path.insert(0, os.path.join(str(Path.home()), "Programs", "scripts"))
 from Fastq2RNA import (
     GENOME_CONFIG,
     find_paired_files,
@@ -268,6 +267,8 @@ def collect_results(job_dir, config, logger):
         if count_tool == "salmon":
             if os.path.exists(os.path.join(salmon_out, "counts_salmon.tsv")):
                 collected.append("counts_salmon.tsv")
+            if os.path.exists(os.path.join(salmon_out, "tpm_salmon.tsv")):
+                collected.append("tpm_salmon.tsv")
         elif count_tool == "featurecounts":
             if os.path.exists(os.path.join(star_out, "counts.txt")):
                 collected.append("counts.txt")
@@ -308,6 +309,10 @@ def collect_results(job_dir, config, logger):
         if os.path.exists(salmon_tsv):
             shutil.copy2(salmon_tsv, os.path.join(results_dir, "counts_salmon.tsv"))
             collected.append("counts_salmon.tsv")
+        tpm_tsv = os.path.join(salmon_out, "tpm_salmon.tsv")
+        if os.path.exists(tpm_tsv):
+            shutil.copy2(tpm_tsv, os.path.join(results_dir, "tpm_salmon.tsv"))
+            collected.append("tpm_salmon.tsv")
     else:
         if count_tool == "featurecounts":
             counts_file = os.path.join(star_out, "counts.txt")
@@ -455,9 +460,11 @@ def main(job_dir):
         else:
             # === STAR path ===
             annotation = config.get("annotation", "refseq")
-            update_status(job_dir, status="mapping", step="Running STAR alignment", progress_pct=45)
+            update_status(job_dir, status="mapping", step="Waiting for STAR alignment slot...", progress_pct=45)
             logger.info(f"\n>>> STAR mapping (annotation={annotation})")
-            star_out_dirs = run_star_mapping(trimmed_dirs, genome, annotation, is_paired)
+            with alignment_lock(job_dir, update_status, logger):
+                update_status(job_dir, step="Running STAR alignment", progress_pct=45)
+                star_out_dirs = run_star_mapping(trimmed_dirs, genome, annotation, is_paired)
 
             update_status(
                 job_dir,
@@ -467,16 +474,18 @@ def main(job_dir):
             )
             logger.info(f"\n>>> {count_tool}")
             if count_tool == "homer":
-                run_homer_count(star_out_dirs, genome)
+                homer_pc = config.get("homer_pc", 0)
+                run_homer_count(star_out_dirs, genome, pc=homer_pc)
             else:
                 strandedness = config.get("strandedness", 0)
                 run_featurecounts(star_out_dirs, genome, annotation, strandedness,
                                   is_paired=is_paired)
 
             # Optional post-processing
-            if config.get("convert_bam"):
+            # bigWig requires a sorted+indexed BAM, so also convert when make_bigwig is set
+            if config.get("convert_bam") or config.get("make_bigwig"):
                 update_status(job_dir, status="postprocessing", step="BAM conversion", progress_pct=85)
-                logger.info("\n>>> BAM conversion")
+                logger.info("\n>>> BAM conversion (sort & index)")
                 convert_to_bam(star_out_dirs)
 
             if config.get("make_bigwig"):
@@ -495,6 +504,7 @@ def main(job_dir):
             import glob as glob_mod
             update_status(job_dir, status="finalizing", step="Cleaning up temp files", progress_pct=98)
             save_to_lab = config.get("save_to_lab", False)
+            count_tool_cfg = config.get("count_tool", "")
             if save_to_lab:
                 logger.info("\n>>> Selective cleanup: removing FASTQ and intermediate files")
                 # Raw FASTQ
@@ -521,6 +531,20 @@ def main(job_dir):
                         logger.info(f"  Removed: {os.path.basename(f)}")
                     except Exception:
                         pass
+                # Homer tag directories (intermediate — no longer needed after Raw.txt is generated)
+                # Each sample eats hundreds of MB, so leaving these defeats the point of cleanup
+                if count_tool_cfg == "homer":
+                    homer_dir = os.path.join(star_out_dir, "Homer")
+                    if os.path.isdir(homer_dir):
+                        for entry in sorted(os.listdir(homer_dir)):
+                            entry_path = os.path.join(homer_dir, entry)
+                            # Only remove directories (= tag directories); keep Raw.txt etc.
+                            if os.path.isdir(entry_path):
+                                try:
+                                    shutil.rmtree(entry_path)
+                                    logger.info(f"  Removed Homer tag dir: {entry}")
+                                except Exception as e:
+                                    logger.warning(f"  Failed: {entry_path}: {e}")
             else:
                 logger.info("\n>>> Cleanup: removing FASTQ and intermediate files")
                 if _safe_to_delete_dir(local_dir):

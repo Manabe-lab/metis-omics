@@ -1,8 +1,8 @@
 """
 Peak Counts — featureCounts peak region read counting + DESeq2 size factors
 
-CUT&RUN: Size factor calculation via greenlist normalization
-ChIP-seq: Size factor calculation from peak counts (DESeq2 median-of-ratios)
+CUT&RUN: size factor calculation via greenlist normalization
+ChIP-seq: size factor calculation from peak counts (DESeq2 median-of-ratios)
 """
 
 import streamlit as st
@@ -24,7 +24,7 @@ _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOME = str(Path.home())
 JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "peak_counts_jobs")
 WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "peak_counts_worker.py")
-PYTHON_PATH = "python3"
+PYTHON_PATH = os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin", "python3")
 
 os.makedirs(JOBS_DIR, exist_ok=True)
 
@@ -87,6 +87,12 @@ def submit_job(config):
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     env = os.environ.copy()
+    extra_paths = [os.path.join(_HOME, "bin"),
+                   os.path.join(_HOME, "Programs", "NGStools"),
+                   os.path.join(_HOME, "Programs", "scripts"),
+                   os.path.join(_HOME, "Programs", "subread", "bin"),
+                   os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin")]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
         [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
@@ -102,8 +108,8 @@ def submit_job(config):
 st.title("Peak Counts")
 st.markdown(
     "Peak region read counting with featureCounts and DESeq2 size factor calculation\n\n"
-    "- **CUT&RUN**: Calculate size factors from greenlist regions (greenlist normalization)\n"
-    "- **ChIP-seq**: Calculate size factors from peak counts (DESeq2 median-of-ratios)"
+    "- **CUT&RUN**: calculate size factors from greenlist regions (greenlist normalization)\n"
+    "- **ChIP-seq**: calculate size factors from peak counts (DESeq2 median-of-ratios)"
 )
 
 tab_run, tab_monitor = st.tabs(["Run", "Job Monitor"])
@@ -122,46 +128,56 @@ with tab_run:
 
     # --- Peak file (shared) ---
     st.markdown("#### Peak file (shared across all BAMs)")
-    peak_uploaded = st.file_uploader(
-        "Upload peak file (BED/broadPeak/narrowPeak)",
-        type=["bed", "broadPeak", "narrowPeak"],
-        key="pc_peak_upload")
+    peak_server = server_file_browser(
+        label="Select peak file from server",
+        file_extensions=('.bed', '.broadPeak', '.narrowPeak'),
+        key_prefix="pc_peak",
+        multiple=False,
+    )
+    peak_uploaded = None
+    with st.expander("Or upload peak file"):
+        peak_uploaded = st.file_uploader(
+            "Upload peak file (BED/broadPeak/narrowPeak)",
+            type=["bed", "broadPeak", "narrowPeak"],
+            key="pc_peak_upload")
 
-    if peak_uploaded:
+    if peak_server:
+        peak_mode = "server"
+    elif peak_uploaded:
         peak_mode = "upload"
-        peak_server = None
     else:
-        peak_server = server_file_browser(
-            label="Or select peak file from server",
-            file_extensions=('.bed', '.broadPeak', '.narrowPeak'),
-            key_prefix="pc_peak",
-            multiple=False,
-        )
-        peak_mode = "server" if peak_server else None
+        peak_mode = None
 
     st.markdown("---")
 
     # --- BAM files ---
     st.markdown("#### BAM files")
-    bam_uploaded = st.file_uploader(
-        "Upload BAM files (and indices .bai optional)",
-        type=["bam", "bai"], accept_multiple_files=True,
-        key="pc_bam_upload")
+    bam_server = server_file_tree_browser(
+        label="Select BAM files from server",
+        file_extensions=('.bam',),
+        key_prefix="pc_bam",
+    )
 
-    bam_files_up = [f for f in (bam_uploaded or []) if f.name.endswith('.bam')]
-    bai_files_up = [f for f in (bam_uploaded or []) if f.name.endswith('.bai')]
+    bam_files_up = []
+    bai_files_up = []
+    with st.expander("Or upload BAM files"):
+        bam_uploaded = st.file_uploader(
+            "Upload BAM files (and indices .bai optional)",
+            type=["bam", "bai"], accept_multiple_files=True,
+            key="pc_bam_upload")
+        bam_files_up = [f for f in (bam_uploaded or [])
+                        if f.name.endswith('.bam')]
+        bai_files_up = [f for f in (bam_uploaded or [])
+                        if f.name.endswith('.bai')]
+        if bam_files_up:
+            st.info(f"{len(bam_files_up)} BAM files uploaded")
 
-    if bam_files_up:
+    if bam_server:
+        bam_mode = "server"
+    elif bam_files_up:
         bam_mode = "upload"
-        st.info(f"{len(bam_files_up)} BAM files uploaded")
-        bam_server = None
     else:
-        bam_server = server_file_tree_browser(
-            label="Or select BAM files from server",
-            file_extensions=('.bam',),
-            key_prefix="pc_bam",
-        )
-        bam_mode = "server" if bam_server else None
+        bam_mode = None
 
     st.markdown("---")
 

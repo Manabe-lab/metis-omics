@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 from matplotlib_venn import venn2, venn3
 import io
 from difflib import SequenceMatcher
+from helper_func import (list_latent_prefixes, filter_columns_by_latent,
+                          strip_latent_prefix)
 import itertools
 
 def process_filename(filenames):
@@ -476,10 +478,25 @@ def main():
 
 
 
-        fc = [i for i in dataset['columns'] if ('log2fc' in i.lower()) or 
-              ('fold change' in i.lower()) or ('log2foldchange' in i.lower()) or 
+        fc = [i for i in dataset['columns'] if ('log2fc' in i.lower()) or
+              ('fold change' in i.lower()) or ('log2foldchange' in i.lower()) or
               ('logfc' in i.lower()) or ('coef' in i.lower())]
-        
+
+        # Latent factor filter: when DE_count.py used SVA/iSVA/RUVs,
+        # columns come with SVA{x}_/ISVA{x}_/RUVS{k}_ prefixes, so filter by prefix.
+        _latent_prefixes = list_latent_prefixes(pvalue + fc)
+        if len(_latent_prefixes) > 1:
+            _label_map = {p: ("(base)" if p == "" else p) for p in _latent_prefixes}
+            _latent_pick = st.radio(
+                "Latent filter",
+                _latent_prefixes,
+                format_func=lambda p: _label_map[p],
+                horizontal=True, key=f"latent_filter_{name}",
+                help="Filter columns starting with SVA{x}_/ISVA{x}_/RUVS{k}_. "
+                     "**base** is the raw result without latent factor correction")
+            pvalue = filter_columns_by_latent(pvalue, _latent_pick)
+            fc     = filter_columns_by_latent(fc,     _latent_pick)
+
         lfc_col = st.selectbox(
             "Log2 Fold Change",
             fc,

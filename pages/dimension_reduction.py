@@ -9,10 +9,13 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import os
+import sys
 import time
 import tempfile
-import hashlib
 from scipy.sparse import issparse
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from helper_func import load_h5ad_hybrid, share_adata, server_h5ad_saver
 
 st.set_page_config(page_title="Dimension Reduction", page_icon="📉", layout="wide")
 
@@ -25,24 +28,6 @@ Apply various dimension reduction methods to scRNA-seq data (h5ad).
 - UMAP, t-SNE, Diffusion Map, Force-directed graph (scanpy)
 - PHATE, PaCMAP, TriMap (external packages)
 """)
-
-
-def get_file_hash(file_obj):
-    """Get MD5 hash of file content"""
-    content = file_obj.getvalue()
-    return hashlib.md5(content).hexdigest()
-
-
-@st.cache_resource
-def load_h5ad_file(_file_obj, _file_hash):
-    """Load h5ad file with caching"""
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".h5ad") as tmp:
-        tmp.write(_file_obj.getvalue())
-        tmp_path = tmp.name
-
-    adata = sc.read_h5ad(tmp_path)
-    os.unlink(tmp_path)
-    return adata
 
 
 # Check available packages
@@ -79,43 +64,21 @@ if "dimred_temp_dir" not in st.session_state:
     st.session_state.dimred_temp_dir = temp_dir
 
 # ========================================
-# Step 1: Upload file
+# Step 1: Load file
 # ========================================
-st.header("Step 1: Upload h5ad file")
+st.header("Step 1: Load h5ad file")
 
-uploaded_file = st.file_uploader(
-    "Upload scRNA-seq data (h5ad)",
-    type=['h5ad'],
-    key="dimred_upload",
-    help="h5ad file processed with scanpy"
-)
+adata, source_name = load_h5ad_hybrid(prefix="dimred")
 
-if uploaded_file is not None:
-    file_hash = get_file_hash(uploaded_file)
-
-    # Store original filename (without .h5ad extension)
-    original_filename = uploaded_file.name
-    if original_filename.endswith('.h5ad'):
-        base_filename = original_filename[:-5]
+if adata is not None:
+    # Store base filename
+    if source_name and source_name.endswith('.h5ad'):
+        base_filename = source_name[:-5]
     else:
-        base_filename = original_filename
+        base_filename = source_name or 'result'
     st.session_state.dimred_base_filename = base_filename
 
-    # Clear cache if file changed
-    prev_hash = st.session_state.get('dimred_file_hash')
-    if prev_hash != file_hash:
-        st.session_state.dimred_file_hash = file_hash
-        load_h5ad_file.clear()
-        # Clear previous result
-        st.session_state.pop('dimred_result', None)
-        st.session_state.pop('dimred_completed', None)
-        st.session_state.pop('dimred_original_keys', None)
-        st.session_state.pop('dimred_output_path', None)
-        st.info("🔄 New file detected")
-
-    with st.spinner("Loading file..."):
-        adata = load_h5ad_file(uploaded_file, file_hash)
-        st.success(f"Loaded: {adata.n_obs} cells, {adata.n_vars} genes")
+    st.success(f"Loaded: {adata.n_obs} cells, {adata.n_vars} genes")
 
     # Show existing embeddings
     st.subheader("Existing embeddings")
@@ -134,9 +97,13 @@ if uploaded_file is not None:
     # ========================================
     st.header("Step 2: Preprocessing")
 
-    # Find available high-dimensional embeddings (PCA-like)
+    # Find available high-dimensional embeddings usable as a neighbor-graph basis:
+    # PCA and batch-corrected integrations (Harmony/MNN/scVI/scanorama/scANVI/...).
+    # These are the spaces kNN/UMAP/diffmap/ForceAtlas2 should be built on.
+    _basis_tokens = ('pca', 'mnn', 'harmony', 'scvi', 'scanvi', 'scanorama',
+                     'integrated', 'bbknn', 'combat')
     pca_like_keys = [k for k in adata.obsm.keys()
-                    if 'pca' in k.lower() or 'mnn' in k.lower() or k == 'X_pca']
+                    if any(t in k.lower() for t in _basis_tokens) or k == 'X_pca']
     pca_like_keys = sorted(set(pca_like_keys))
     has_pca = bool(pca_like_keys)
 
@@ -149,10 +116,10 @@ if uploaded_file is not None:
                 "Select basis embedding for computation",
                 pca_like_keys,
                 index=0,
-                help="Embedding used for computing PHATE, PaCMAP, TriMap, etc."
+                help="The embedding all computations are based on (kNN graph → UMAP/diffmap/ForceAtlas2, plus PHATE/PaCMAP/TriMap). Choosing a batch-corrected representation such as Harmony/MNN builds the neighbor graph in that space."
             )
             n_dims_available = adata.obsm[selected_basis].shape[1]
-            st.success(f"{selected_basis}: {n_dims_available} dimensions")
+            st.success(f"✓ {selected_basis}: {n_dims_available} dimensions")
 
             use_existing_basis = st.checkbox("Use existing basis (no recompute)", value=True)
             if use_existing_basis:
@@ -162,7 +129,7 @@ if uploaded_file is not None:
                 n_pcs = st.slider("Number of PCs (new)", 10, 100, 50)
                 recompute_pca = True
         else:
-            st.warning("No PCA-like embedding found - will compute PCA")
+            st.warning("⚠️ No PCA-like embedding found - will compute PCA")
             selected_basis = 'X_pca'
             recompute_pca = True
             n_pcs = st.slider("Number of PCs", 10, 100, 50)
@@ -172,10 +139,10 @@ if uploaded_file is not None:
         has_neighbors = 'neighbors' in adata.uns
 
         if has_neighbors:
-            st.success("Neighbor graph found")
+            st.success("✓ Neighbor graph found")
             recompute_neighbors = st.checkbox("Recompute neighbors", value=False)
         else:
-            st.warning("Neighbors not found - will compute")
+            st.warning("⚠️ Neighbors not found - will compute")
             recompute_neighbors = True
 
         if recompute_neighbors or not has_neighbors:
@@ -260,6 +227,27 @@ if uploaded_file is not None:
         )
         params['draw_graph_random_state'] = st.number_input("random_state", 0, 9999, 42, key="dg_seed")
 
+        # PAGA initialization (tutorial-faithful: sc.tl.paga -> init_pos='paga').
+        # Anchors the layout to the global topology → reproducible, better for
+        # trajectory / CellOracle vector fields.
+        params['draw_graph_paga_init'] = st.checkbox(
+            "Initialize with PAGA (recommended for fa / trajectory)", value=True, key="dg_paga",
+            help="Computes sc.tl.paga first and initializes with init_pos='paga'. Fixes the global topology to improve reproducibility"
+                 "(follows the CellOracle tutorial). Requires a cluster column.")
+        params['draw_graph_paga_groups'] = None
+        if params['draw_graph_paga_init']:
+            _obs_cat = [c for c in adata.obs.columns
+                        if str(adata.obs[c].dtype) in ("category", "object")
+                        or adata.obs[c].nunique() < 200]
+            if _obs_cat:
+                _pri = [c for c in ['leiden', 'louvain', 'clusters', 'seurat_clusters',
+                                    'cell_type', 'celltype'] if c in _obs_cat]
+                _idx = _obs_cat.index(_pri[0]) if _pri else 0
+                params['draw_graph_paga_groups'] = st.selectbox(
+                    "PAGA groups (cluster column)", _obs_cat, index=_idx, key="dg_paga_grp")
+            else:
+                st.warning("PAGA initialization requires a cluster column (obs). Please use clustered data.")
+
     if do_phate:
         with st.expander("PHATE parameters", expanded=True):
             col1, col2 = st.columns(2)
@@ -296,28 +284,54 @@ if uploaded_file is not None:
     st.header("Step 5: Compute")
 
     # Output naming based on selected basis
-    # e.g., X_rna.mnn -> X_rna.mnn.umap, X_rna.mnn.tsne
+    # e.g., X_rna.mnn → X_rna.mnn.umap, X_rna.mnn.tsne
     basis_prefix = selected_basis  # e.g., X_rna.mnn, X_pca
     st.info(f"Output naming: `{basis_prefix}.umap`, `{basis_prefix}.tsne`, etc.")
 
-    if st.button("Run Dimension Reduction", type="primary"):
+    if st.button("🚀 Run Dimension Reduction", type="primary"):
         adata_result = adata.copy()
+
+        # Carry over embeddings computed in a previous run on the SAME cells so
+        # results accumulate (e.g. rna.mnn.draw_graph_fa) instead of being lost
+        # when you next compute on a different basis (e.g. rna.pca.draw_graph_fa).
+        _prev = st.session_state.get('dimred_result')
+        if _prev is not None and list(_prev.obs_names) == list(adata_result.obs_names):
+            for _k, _v in _prev.obsm.items():
+                if _k not in adata_result.obsm:
+                    adata_result.obsm[_k] = _v
 
         progress_bar = st.progress(0)
         status_text = st.empty()
 
         try:
+            # Decide whether to (re)compute the neighbor graph. It MUST be built
+            # on the SELECTED basis (use_rep); otherwise graph-based methods
+            # (UMAP / diffusion map / ForceAtlas2) ignore the basis and give the
+            # same result for every basis. Recompute when the basis (or PCA)
+            # changed, even if a neighbor graph already exists.
+            _cur_rep = None
+            if 'neighbors' in adata_result.uns:
+                _cur_rep = adata_result.uns['neighbors'].get('params', {}).get('use_rep')
+                if _cur_rep is None and 'X_pca' in adata_result.obsm:
+                    _cur_rep = 'X_pca'  # scanpy stores None when it used X_pca
+            need_neighbors = (recompute_neighbors or not has_neighbors
+                              or recompute_pca or _cur_rep != selected_basis)
+
             progress_state = [0]  # Use list as mutable container
             total_steps = sum([
                 recompute_pca or not has_pca,
-                recompute_neighbors or not has_neighbors,
+                need_neighbors,
                 do_umap, do_tsne, do_diffmap, do_draw_graph,
                 do_phate, do_pacmap, do_trimap
             ])
+            # PAGA init adds one extra progress step inside the force-directed block
+            if (do_draw_graph and params.get('draw_graph_paga_init')
+                    and params.get('draw_graph_paga_groups')):
+                total_steps += 1
 
             def update_progress(msg):
                 progress_state[0] += 1
-                progress_bar.progress(progress_state[0] / max(total_steps, 1))
+                progress_bar.progress(min(progress_state[0] / max(total_steps, 1), 1.0))
                 status_text.text(msg)
 
             # PCA
@@ -325,10 +339,12 @@ if uploaded_file is not None:
                 update_progress("Computing PCA...")
                 sc.tl.pca(adata_result, n_comps=n_pcs)
 
-            # Neighbors
-            if recompute_neighbors or not has_neighbors:
-                update_progress("Computing neighbors...")
-                sc.pp.neighbors(adata_result, n_neighbors=n_neighbors, n_pcs=n_pcs)
+            # Neighbors — built on the selected basis so the chosen basis
+            # actually drives the graph-based embeddings.
+            if need_neighbors:
+                update_progress(f"Computing neighbors on {selected_basis}...")
+                sc.pp.neighbors(adata_result, n_neighbors=n_neighbors,
+                                n_pcs=n_pcs, use_rep=selected_basis)
 
             # UMAP
             if do_umap:
@@ -352,7 +368,8 @@ if uploaded_file is not None:
                     early_exaggeration=params['tsne_early_exaggeration'],
                     learning_rate=params['tsne_learning_rate'],
                     random_state=params['tsne_random_state'],
-                    n_pcs=n_pcs
+                    n_pcs=n_pcs,
+                    use_rep=selected_basis
                 )
                 # Save with basis-based naming: X_rna.mnn.tsne
                 adata_result.obsm[f'{basis_prefix}.tsne'] = adata_result.obsm['X_tsne'].copy()
@@ -366,15 +383,37 @@ if uploaded_file is not None:
 
             # Force-directed graph
             if do_draw_graph:
-                update_progress("Computing Force-directed graph...")
-                sc.tl.draw_graph(
-                    adata_result,
+                dg_kwargs = dict(
                     layout=params['draw_graph_layout'],
-                    random_state=params['draw_graph_random_state']
+                    random_state=params['draw_graph_random_state'],
                 )
+                # Optional PAGA initialization (tutorial-faithful)
+                if params.get('draw_graph_paga_init') and params.get('draw_graph_paga_groups'):
+                    grp = params['draw_graph_paga_groups']
+                    update_progress("Computing PAGA (init for force-directed)...")
+                    adata_result.obs[grp] = adata_result.obs[grp].astype('category')
+                    sc.tl.paga(adata_result, groups=grp)
+                    # Draw the PAGA graph — this also computes/stores
+                    # adata.uns['paga']['pos'], which draw_graph(init_pos='paga') needs.
+                    # Nodes = clusters (size ∝ #cells), edge width ∝ connectivity.
+                    fig_paga, ax_paga = plt.subplots(figsize=(5, 5))
+                    sc.pl.paga(adata_result, ax=ax_paga, show=False,
+                               fontsize=8, node_size_scale=1.5)
+                    ax_paga.set_title(f"PAGA connectivity ({grp})")
+                    st.subheader("PAGA graph (used to initialize the force-directed layout)")
+                    st.pyplot(fig_paga)
+                    st.caption("Nodes = clusters (size ∝ number of cells), edge width ∝ inter-cluster connectivity. "
+                               "ForceAtlas2 is computed using this global topology as the initial layout.")
+                    plt.close(fig_paga)
+                    dg_kwargs['init_pos'] = 'paga'
+                update_progress("Computing Force-directed graph...")
+                sc.tl.draw_graph(adata_result, **dg_kwargs)
                 # Save with basis-based naming: X_rna.mnn.draw_graph_fa
                 layout_name = params['draw_graph_layout']
-                adata_result.obsm[f'{basis_prefix}.draw_graph_{layout_name}'] = adata_result.obsm[f'X_draw_graph_{layout_name}'].copy()
+                # Store as {basis}.{layout} (e.g. X_rna.pca.fa); drop scanpy's
+                # generic X_draw_graph_* so obsm has no duplicate identical entry.
+                adata_result.obsm[f'{basis_prefix}.{layout_name}'] = \
+                    adata_result.obsm.pop(f'X_draw_graph_{layout_name}')
 
             # Determine which basis to use for external methods
             # If PCA was recomputed, use X_pca; otherwise use selected_basis
@@ -446,10 +485,11 @@ if uploaded_file is not None:
             st.session_state.dimred_output_filename = output_filename
             st.session_state.dimred_completed = True
 
+            share_adata(adata_result, source_name, "Dimension Reduction")
             st.success("Dimension reduction completed!")
 
         except Exception as e:
-            st.error(f"Error: {str(e)}")
+            st.error(f"❌ Error: {str(e)}")
             st.exception(e)
 
     # ========================================
@@ -467,7 +507,7 @@ if uploaded_file is not None:
             with cols[i % 4]:
                 shape = adata_result.obsm[key].shape
                 is_new = key not in original_keys
-                marker = "(new)" if is_new else ""
+                marker = "🆕" if is_new else ""
                 st.write(f"{marker} **{key}**: {shape}")
 
         st.header("Step 6: Visualization")
@@ -501,27 +541,36 @@ if uploaded_file is not None:
             plt.close()
 
         # ========================================
-        # Step 7: Download
+        # Step 7: Download / Save
         # ========================================
-        st.header("Step 7: Download")
+        st.header("Step 7: Download / Save")
 
-        # Use cached output file
-        output_path = st.session_state.get('dimred_output_path')
-        output_filename = st.session_state.get('dimred_output_filename', 'result.embedding.h5ad')
-        if output_path and os.path.exists(output_path):
-            with open(output_path, "rb") as f:
-                st.download_button(
-                    label=f"Download {output_filename}",
-                    data=f.read(),
-                    file_name=output_filename,
-                    mime="application/octet-stream",
-                    type="primary"
-                )
-        else:
-            st.warning("Output file not found. Please run computation again.")
+        st.info("This result can be reused from other apps via \"Use result from a previous app\".")
+
+        dl_tab1, dl_tab2 = st.tabs(["Download to browser", "Save to server"])
+
+        with dl_tab1:
+            output_path = st.session_state.get('dimred_output_path')
+            output_filename = st.session_state.get('dimred_output_filename', 'result.embedding.h5ad')
+            if output_path and os.path.exists(output_path):
+                with open(output_path, "rb") as f:
+                    st.download_button(
+                        label=f"Download {output_filename}",
+                        data=f.read(),
+                        file_name=output_filename,
+                        mime="application/octet-stream",
+                        type="primary"
+                    )
+            else:
+                st.warning("Output file not found. Please run computation again.")
+
+        with dl_tab2:
+            base_name = st.session_state.get('dimred_base_filename', 'result')
+            server_h5ad_saver(adata_result, f"{base_name}.embedding.h5ad",
+                              prefix="dimred")
 
 else:
-    st.info("Upload an h5ad file to get started")
+    st.info("Please select an h5ad file.")
 
     # Show package availability
     st.subheader("Available packages")
@@ -534,6 +583,6 @@ else:
 
     for pkg, available in pkg_status:
         if available:
-            st.write(f"Available: {pkg}")
+            st.write(f"✅ {pkg}")
         else:
-            st.write(f"Not installed: {pkg} - `pip install {pkg.split()[0]}`")
+            st.write(f"❌ {pkg} - `pip install {pkg.split()[0]}`")

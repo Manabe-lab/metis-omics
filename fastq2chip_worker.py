@@ -14,9 +14,6 @@ Supports three data sources:
   - local: Uploaded files
 
 Designed to run detached from Streamlit via nohup.
-
-NOTE: This worker imports functions from Fastq2ChIP.py.
-      Ensure Fastq2ChIP.py is available on sys.path (e.g. in a scripts directory).
 """
 
 import sys
@@ -31,9 +28,11 @@ from pathlib import Path
 
 _STREAMLIT_DIR = os.path.dirname(os.path.abspath(__file__))
 _OSSUTIL = os.path.join(_STREAMLIT_DIR, "ossutil")
+sys.path.insert(0, _STREAMLIT_DIR)
+from alignment_lock import alignment_lock
 
-# Import pipeline functions from Fastq2ChIP.py
-# Users should ensure Fastq2ChIP.py is on sys.path or in the same directory
+# Import functions from Fastq2ChIP.py
+sys.path.insert(0, os.path.join(str(Path.home()), "Programs", "scripts"))
 from Fastq2ChIP import (
     GENOME_CONFIG,
     find_paired_files,
@@ -41,6 +40,7 @@ from Fastq2ChIP import (
     run_star_mapping,
     sort_and_dedup,
     run_homer,
+    generate_bigwig,
     generate_fragment_bedgraph,
 )
 
@@ -236,6 +236,7 @@ def collect_results(job_dir, config, logger):
     bam_dir = os.path.join(star_out, "bam")
     seacr_dir = os.path.join(star_out, "seacr_input")
     homer_dir = os.path.join(star_out, "Homer")
+    bigwig_dir = os.path.join(star_out, "bigwig")
     fastp_dir = os.path.join(local_dir, "fastp_reports")
 
     if save_to_lab:
@@ -252,6 +253,9 @@ def collect_results(job_dir, config, logger):
         if os.path.isdir(seacr_dir):
             for f in glob.glob(os.path.join(seacr_dir, "*.bedgraph")):
                 collected.append(os.path.basename(f))
+        if os.path.isdir(bigwig_dir):
+            for f in glob.glob(os.path.join(bigwig_dir, "*.bw")):
+                collected.append(f"bigwig/{os.path.basename(f)}")
         if include_homer_tags and os.path.isdir(homer_dir):
             for d in os.listdir(homer_dir):
                 if os.path.isdir(os.path.join(homer_dir, d)):
@@ -292,6 +296,15 @@ def collect_results(job_dir, config, logger):
             name = os.path.basename(bg_file)
             shutil.copy2(bg_file, os.path.join(results_dir, name))
             collected.append(name)
+
+    # bigWig (display)
+    if os.path.isdir(bigwig_dir):
+        dest_bw = os.path.join(results_dir, "bigwig")
+        os.makedirs(dest_bw, exist_ok=True)
+        for bw_file in glob.glob(os.path.join(bigwig_dir, "*.bw")):
+            name = os.path.basename(bw_file)
+            shutil.copy2(bw_file, os.path.join(dest_bw, name))
+            collected.append(f"bigwig/{name}")
 
     # Homer tag directories
     if include_homer_tags and os.path.isdir(homer_dir):
@@ -404,9 +417,11 @@ def main(job_dir):
         trimmed_dirs = run_fastp(fastq_dirs)
 
         # === Step 3: STAR mapping (EndToEnd) ===
-        update_status(job_dir, status="mapping", step="Running STAR alignment (EndToEnd)", progress_pct=35)
+        update_status(job_dir, status="mapping", step="Waiting for STAR alignment slot...", progress_pct=35)
         logger.info("\n>>> STAR mapping (EndToEnd, no splicing)")
-        star_out_dirs = run_star_mapping(trimmed_dirs, genome)
+        with alignment_lock(job_dir, update_status, logger):
+            update_status(job_dir, step="Running STAR alignment (EndToEnd)", progress_pct=35)
+            star_out_dirs = run_star_mapping(trimmed_dirs, genome)
 
         # === Step 4: sort + dedup + [chrM removal] ===
         update_status(
@@ -417,14 +432,22 @@ def main(job_dir):
         logger.info(f"\n>>> BAM sort & dedup ({assay_type})")
         sort_and_dedup(star_out_dirs, assay_type)
 
-        # === Step 5: HOMER ===
+        # === Step 5: HOMER (tag dir always; visualization bedGraph is optional via config) ===
+        make_homer_bedgraph = config.get("make_homer_bedgraph", False)
         update_status(job_dir, status="homer", step="HOMER makeTagDirectory", progress_pct=78)
-        logger.info("\n>>> HOMER makeTagDirectory")
-        run_homer(star_out_dirs, genome)
+        logger.info("\n>>> HOMER makeTagDirectory "
+                    f"(bedGraph={'on' if make_homer_bedgraph else 'off'})")
+        run_homer(star_out_dirs, genome, make_bedgraph=make_homer_bedgraph)
+
+        # === Step 5.5: bigWig (display; always generated) ===
+        bigwig_norm = config.get("bigwig_normalize", "CPM")
+        update_status(job_dir, status="bigwig", step="bigWig (display)", progress_pct=84)
+        logger.info(f"\n>>> bigWig (display, normalize={bigwig_norm})")
+        generate_bigwig(star_out_dirs, normalize=bigwig_norm)
 
         # === Step 6: CUT&RUN fragment bedGraph ===
         if assay_type == "cutandrun":
-            update_status(job_dir, status="bedgraph", step="Fragment bedGraph for SEACR", progress_pct=87)
+            update_status(job_dir, status="bedgraph", step="Fragment bedGraph for SEACR", progress_pct=88)
             logger.info("\n>>> Fragment bedGraph for SEACR")
             generate_fragment_bedgraph(star_out_dirs, genome)
 

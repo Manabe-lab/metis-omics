@@ -11,6 +11,11 @@ run_apear <- function(enrichment_df,
                       inner_cutoff = 0.1,
                       outer_cutoff = 0.5,
                       min_cluster_size = 2,
+                      # Affinity Propagation only (clust_method == "affinity_propagation"):
+                      ap_damping = 0.9,         # smoothing factor (0.5-1.0)
+                      ap_preference = "median", # "median" / "min" / "max" / numeric
+                      ap_max_iter = 200,
+                      ap_conv_iter = 15,
                       color_by = NULL,
                       node_size = NULL,
                       repulsion = 1.0,
@@ -35,12 +40,69 @@ run_apear <- function(enrichment_df,
                            geneCol = params$genesCol,
                            method = sim_method)
 
-  # Find clusters
-  clusters <- findClusters(sim,
-                           method = clust_method,
-                           nameMethod = clust_name_method,
-                           minClusterSize = min_cluster_size,
-                           verbose = verbose)
+  # Find clusters — AP goes through the apcluster R package, others via aPEAR::findClusters
+  if (clust_method == "affinity_propagation") {
+    if (!requireNamespace("apcluster", quietly = TRUE)) {
+      stop("Affinity Propagation requires the 'apcluster' R package. ",
+           "Install with: install.packages('apcluster')")
+    }
+    library(apcluster)
+
+    # Determine the self-similarity (preference)
+    sim_off <- sim[lower.tri(sim)]
+    pref <- if (is.numeric(ap_preference)) {
+              as.numeric(ap_preference)
+            } else if (ap_preference == "median") {
+              median(sim_off, na.rm = TRUE)
+            } else if (ap_preference == "min") {
+              min(sim_off, na.rm = TRUE)
+            } else if (ap_preference == "max") {
+              max(sim_off, na.rm = TRUE)
+            } else {
+              median(sim_off, na.rm = TRUE)  # fallback
+            }
+
+    if (verbose) {
+      message(sprintf("AP: preference=%.4f, damping=%.2f, maxits=%d",
+                      pref, ap_damping, ap_max_iter))
+    }
+
+    ap <- apcluster::apcluster(s = sim, p = pref,
+                                lam = ap_damping,
+                                maxits = ap_max_iter,
+                                convits = ap_conv_iter,
+                                details = FALSE,
+                                includeSim = FALSE)
+
+    # Build a clusters named vector in the same format as aPEAR:
+    # names(clusters) = pathway name, values = exemplar pathway name (= cluster name)
+    pathways_all <- rownames(sim)
+    clusters <- rep(NA_character_, length(pathways_all))
+    names(clusters) <- pathways_all
+    exemplar_names <- pathways_all[ap@exemplars]
+    for (k in seq_along(ap@clusters)) {
+      member_idx <- ap@clusters[[k]]
+      member_names <- pathways_all[member_idx]
+      clusters[member_names] <- exemplar_names[k]
+    }
+
+    # Drop very small clusters (mark as NA so they appear unassigned)
+    cluster_sizes <- table(clusters[!is.na(clusters)])
+    small_exemplars <- names(cluster_sizes[cluster_sizes < min_cluster_size])
+    clusters[!is.na(clusters) & clusters %in% small_exemplars] <- NA_character_
+
+    if (verbose) {
+      n_clust <- length(unique(clusters[!is.na(clusters)]))
+      message(sprintf("AP found %d clusters (min_size=%d filter applied)",
+                      n_clust, min_cluster_size))
+    }
+  } else {
+    clusters <- findClusters(sim,
+                             method = clust_method,
+                             nameMethod = clust_name_method,
+                             minClusterSize = min_cluster_size,
+                             verbose = verbose)
+  }
 
   # Build network for layout computation
   # Reproduce the edge logic from aPEAR internals
@@ -65,6 +127,45 @@ run_apear <- function(enrichment_df,
           similarity = s,
           stringsAsFactors = FALSE
         ))
+      }
+    }
+  }
+
+  # For AP: add exemplar-spoke edges (so weakly-similar members are pulled
+  # together in the layout).
+  # AP assigns weakly-similar members below inner_cutoff to the same cluster,
+  # which causes them to scatter in the layout.
+  # Adding an auxiliary edge from each member -> exemplar pulls the cluster together.
+  if (clust_method == "affinity_propagation") {
+    valid_clusters <- clusters[!is.na(clusters)]
+    cluster_levels <- unique(valid_clusters)
+    spoke_rows <- list()
+    # Normalize existing edges for fast lookup
+    existing_keys <- if (nrow(edges) > 0) {
+      paste(pmin(edges$from, edges$to), pmax(edges$from, edges$to), sep = "\x1f")
+    } else character(0)
+    for (clev in cluster_levels) {
+      members <- names(valid_clusters)[valid_clusters == clev]
+      exemplar <- clev  # AP: cluster name == exemplar pathway name
+      if (!(exemplar %in% pathways)) next
+      others <- setdiff(members, exemplar)
+      for (m in others) {
+        key <- paste(min(exemplar, m), max(exemplar, m), sep = "\x1f")
+        if (key %in% existing_keys) next
+        s <- sim[exemplar, m]
+        if (is.na(s)) s <- 0
+        spoke_rows[[length(spoke_rows) + 1]] <- data.frame(
+          from = exemplar, to = m, similarity = s,
+          stringsAsFactors = FALSE
+        )
+        existing_keys <- c(existing_keys, key)
+      }
+    }
+    if (length(spoke_rows) > 0) {
+      edges <- rbind(edges, do.call(rbind, spoke_rows))
+      if (verbose) {
+        message(sprintf("AP: added %d exemplar-spoke edges for layout cohesion",
+                        length(spoke_rows)))
       }
     }
   }

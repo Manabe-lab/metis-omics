@@ -5,7 +5,6 @@ import rpy2.robjects as ro
 from rpy2.robjects.packages import importr
 from rpy2.robjects import pandas2ri
 from rpy2.robjects.vectors import StrVector
-import pyper
 import os
 import time
 import sys
@@ -316,8 +315,20 @@ test_method = st.sidebar.radio(
 # Permutation options
 st.sidebar.markdown("### Permutation Options:")
 n_permutations = st.sidebar.number_input(
-    "Number of permutations", 
+    "Number of permutations",
     min_value=100, max_value=10000, value=1000, step=100
+)
+
+# Upper limit on number of genes to analyze (trade-off with computation time)
+max_genes = st.sidebar.number_input(
+    "Max genes to analyze",
+    min_value=1, max_value=100000, value=100, step=100,
+    help=(
+        "Upper limit on the number of genes analyzed from the top of the list. "
+        "The permutation test is computationally expensive because it resamples "
+        "n_permutations times per gene. To analyze all genes, set this to a value "
+        "at or above the total gene count."
+    ),
 )
 
 # Seed setting for reproducibility
@@ -468,10 +479,14 @@ if df is not None:
         progress_bar = st.progress(0)
         status_text = st.empty()
         
-        # Limit sample count (considering computation time)
-        n_genes = min(df.shape[0], 100)  # maximum 100 genes
-        if df.shape[0] > 100:
-            st.warning(f"Analysis limited to first {n_genes} genes for computational efficiency")
+        # Upper limit on number of genes to analyze (adjustable via Max genes in the sidebar)
+        n_genes = min(df.shape[0], int(max_genes))
+        if df.shape[0] > n_genes:
+            st.warning(
+                f"Analysis limited to first {n_genes} of {df.shape[0]} genes "
+                f"(Max genes to analyze = {int(max_genes)}; "
+                f"increase it in the sidebar to analyze more)."
+            )
         
         for i, gene in enumerate(df.index[:n_genes]):
             progress_bar.progress((i + 1) / n_genes)

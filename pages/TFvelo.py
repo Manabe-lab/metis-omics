@@ -37,6 +37,7 @@ import traceback
 import subprocess
 import sys
 import io
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 # from contextlib import redirect_stdout, redirect_stderr  # Not needed
 
 # TFvelo specific imports
@@ -209,6 +210,13 @@ if data_source == "Upload new data":
         type=['h5ad'],
         help="Upload a preprocessed AnnData object with RNA velocity information"
     )
+    if uploaded_file is None:
+        _server_h5ad = server_file_tree_browser(
+            label="Or select an h5ad from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="tfv_h5ad", multiple=False)
+        if _server_h5ad:
+            uploaded_file = ServerUploadedFile(_server_h5ad)
 elif data_source == "Load saved TFvelo analysis for visualization":
     # Load saved analysis option - upload only
     st.subheader("📤 Upload TFvelo Analysis File")
@@ -218,6 +226,14 @@ elif data_source == "Load saved TFvelo analysis for visualization":
         help="Upload a TFvelo analysis result file (.h5ad format)",
         key="tfvelo_upload"
     )
+
+    if uploaded_file is None:
+        _server_h5ad_res = server_file_tree_browser(
+            label="Or select an h5ad from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="tfv_res", multiple=False)
+        if _server_h5ad_res:
+            uploaded_file = ServerUploadedFile(_server_h5ad_res)
 
     if uploaded_file is not None:
         try:
@@ -2193,13 +2209,19 @@ If the number of genes is too low, consider relaxing to around 0.5-0.6."""
 
                         # Read file for download
                         with open(temp_path, 'rb') as f:
-                            st.download_button(
-                                label=f"📥 Download {filename}",
-                                data=f.read(),
-                                file_name=filename,
-                                mime='application/octet-stream',
-                                key="download_h5ad"
-                            )
+                            _h5ad_bytes = f.read()
+
+                        # Stash for server-side save (survives reruns)
+                        st.session_state["tfv_result_h5ad_bytes"] = _h5ad_bytes
+                        st.session_state["tfv_result_h5ad_name"] = filename
+
+                        st.download_button(
+                            label=f"📥 Download {filename}",
+                            data=_h5ad_bytes,
+                            file_name=filename,
+                            mime='application/octet-stream',
+                            key="download_h5ad"
+                        )
 
                         # Clean up temp file
                         os.remove(temp_path)
@@ -2208,6 +2230,14 @@ If the number of genes is too low, consider relaxing to around 0.5-0.6."""
 
                     except Exception as save_error:
                         st.error(f"Failed to prepare download: {str(save_error)}")
+
+                if st.session_state.get("tfv_result_h5ad_bytes"):
+                    server_save_file(
+                        default_name=st.session_state.get("tfv_result_h5ad_name", "tfvelo_analysis.h5ad"),
+                        key_prefix="tfv_save",
+                        write_fn=lambda p: open(p, "wb").write(st.session_state["tfv_result_h5ad_bytes"]),
+                        last_dir_key="last_scrna_save",
+                    )
 
             with col2:
                 if st.button("📋 Download Summary Report (.txt)", help="Download analysis summary as text file", key="tab4_download_report"):

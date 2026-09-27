@@ -1502,92 +1502,123 @@ def load_tfs_list(file) -> Set[str]:
         return set()
 
 @st.cache_data
-def load_regulon_data(file) -> Tuple[Dict[str, Set[str]], Set[str]]:
+def load_regulon_data(file) -> Tuple[Dict[str, Set[str]], Set[str], bool]:
     """
     Load regulon data (supports TSV or JSON format)
+
+    (+)/(-) regulons produced by pySCENIC --all_modules are merged (union)
+    as the same TF's targets. This provides:
+    - Hub identification: captures the TF's overall regulator role
+    - Master regulator detection: combines both activator/repressor functions
+
     Returns:
-        Tuple[Dict[str, Set[str]], Set[str]]: (regulon_data, all_genes)
-        - regulon_data: Dictionary of TF and its regulatory genes
-        - all_genes: Set of all genes (TFs and target genes)
+        Tuple[Dict[str, Set[str]], Set[str], bool]:
+            (regulon_data, all_genes, has_repressor)
+        - regulon_data: dict of TF (suffix stripped) to its merged regulatory genes
+        - all_genes: set of all genes (TFs and target genes)
+        - has_repressor: whether the input data contained any (-) regulon
     """
     regulon_data = defaultdict(set)
     all_genes = set()
-    
+    has_repressor = False
+
     content = file.getvalue().decode('utf-8')
-    
+
     # Check if JSON format
     if content.strip().startswith('[') or content.strip().startswith('{'):
         try:
             import json
             data = json.loads(content)
-            
+
             # Process pySCENIC JSON format
             if isinstance(data, list):
                 # List format: [{"TF": "TF1", "TargetGenes": [...]}, ...]
                 for regulon in data:
                     if isinstance(regulon, dict):
                         # Support various key names
-                        tf = regulon.get('TF') or regulon.get('tf') or regulon.get('transcription_factor') or ''
+                        tf_raw = regulon.get('TF') or regulon.get('tf') or regulon.get('transcription_factor') or ''
                         if 'Regulon' in regulon:
-                            tf = regulon['Regulon'].split('(')[0].strip()
-                        
+                            tf_raw = regulon['Regulon']
+                        if '(-)' in str(tf_raw):
+                            has_repressor = True
+
                         # Get target genes (Support various key names）
                         targets = regulon.get('TargetGenes') or regulon.get('targetGenes') or \
                                  regulon.get('targets') or regulon.get('genes') or []
-                        
-                        if tf:
-                            tf = tf.split('(')[0].strip()  # Remove (+) etc
-                            regulon_data[tf] = set(targets)
+
+                        if tf_raw:
+                            tf = str(tf_raw).split('(')[0].strip()  # Remove (+)/(-) and merge
+                            regulon_data[tf].update(targets)         # MERGE (union) of activator + repressor
                             all_genes.add(tf)
                             all_genes.update(targets)
-            
+
             elif isinstance(data, dict):
                 # Dictionary format: {"TF1": ["gene1", "gene2"], ...}
-                for tf, targets in data.items():
-                    tf = tf.split('(')[0].strip()
+                for tf_raw, targets in data.items():
+                    if '(-)' in str(tf_raw):
+                        has_repressor = True
+                    tf = str(tf_raw).split('(')[0].strip()
                     if isinstance(targets, list):
-                        regulon_data[tf] = set(targets)
+                        regulon_data[tf].update(targets)             # MERGE
                         all_genes.add(tf)
                         all_genes.update(targets)
-            
+
             # Return here if JSON processing succeeds
             if regulon_data:
-                return regulon_data, all_genes
-                
+                return regulon_data, all_genes, has_repressor
+
         except (json.JSONDecodeError, Exception) as e:
             # If JSON parsing fails, continue processing as TSV format
             pass
-    
-    # TSV format processing (existing code)
+
+    # TSV format processing
     lines = content.splitlines()
     for line in lines[1:]:  # Skip header
         row = line.split('\t')
         if len(row) >= 2:
-            tf = row[0].split('(')[0].strip()
+            tf_raw = row[0]
+            if '(-)' in tf_raw:
+                has_repressor = True
+            tf = tf_raw.split('(')[0].strip()
             genes = {gene.strip() for gene in row[1].split(',')}
-            regulon_data[tf] = genes
+            regulon_data[tf].update(genes)                           # MERGE
             all_genes.add(tf)
             all_genes.update(genes)
-    
-    return regulon_data, all_genes
+
+    return regulon_data, all_genes, has_repressor
 
 @st.cache_data
-def load_csi_data(file) -> Dict[str, Dict[str, float]]:
-    """Load CSI data"""
+def load_csi_data(file) -> Tuple[Dict[str, Dict[str, float]], bool]:
+    """
+    Load CSI data
+
+    The CSI for (+)/(-) regulons produced by pySCENIC --all_modules is
+    merged by taking the max across the same TF pair (keeping the strongest
+    relationship).
+
+    Returns:
+        Tuple[Dict[str, Dict[str, float]], bool]: (csi_data, has_repressor)
+    """
     csi_data = defaultdict(dict)
+    has_repressor = False
     content = file.getvalue().decode('utf-8').splitlines()
     for line in content[1:]:  # Skip header
         row = line.split(',')
         if len(row) >= 3:
             # Extract TF name from 1st and 2nd columns (remove numbers onwards)
-            tf1 = row[0].split('(')[0].split()[0].strip()
-            tf2 = row[1].split('(')[0].split()[0].strip()
+            raw1 = row[0]
+            raw2 = row[1]
+            if '(-)' in raw1 or '(-)' in raw2:
+                has_repressor = True
+            tf1 = raw1.split('(')[0].split()[0].strip()
+            tf2 = raw2.split('(')[0].split()[0].strip()
             try:
                 csi = float(row[2])
-                csi_data[tf1][tf2] = csi
+                existing = csi_data[tf1].get(tf2, 0.0)
+                csi_data[tf1][tf2] = max(existing, csi)              # MAX MERGE
             except ValueError:
                 continue
-    return csi_data
+    return csi_data, has_repressor
 
 
 def get_connected_tfs(regulon_data: Dict[str, Set[str]], 
@@ -1775,19 +1806,26 @@ def calculate_weighted_centrality(tf_network: nx.DiGraph,
             for u, v, data in tf_network.edges(data=True):
                 if 'weight' not in data:
                     data['weight'] = 1.0
-        
-        # Same as existing code from here on
+
+        # Precompute weight -> distance (1/weight) for use with betweenness.
+        # CSI/adjacencies weight is a "strength", so it must be inverted to be
+        # used as a distance.
+        for u, v, data in tf_network.edges(data=True):
+            w = data.get('weight', 1.0)
+            data['distance'] = 1.0 / w if w > 0 else float('inf')
+
         weighted_degree = {}
         for node in tf_network.nodes():
             in_weight = sum(d['weight'] for u, v, d in tf_network.in_edges(node, data=True))
             out_weight = sum(d['weight'] for u, v, d in tf_network.out_edges(node, data=True))
             weighted_degree[node] = (in_weight + out_weight) / (2 * tf_network.number_of_nodes() - 2)
-        
-        # Other centrality calculations can be modified similarly
-        betweenness_centrality = nx.betweenness_centrality(tf_network, weight='weight')
+
+        # Betweenness: uses distance (1/weight). Strong connection = short distance = more likely on shortest path
+        betweenness_centrality = nx.betweenness_centrality(tf_network, weight='distance')
+        # PageRank, Eigenvector: weight is correctly interpreted as connection strength
         pagerank = nx.pagerank(tf_network, weight='weight')
         eigenvector_centrality = nx.eigenvector_centrality(tf_network, weight='weight')
-        
+
     except Exception as e:
         # Fallback
         weighted_degree = nx.degree_centrality(tf_network)
@@ -1813,7 +1851,12 @@ def identify_hubs_weighted(tf_network: nx.DiGraph, weight_threshold: float = 0.9
 
 def identify_bottlenecks_weighted(tf_network: nx.DiGraph, betweenness_threshold: float = 0.9) -> Set[str]:
     """Identify bottlenecks in weighted network"""
-    betweenness = nx.betweenness_centrality(tf_network, weight='weight')
+    # Compute the distance attribute if it doesn't exist
+    for u, v, data in tf_network.edges(data=True):
+        if 'distance' not in data:
+            w = data.get('weight', 1.0)
+            data['distance'] = 1.0 / w if w > 0 else float('inf')
+    betweenness = nx.betweenness_centrality(tf_network, weight='distance')
     threshold = np.percentile(list(betweenness.values()), betweenness_threshold*100)
     bottlenecks = {node for node, bc in betweenness.items() if bc >= threshold}
     return bottlenecks
@@ -2729,8 +2772,24 @@ window.addEventListener('load', function() {
             ''')
 
     # Save and display network
-    # generate the full HTML and write it directly
-    html_content = net.generate_html()
+    # pyvis API version compatibility: newer versions have generate_html(), older versions only have write_html()
+    try:
+        html_content = net.generate_html()
+    except AttributeError:
+        # pyvis < 0.3.0: write_html -> read back from a temp file
+        import tempfile
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.html', delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            net.write_html(tmp_path, notebook=False)
+            with open(tmp_path, 'r', encoding='utf-8') as f:
+                html_content = f.read()
+        finally:
+            import os as _os
+            try:
+                _os.unlink(tmp_path)
+            except OSError:
+                pass
 
     # pyvis 0.3+ generates HTML containing a local-file reference
     # <script src="lib/bindings/utils.js">. Streamlit cannot read local
@@ -3231,13 +3290,13 @@ def get_hub_nodes(method: str, network: nx.DiGraph,
     weighted_degree, weighted_between, weighted_pagerank, weighted_eigenvector = centrality_data
     
     if method == "top_degree":
-        return set(sorted(weighted_degree.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_degree.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_pagerank":
-        return set(sorted(weighted_pagerank.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_pagerank.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_betweenness":
-        return set(sorted(weighted_between.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_between.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_eigenvector":
-        return set(sorted(weighted_eigenvector.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_eigenvector.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "degree_hub":
         return identify_hubs_weighted(network, weight_threshold=percentile/100)
     elif method == "bottleneck_hub":
@@ -3275,20 +3334,115 @@ def main():
 
     st.markdown("##### Select edge weight data source:") #Need space or next selection won't work!!!!!!!!!!!!!!!!!!!!!!!!
 
+    with st.expander("📖 CSI vs Adjacency detailed guide", expanded=False):
+        st.markdown("""
+### 1. What is each one measuring?
+
+|  | **CSI** (Connection Specificity Index) | **Adjacency** (Importance score) |
+|---|---|---|
+| What it measures | co-activation specificity between regulons | TF→target expression dependency |
+| Directionality | undirected (symmetric) | directed (TF→target) |
+| Sign | positive co-activation only | both activation and repression |
+| Cellular context | co-activation observed across cells | expression correlation across all cells |
+| Biological meaning | **functional coordination** | **direct regulation** |
+
+### 2. Choosing an edge filter (threshold)
+
+| Purpose | Recommended | Reason |
+|------|------|------|
+| Master regulator / lineage module discovery | **CSI** | captures functional modules |
+| Comprehensive regulatory inference | **Adjacency** | also includes repressive regulation |
+| Analysis including repressors | **Adjacency** | CSI tends to exclude repression |
+| Sparse network visualization | CSI > 0.7 (Suo 2018) | literature standard |
+
+⚠ **Note**: because the CSI threshold represents co-activation specificity, edges involving repression tend to be excluded. Use the Adjacency threshold for comprehensive regulatory inference.
+
+### 3. Choosing a hub identification method
+
+| Hub type | Recommended metric | Biological concept | Example (hematopoiesis) |
+|-----------|---------|-----------|----------|
+| **Master regulator (orchestrator)** | **CSI** | center of the lineage program | Spi1, Gata1, Ikzf1 |
+| **Transcriptional driver** | **Adjacency** | mechanistic driver | Hlf, Mecom, Klf6 |
+| **Bottleneck (commitment switch)** | Either + betweenness | TF that determines lineage transition | (Yu 2007 PLoS CB) |
+
+🟢 **Best practice**: compute **both** CSI hubs and Adjacency hubs **and compare**
+- Common to both: strong master regulator
+- CSI only: functional orchestrator
+- Adjacency only: general driver
+
+### 4. Choosing a CSI threshold
+
+| Approach | Value | Source |
+|----------|-----|------|
+| **Literature standard** | CSI > 0.7 | Suo 2018 (Cell Reports) |
+| **Data-driven** | 90-95th percentile | recommended |
+| **Exploratory** | CSI > 0.5 | more lenient |
+
+🟡 In the **CSI > 0.5 high-threshold region** the literature value (0.7) is practically reasonable. At lower thresholds, values differ by implementation.
+
+### 5. Notes on the CSI implementation
+
+- This implementation is a Python port of [FloWuenne/scFunctions](https://github.com/FloWuenne/scFunctions) (R)
+- De facto standard in the SCENIC community
+- There are small differences from the formula in the Suo 2018 paper text in how mixed cases are handled (essentially identical in the high-CSI region)
+
+### 6. Standard usage of CSI
+
+🟢 **The original intended use is "module discovery via clustering"** (Bass 2013, Suo 2018, FloWuenne):
+```
+CSI matrix → hierarchical clustering (Euclidean) → regulon modules (M1-Mn)
+```
+Threshold-based edge filtering is a **secondary, visualization-oriented** use.
+
+### 7. Recommended workflow (e.g., HSC-MPP-myeloid analysis)
+
+```
+1. SCENICcsi.py for the CSI matrix + module clustering
+2. In SCENIC_network.py:
+   - target-gene-centered TF network
+   - Edge filter: CSI primary (master regulator focus)
+   - Hub: identified by CSI weight
+   - Bottleneck: explored via betweenness for lineage switches
+3. Also verify important hubs with Adjacency
+4. Check consistency with literature markers (Spi1, Gata1, Ikzf1, etc.)
+```
+
+### Summary table
+
+| Question | Answer |
+|------|------|
+| Which represents direct regulation, CSI or Adjacency? | **Adjacency** |
+| Which to look at for master regulators (lineage orchestrators)? | **CSI** |
+| Which to look at if repressive regulation matters? | **Adjacency** |
+| What is the literature-standard threshold value? | **CSI > 0.7** (Suo 2018) |
+| What is CSI's original intended use? | **module discovery via clustering** |
+| Should both be used for hub identification? | 🟢 **YES** (they capture different kinds of hubs) |
+""")
+
     # Select data to use for edges
     edge_weight_source = st.radio(
         "Data type:",
         ["CSI Data", "Adjacencies Data", "Equal Weights (No edge weight data)"],
         key="edge_data_source_radio",
-        help="""CSI: How specific the similarity of activation patterns between two regulons is. Regulons sharing high CSI are likely to co-regulate downstream genes.
-        Adjacencies: Indicates the strength of regulatory relationship between TF and its target. Higher values suggest stronger regulatory relationships where TF expression changes have greater impact on target gene expression, representing more reliable gene regulatory relationships.
+        help="""CSI: how specific the similarity of activation patterns between two regulons is. Regulons sharing a high CSI likely co-regulate downstream genes together.
+        Adjacencies: indicates the strength of the regulatory relationship between a TF and its target. A higher value suggests a stronger regulatory relationship, where a change in TF expression is more likely to have a large effect on target gene expression — representing a more reliable gene-regulatory relationship.
+
+⚠ Note: because the CSI threshold represents co-activation specificity, edges involving repression tend to be excluded. Use the Adjacencies threshold for comprehensive regulatory inference.
+CSI is well suited to exploring master regulators/lineage-specific modules.
         """
     )
 
 
     st.markdown("##### Upload Regulon Data")
+    st.caption(
+        "ℹ️ TF_(+) (activator) and TF_(-) (repressor) regulons produced by pySCENIC "
+        "`--all_modules` are **merged as the same TF** in this tool (targets are unioned, "
+        "CSI is maxed). Hub TFs are evaluated by their overall regulator role, including "
+        "both activator/repressor functions. "
+        "To analyze activators/repressors separately, use SCENICcsi.py / SCENICviewer.py."
+    )
     regulon_file = st.file_uploader(
-        "regulons.json (pySCENIC) or regulons.seurat_object.filtered_by_pySCENIC.txt or regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt or regulons.seurat_object.txt", 
+        "regulons.json (pySCENIC) or regulons.seurat_object.filtered_by_pySCENIC.txt or regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt or regulons.seurat_object.txt",
         type=['txt', 'tsv', 'json'],
         help ='regulons.seurat_object.filtered_by_pySCENIC.txt is filtered by pySCENIC. In regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt, regulons with 10 or fewer cells determined to have activated regulon are excluded.'
     )
@@ -3303,13 +3457,21 @@ def main():
 
     if edge_weight_source == "CSI Data":
         csi_file = st.file_uploader(
-            "**Upload CSI Data (e.g., csi_results.csv)**", 
+            "**Upload CSI Data (e.g., csi_results.csv)**",
             type=['csv']
         )
         if csi_file:
-            csi_data = load_csi_data(csi_file)
+            csi_data, csi_has_repressor = load_csi_data(csi_file)
             edge_weights_data = csi_data
             st.write("CSI: connection specificity index. Please calculate using SCENIC CSI app.")
+            if csi_has_repressor:
+                st.warning(
+                    "⚠ **Repressor regulon (-) detected**: "
+                    "TF_(+) and TF_(-) are treated as the same TF, and their CSI is **merged by max** "
+                    "(the strongest activator/repressor relationship is used). This means hub "
+                    "identification reflects the TF's overall regulator role. If you want to "
+                    "analyze activators/repressors separately, use SCENICcsi.py or SCENICviewer.py."
+                )
 
 
     elif edge_weight_source == "Adjacencies Data":
@@ -3548,9 +3710,14 @@ def main():
                             type=['csv']
                         )
                         if secondary_file:
-                            secondary_data = load_csi_data(secondary_file)
+                            secondary_data, sec_csi_has_repressor = load_csi_data(secondary_file)
                             st.write("CSI: connection specificity index.")
-                            
+                            if sec_csi_has_repressor:
+                                st.warning(
+                                    "⚠ Repressor regulon (-) detected in secondary CSI. "
+                                    "CSI for TF pairs has been merged by max."
+                                )
+
                             secondary_threshold = st.slider(
                                 "CSI Threshold", 
                                 0.0, 1.0, 0.3,
@@ -3622,8 +3789,16 @@ def main():
     
     if required_files_uploaded:
         # Load data
-        regulon_data, all_genes = load_regulon_data(regulon_file)
-        
+        regulon_data, all_genes, reg_has_repressor = load_regulon_data(regulon_file)
+        if reg_has_repressor:
+            st.warning(
+                "⚠ **Repressor regulon (-) detected in the regulon data**: "
+                "TF_(+) and TF_(-) are merged as the same TF, with their targets **unioned**. "
+                "This means hub TFs are identified including both activator/repressor functions. "
+                "This behavior is optimized for network analysis (centrality, hub identification); "
+                "if you want to analyze activators/repressors separately, use SCENICcsi.py or SCENICviewer.py."
+            )
+
         # Automatically load TF list
         all_tfs = load_tfs_list(regulon_file)
         # Determine species

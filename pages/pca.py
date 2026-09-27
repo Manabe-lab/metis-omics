@@ -165,11 +165,11 @@ if 'df' in st.session_state:
         df = st.session_state.df
         input_file_type = 'tsv'
         file_name_head = st.session_state.uploaded_file_name
-        # Homerpairrespond
+        # Homer support
         if "Transcript/RepeatID" in df.columns[0]:
             df = df.iloc[:,8:]
             st.write(df.head())
-        if "Row_name" in df.columns.to_list(): # Row_nametheincludemuandki
+        if "Row_name" in df.columns.to_list(): # when Row_name is included
             df = df.set_index('Row_name')
             df.index.name = "Gene"
 
@@ -218,24 +218,24 @@ if use_upload == 'Yes':
             if input_file_type == "csv":
                 df = read_csv(uploaded_file, index_col = 0)
             elif input_file_type == "excel" :
-                df = read_excel(uploaded_file, index_col = 0) #cachesarerufunctiontheuseu
+                df = read_excel(uploaded_file, index_col = 0) #use the cached function
             elif input_file_type ==  'Homer-excel':
                 df = read_excel(uploaded_file)
             elif input_file_type == "Homer":
                 df = read_csv(uploaded_file, sep = '\t')
             else:
                 df = read_csv(uploaded_file, sep = '\t', index_col = 0)
-        except: # excel filetheclearshowshiteinotandki
+        except: # when the excel file is not explicitly specified
             df = read_excel(uploaded_file)
             nonexplicit_excel = True
 
-    ##### Homerofchangechangepartdiv
+    ##### Homer conversion section
         if input_file_type == "Homer":
             df = df.iloc[:,7:]
             colnames = df.columns.tolist()
             colnames[0] = 'Gene'
 
-            # colnamesofchangechange
+            # convert colnames
             search_word = '([^\ \(]*)\ \(.*'
 
             for i in range(1, len(colnames)):
@@ -255,27 +255,27 @@ if use_upload == 'Yes':
         else: # Excel display may not show clearly.
             content = df.columns.tolist()
             if "Annotation/Divergence" in content:
-                 # colnamesofchangechange
+                 # convert colnames
                 search_word = '([^\ \(]*)\ \(.*'
 
                 for i in range(1, len(content)):
                     match = re.search(search_word, content[i])
                     if match:
                         content[i] = match.group(1).replace(' ', '_')
-                df.columns = content # oneoncenamebeforethechangefurther
-                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel pairrespond
+                df.columns = content # rename columns temporarily
+                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for Excel compatibility
                 pattern = "([^|]*)"
                 repatter = re.compile(pattern)
                 f_annotation = lambda x: repatter.match(x).group(1)
                 df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-                # annotation/divergencebeforetheremoveku
+                # drop everything before annotation/divergence
                 df = df.loc[:,'Annotation/Divergence':]
                 content = df.columns.tolist()
                 content[0] = 'Gene'
                 df.columns = content
                 st.write("Converted Annotation/Divergence to gene symbols.")
                 df.set_index("Gene", inplace = True)
-            elif nonexplicit_excel: # excel filetheclearshowshiteinotandki
+            elif nonexplicit_excel: # when the excel file is not explicitly specified
                 df.set_index(content[0], inplace = True)
 
 
@@ -295,7 +295,7 @@ if use_upload == 'Yes':
 
 if df is not None:
 
-########## excelpairrespond?
+########## Excel compatibility?
     st.write("All zero count genes are removed.")
     if df.isnull().values.sum() > 0:
         st.write("There are " + str(df.isnull().values.sum()) + " NaN in :")
@@ -308,6 +308,20 @@ if df is not None:
             df = df.dropna(how='any')
     df = df.loc[~(df==0).all(axis=1)] #Remove rows with all zeros
 ############
+    # Only show the sequential-rename option when there are no sample names
+    # (columns are a numeric index). Don't show it for normal (string) sample
+    # names (this was added in b8878d1, but the intent was to show it only
+    # for numeric columns, which this fixes).
+    cols_are_numeric = all(isinstance(c, (int, float, np.integer, np.floating)) for c in df.columns)
+    if cols_are_numeric:
+        st.warning("Column names appear to be numeric (no sample names detected).")
+        rename_samples = st.checkbox('Rename samples with sequential numbers (Sample1, Sample2, ...)?',
+                                     value=True)
+        if rename_samples:
+            prefix = st.text_input("Sample name prefix:", value="Sample")
+            new_names = [f"{prefix}{i+1}" for i in range(len(df.columns))]
+            df.columns = new_names
+
     st.write(str(len(df)) + ' genes')
     st.write(df.iloc[:3,:30])
     convert_to = "raw_data"
@@ -458,7 +472,7 @@ if df is not None:
     st.write("###### Uncheck this to set individual colors for each point.")
     if category:
         condition = [str(i) for i in condition] # https://stackoverflow.com/questions/69578431/how-to-fix-streamlitapiexception-expected-bytes-got-a-int-object-conver
-        # Errorisoutruforallrisutoofincontentthestrtochangechangeshitefromdfthemakeru
+        # convert all list contents to str before building the df (otherwise this raises an error)
 #        df_f = pd.DataFrame(df.columns.tolist(), index = df.columns.tolist() , columns = ["Group"]).copy()
         group_condition = remove_common_suffix(condition) #Remove common suffix elements
         group_condition = [remove_sample_num(x) for x in group_condition] #Remove trailing numbers
@@ -502,11 +516,11 @@ if df is not None:
             if ',' not in genes:
                 gene_list = genes.split(' ')
             else:
-                genes =  ''.join(genes.split()) #emptywhitetheremoveku
+                genes =  ''.join(genes.split()) #remove whitespace
                 gene_list = genes.split(',')
-            genes = list(filter(lambda x: x != "", genes)) #emptywhitetheremoveku
+            genes = list(filter(lambda x: x != "", genes)) #remove empty strings
 
-            # intersectthegetru
+            # take the intersection
             gene_list = set(df.index.tolist()) & set(gene_list)
             df = df.loc[list(gene_list),:]
     st.markdown('---')
@@ -533,13 +547,28 @@ if df is not None:
                     default_scale = False
 
             pca_scale = st.checkbox('Standardize (Z-score) before PCA?', value=default_scale,
-                                   help='Standardize each gene to mean=0, variance=1 before PCA calculation.\n\n'
-                                        '**Recommended settings:**\n'
-                                        '- **Raw counts/CPM/TPM**: Checked (standardization needed)\n'
-                                        '- **rlog/vst normalized data**: Unchecked (already properly normalized)\n'
-                                        '- **TMM/UQF**: Variance stabilizing transformation to logCPM or voom needed\n\n'
-                                        'rlog/vst has already adjusted the scale between genes through variance stabilizing transformation,'
-                                        'so additional standardization is usually unnecessary.')
+                                   help='Standardizes each gene to mean 0, variance 1 before computing PCA.\n\n'
+                                        '**Recommended settings (by this app\'s input data type):**\n'
+                                        '- **Raw counts/CPM/TPM**: check it (standardization needed)\n'
+                                        '- **rlog/vst-normalized data**: uncheck it (already properly normalized)\n'
+                                        '- **TMM/UQF**: needs a variance-stabilizing transform to logCPM or voom first\n\n'
+                                        '**Standard workflow by field:**\n\n'
+                                        '| Field | Transform | z-score before PCA | Basis |\n'
+                                        '|---|---|---|---|\n'
+                                        '| Bulk RNA-seq (DESeq2) | VST / rlog | No | `DESeq2::plotPCA()` runs `prcomp` with `scale.=FALSE`. VST/rlog already stabilizes variance |\n'
+                                        '| Bulk RNA-seq (edgeR/limma) | logCPM | Usually not | Default for `plotMDS` / `prcomp`. logCPM partially stabilizes variance |\n'
+                                        '| scRNA-seq (Seurat) | log-normalize | Yes | `ScaleData()` -> `RunPCA()` is the standard workflow |\n'
+                                        '| scRNA-seq (Scanpy) | log1p | Yes (optional) | `sc.pp.scale()` -> `sc.tl.pca()` |\n\n'
+                                        '**What z-scoring does or doesn\'t do:**\n'
+                                        '- **With it**: every gene gets equal weight, so PCs aren\'t dominated by highly '
+                                        'expressed genes. Favorable in scRNA when you want to capture cell-type markers '
+                                        '(important even at low expression).\n'
+                                        '- **Without it**: high-variance genes drive the PCs. This is the bulk RNA-seq '
+                                        'tradition of treating high variance after log/VST as "biologically interesting signal".\n\n'
+                                        '**Practical guidance for log transforms + count data:**\n'
+                                        '- `log2(CPM+1)`, `log2(counts+1)`: low-count genes still have high variance '
+                                        '(mean-variance dependence remains) -> z-scoring is more stable.\n'
+                                        '- `rlog` / `VST`: variance is already stabilized -> z-scoring is unnecessary (it tends to discard information).')
             x_show = int(st.text_input("X dim:", value = 1))
             y_show = int(st.text_input("Y dim:", value = 2))
             if x_show > 15 or y_show > 15:
@@ -594,6 +623,35 @@ if df is not None:
                 'Pastel2','Set3','Antique','Bold','Pastel','Prism','Safe','Vivid'), key = 'Plotly')
         c_choice = getattr(px.colors.qualitative, color_choice)
         saveas  = st.radio("Save plot as:",('pdf', 'png','html'), key='PDF')
+
+        # Choose the 2D plot renderer (3D is fixed to WebGL by plotly and cannot be changed)
+        #   SVG  : each point is an SVG <circle> node -> PDF is **truly vector**
+        #          (individual dots can be edited in Illustrator). Fine in the
+        #          browser up to a few thousand points too.
+        #   WebGL: GPU-accelerated, fast even for large (>10k point) datasets,
+        #          but embedded in the PDF as a raster image (not editable).
+        renderer_2d = st.radio(
+            "2D plot renderer:",
+            ('SVG (vector PDF)', 'WebGL (raster PDF, fast for >10k pts)'),
+            index=0, key='pca_renderer_2d',
+            help="**SVG (default)**: each dot is an individual SVG circle, so the "
+                 "PDF download is output as **true vector** and each point can be "
+                 "selected/edited in Illustrator/Inkscape. Fast enough in the "
+                 "browser up to a few thousand points.\n\n"
+                 "**WebGL**: GPU-accelerated, giving smooth interactive zoom/hover "
+                 "even beyond 10,000 points, but when kaleido generates a PDF it "
+                 "**embeds the WebGL canvas as a raster image** (not editable, "
+                 "jagged when zoomed). SVG is recommended for sample-level PCA "
+                 "(usually a few hundred points). Use WebGL only when you need "
+                 "interactive speed for large cell-level PCA (e.g. 40k points).\n\n"
+                 "3D plots (px.scatter_3d) are always WebGL due to plotly's own "
+                 "constraint, so their PDF is always raster.")
+        render_mode_2d = 'webgl' if renderer_2d.startswith('WebGL') else 'svg'
+        if render_mode_2d == 'webgl' and saveas == 'pdf':
+            st.warning(
+                "⚠️ WebGL renderer + PDF: the output PDF will have a **raster "
+                "image** embedded (individual dots cannot be edited). If you want "
+                "a vector PDF, set the renderer to SVG.")
 
 
     st.write('Data to use:')
@@ -685,9 +743,9 @@ if df is not None:
 
             if reduc_dim == '2D':
                 if not show_text:
-                    fig = px.scatter(df_pca, x= pca_x, y= pca_y, color=condition, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_pca, x= pca_x, y= pca_y, color=condition, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                 else:
-                    fig = px.scatter(df_pca, x= pca_x, y= pca_y, color=condition, text = label2show , color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_pca, x= pca_x, y= pca_y, color=condition, text = label2show , color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
@@ -729,9 +787,9 @@ if df is not None:
 
             if reduc_dim == '2D':
                 if not show_text:
-                    fig = px.scatter(df_tsne, x= 'tSNE1', y= 'tSNE2', color=condition, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_tsne, x= 'tSNE1', y= 'tSNE2', color=condition, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                 else:
-                    fig = px.scatter(df_tsne, x= 'tSNE1', y= 'tSNE2', color=condition, text = label2show, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_tsne, x= 'tSNE1', y= 'tSNE2', color=condition, text = label2show, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
@@ -766,9 +824,9 @@ if df is not None:
 #                df_umap.index = condition
             if reduc_dim == '2D':
                 if not show_text:
-                    fig = px.scatter(df_umap, x= 'UMAP1', y= 'UMAP2', color=condition, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_umap, x= 'UMAP1', y= 'UMAP2', color=condition, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                 else:
-                    fig = px.scatter(df_umap, x= 'UMAP1', y= 'UMAP2', color=condition, text = label2show, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_umap, x= 'UMAP1', y= 'UMAP2', color=condition, text = label2show, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
@@ -797,9 +855,9 @@ if df is not None:
 
             if reduc_dim == '2D':
                 if not show_text:
-                    fig = px.scatter(df_umap, x= 'MDS1', y= 'MDS2', color=condition, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_umap, x= 'MDS1', y= 'MDS2', color=condition, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                 else:
-                    fig = px.scatter(df_umap, x= 'MDS1', y= 'MDS2', color=condition, text = label2show, color_discrete_sequence=c_choice)
+                    fig = px.scatter(df_umap, x= 'MDS1', y= 'MDS2', color=condition, text = label2show, color_discrete_sequence=c_choice, render_mode=render_mode_2d)
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
