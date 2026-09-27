@@ -1399,144 +1399,336 @@ if df is not None:
         calc_div = st.checkbox('Divided by (e.g., 1000, 1000,000)?', value = False)
         if calc_div:
             div_unit =  int(st.text_input("Unit: ",  value=1))
-            df = df/div_unit
+        else:
+            div_unit = 1
         calc_log = st.checkbox('Log transformation?')
         if calc_log:
             howlog = st.radio('Method', ['log2+1', 'log2', 'loge+1', 'loge','log10+1','log10', 'asinh'])
         else:
             howlog ='No'
 
-        st.markdown("######   ")
-
-        if min_val != f_inf:
-            df = df[df.apply(min, axis=1) > min_val]
-
-
-        if max_val != f_inf:
-            df =  df[df.apply(max, axis=1) > max_val] # If this is min, it will be deleted if even one 0 exists.
-
-        if delta_val > 1:
-            df = df[df.apply(max, axis=1) > df.apply(min, axis=1) + delta_val]
-
-
-        if fold_val > 1:
-            df = df[df.apply(max, axis=1) > df.apply(min, axis=1) * fold_val]
-
-        if min_variance > 0:
-            df = df.loc[(df.index[(df.var(axis=1) > min_variance)]),:]
-
-        if high_min_val != p_inf:
-            df = df[df.apply(max, axis=1) <= high_min_val]
-
-        if high_max_val != p_inf:
-            df =  df[df.apply(min, axis=1) <= high_max_val] # If this is min, it will be deleted if even one 0 exists.
-
-        if top_n != p_inf:
-            top_ix = df.mean(axis = 1).sort_values(ascending=False).head(10).index
-            new_index = [x for x in df.index.to_list() if x in top_ix]
-            df = df.loc[new_index,:]
-
-        df = df.astype('float')
-
-        if howlog == 'log2+1':
-            df = np.log2(df+1)
-        elif howlog == 'log2':
-            df = np.log2(df)
-        elif howlog == 'loge+1':
-            df = np.log1p(df)
-        elif howlog == 'loge':
-            df = np.log(df)
-        elif howlog == 'log10+1':
-            df = np.log10(df+1)
-        elif howlog == 'log10':
-            df = np.log10(df)
-        elif howlog == 'asinh':
-            df = np.arcsinh(df)
-
 
 
     st.markdown("##### Data standardization (Z-score transformation) ?")
     calc_z = st.checkbox('Z-score?', label_visibility =  'collapsed')
-    if calc_z:
-        center0_z= True
-        df_z = df.copy()
-        m = df_z.mean(1)
-        s = df_z.std(1)
-        df_z = df_z.sub(m, axis=0).div(s, axis = 0)
-        df_z = np.round(df_z, decimals=10)
-        df_z = df_z.loc[~(df_z==0).all(axis=1)] # Remove rows where all are 0
-        df_z = df_z.dropna(how='any', axis=0) # Error handling
 
-        # Check for columns with near-zero variance after Z-score transformation
-        # These columns will appear white/neutral because values are near 0
-        col_stds = df_z.std(axis=0)
-        low_var_cols = col_stds[col_stds < 0.1].index.tolist()
-        if low_var_cols:
-            st.warning(f"⚠️ Z-score warning: The following columns have very low variance after transformation and will appear white in the heatmap: {low_var_cols}")
-            st.info("💡 The original data for these columns is very close to the mean value for each row, so they become nearly 0 after Z-score transformation.")
-
-        df = df_z
-
+    # --- Average per condition (group), i.e. replicate aggregation ---
+    group_avg = False
+    group_map_tuple = ()
+    if not use_pvalue_overlay_check:
+        st.markdown("##### Average replicates per condition (group) ?")
+        group_avg = st.checkbox(
+            'Average columns by group',
+            help="Averages columns (replicates) sharing the same group name into a single "
+                 "column. When Z-score is ON, the order is 'z-score across all samples -> "
+                 "group average' (the scale is estimated from all replicates for stability). "
+                 "Averages the log/Z-transformed values, not the raw TPM.",
+            key="hm_group_avg")
+        if group_avg:
+            _cols = [str(c) for c in df.columns]
+            # Auto guess: strip the common suffix and any trailing running number (same approach as Calc_DESeq2_LRT)
+            _guess = remove_common_suffix(_cols)
+            _guess = [remove_sample_num(x).rstrip('._-') or x for x in _guess]
+            # Confirm via a form (same data_editor + Submit pattern as DESeq2-LRT)
+            with st.form("hm_group_form"):
+                st.caption("Edit the **Group** for each sample, then click **Submit** to confirm.")
+                _df_g = pd.DataFrame({"Group": _guess}, index=_cols)
+                _df_g = st.data_editor(_df_g, use_container_width=True, key="hm_group_editor")
+                st.form_submit_button("Submit groups")
+            _groups = [str(g).strip() if str(g).strip() and str(g).strip().lower() != 'nan' else c
+                       for c, g in zip(_cols, _df_g["Group"].tolist())]
+            _gmap = {c: g for c, g in zip(_cols, _groups)}
+            from collections import Counter as _Counter
+            _cnt = _Counter(_groups)
+            st.caption("-> " + ", ".join(f"**{g}** x{n}" for g, n in _cnt.items())
+                       + f"  ({len(_cols)} columns -> {len(_cnt)} groups)")
+            group_map_tuple = tuple(sorted(_gmap.items()))
 
     st.markdown('---')
-
 
     st.markdown("##### Use subset of genes (or rows)?")
     subset_gene = st.checkbox('Use subset of genes (rows)?',label_visibility =  'collapsed')
+    _gene_subset_tuple = None
     if subset_gene:
-        st.markdown("##### Genes (comma, semicolon, space, CR separated):")
-        genes = st.text_input("genes", label_visibility='collapsed')
-        keep_all = st.checkbox('Do not remove duplicated genes?')
-        gene_list = []
-        if len(genes) > 0:
-            genes = genes.replace("'", "")
-            genes = genes.replace('"', "")
-            gene_list = genes.split(' ')  # First separate by space
-            gene_list = list(filter(lambda a: a != '', gene_list))  # Remove only spaces
+        # Source selection (same UX as volcano): choose exclusively between Manual / Functional
+        # class / GMT via a radio. The gene list for the selected source is collected into
+        # `ordered_unique_genes`, then converted to `_gene_subset_tuple` (the cache key) at the end.
+        subset_source = st.radio(
+            "Source", ('Manual list', 'Functional class', 'GMT'),
+            index=0, horizontal=True, key='heatmap_subset_source',
+            help="Manual list: specify manually via a text input. "
+                 "Functional class: predefined lists (TF/Cytokine, etc.) under db/functionalclass/. "
+                 "GMT: choose a single term from mSigDB/Enrichr/Homemade/your own GMT")
+        ordered_unique_genes = []
+        # Auto-detect species from df.index (used as the default for Functional class / GMT)
+        try:
+            _det_sp, _det_id, _det_reason = guess_species_from_genes(df.index.tolist())
+        except Exception:
+            _det_sp, _det_id, _det_reason = None, "UNKNOWN", "auto-detect failed"
+        _sp_default_idx = 1 if _det_sp == 'human' else 0
+        _sp_help = f"🔍 auto: {_det_sp or 'unknown'} ({_det_reason}) — can be overridden manually"
 
-            # Split by each delimiter while preserving order
-            if ',' in genes:
-                gene_list = sum([x.split(',') for x in gene_list], [])
-            if ';' in genes:
-                gene_list = sum([x.split(';') for x in gene_list], [])
-            if '\t' in genes:
-                gene_list = sum([x.split('\t') for x in gene_list], [])
-            if '\n' in genes:
-                gene_list = sum([x.split('\n') for x in gene_list], [])
+        if subset_source == 'Manual list':
+            # --- Manual list (unchanged from the existing implementation) ---
+            st.markdown("##### Genes (comma, semicolon, space, CR separated):")
+            genes = st.text_input("genes", label_visibility='collapsed')
+            keep_all = st.checkbox('Do not remove duplicated genes?')
+            gene_list = []
+            if len(genes) > 0:
+                genes = genes.replace("'", "")
+                genes = genes.replace('"', "")
+                gene_list = genes.split(' ')  # First separate by space
+                gene_list = list(filter(lambda a: a != '', gene_list))  # Remove only spaces
 
-            # Remove duplicates while preserving order
-            seen = set()
-            ordered_unique_genes = []
-            for gene in gene_list:
-                gene_lower = gene.lower()
-                if gene_lower not in seen:
-                    seen.add(gene_lower)
-                    ordered_unique_genes.append(gene)
+                # Split by each delimiter while preserving order
+                if ',' in genes:
+                    gene_list = sum([x.split(',') for x in gene_list], [])
+                if ';' in genes:
+                    gene_list = sum([x.split(';') for x in gene_list], [])
+                if '\t' in genes:
+                    gene_list = sum([x.split('\t') for x in gene_list], [])
+                if '\n' in genes:
+                    gene_list = sum([x.split('\n') for x in gene_list], [])
 
-            if keep_all:
-                ordered_unique_genes = gene_list
+                # Remove duplicates while preserving order
+                seen = set()
+                ordered_unique_genes = []
+                for gene in gene_list:
+                    gene_lower = gene.lower()
+                    if gene_lower not in seen:
+                        seen.add(gene_lower)
+                        ordered_unique_genes.append(gene)
 
-            # Match with dataframe index (preserve order)
-            df_index_set = set(df.index.tolist())
-            gene_subset = []
-            for gene in ordered_unique_genes:
-                if any(x.lower() == gene.lower() for x in df_index_set):
-                    matching_gene = next(x for x in df_index_set if x.lower() == gene.lower())
-                    gene_subset.append(matching_gene)
+                if keep_all:
+                    ordered_unique_genes = gene_list
 
-            df = df.loc[gene_subset, :]
+        elif subset_source == 'Functional class':
+            # --- Functional class (same db/functionalclass/ as volcano) ---
+            fc_species = st.radio(
+                "Species", ['mouse', 'human'], index=_sp_default_idx, horizontal=True,
+                key='heatmap_fc_species', help=_sp_help)
+            if fc_species == 'mouse':
+                class_options = ["TF", "Epigenetic regulator",
+                                 "Cytokine-GF Ligand", "Cytokine-GF Receptor",
+                                 "NicheNet Ligand", "NicheNet Receptor",
+                                 "CellChat Ligand", "CellChat Receptor",
+                                 "Homemade LR-pair Ligand", "Homemade LR-pair Receptor",
+                                 "Secreted factor"]
+                functional_classes = {
+                    "TF": "Mus_musculus_TF_llst.txt",
+                    "Epigenetic regulator": "Mus_musculus_epigenetic_factors_list.txt",
+                    "Cytokine-GF Ligand": "CytokineGF_mouse_ligand.txt",
+                    "Cytokine-GF Receptor": "CytokineGF_mouse_receptor.txt",
+                    "NicheNet Ligand": "NicheNet_ligand.txt",
+                    "NicheNet Receptor": "NicheNet_receptor.txt",
+                    "CellChat Ligand": "CellChat_mouse_ligand.txt",
+                    "CellChat Receptor": "CellChat_mouse_receptor.txt",
+                    "Homemade LR-pair Ligand": "Homemade_mouse_ligand.txt",
+                    "Homemade LR-pair Receptor": "Homemade_mouse_receptor.txt",
+                    "Secreted factor": "secreted.mouse.list.txt"
+                }
+            else:
+                class_options = ["TF", "Epigenetic regulator", "Cytokine-GF",
+                                 "NicheNet Ligand", "NicheNet Receptor",
+                                 "CellChat Ligand", "CellChat Receptor",
+                                 "Homemade LR-pair Ligand", "Homemade LR-pair Receptor"]
+                functional_classes = {
+                    "TF": "Homo_sapiens_TF_list.txt",
+                    "Epigenetic regulator": "Human_epigenetic_factors_list.txt",
+                    "Cytokine-GF": "CytokineGF_human.txt",
+                    "NicheNet Ligand": "NicheNet_ligand.txt",
+                    "NicheNet Receptor": "NicheNet_receptor.txt",
+                    "CellChat Ligand": "CellChat_human_ligand.txt",
+                    "CellChat Receptor": "CellChat_human_receptor.txt",
+                    "Homemade LR-pair Ligand": "Homemade_human_ligand.txt",
+                    "Homemade LR-pair Receptor": "Homemade_human_receptor.txt"
+                }
+            selected_class = st.selectbox("Functional class", class_options,
+                                          index=0, key='heatmap_fc_class')
+            _fc_path = "db/functionalclass/" + functional_classes[selected_class]
+            try:
+                with open(_fc_path, 'r') as _f:
+                    _fc_genes = [line.strip() for line in _f.readlines() if line.strip()]
+            except FileNotFoundError:
+                st.warning(f"File not found: {_fc_path}")
+                _fc_genes = []
+            # Remove duplicates (preserve order)
+            _seen = set()
+            for g in _fc_genes:
+                gl = g.lower()
+                if gl not in _seen:
+                    _seen.add(gl)
+                    ordered_unique_genes.append(g)
+            if ordered_unique_genes:
+                st.caption(f"✓ {selected_class}: {len(ordered_unique_genes)} genes")
+                st.download_button(
+                    label=f"Download {selected_class} gene list",
+                    data="\n".join(ordered_unique_genes),
+                    file_name=f"{fc_species}_{selected_class.replace(' ', '_')}_genes.txt",
+                    mime="text/plain", key='heatmap_fc_download')
 
-            # Apply same subset to P-value matrix
-            if use_pvalue_overlay_check and df_pvalues is not None:
-                df_pvalues = df_pvalues.loc[gene_subset, :]
-            if use_stouffer and df_nominal_pvalues is not None:
-                df_nominal_pvalues = df_nominal_pvalues.loc[gene_subset, :]
+        elif subset_source == 'GMT':
+            # --- GMT (same DB UI as volcano) ---
+            import pickle as _pickle
+            from io import StringIO as _StringIO
+            gmt_species = st.radio(
+                "Species", ['mouse', 'human'], index=_sp_default_idx, horizontal=True,
+                key='heatmap_gmt_species', help=_sp_help)
+            gmt_db = st.radio(
+                "DB", ('mSigDB', 'Enrichr', 'Homemade', 'Your own GMT file'),
+                key='heatmap_gmt_db')
+            _gmt_dict = {}
+            _gmt_loaded = False
+            if gmt_db == 'mSigDB':
+                _dir = 'db/mSigDB_mouse' if gmt_species == 'mouse' else 'db/mSigDB'
+            elif gmt_db == 'Enrichr':
+                _dir = ('db/enrichr_database_mouse'
+                        if gmt_species == 'mouse' else 'db/enrichr_database')
+            elif gmt_db == 'Homemade':
+                _dir = ('db/custum_gmt_mouse'
+                        if gmt_species == 'mouse' else 'db/custum_gmt')
+            else:
+                _dir = None  # Your own GMT file
+
+            if _dir is not None:
+                try:
+                    _files = sorted([f for f in os.listdir(_dir)
+                                     if os.path.isfile(os.path.join(_dir, f))])
+                except Exception as _e:
+                    st.error(f"GMT directory not accessible: {_dir} ({_e})")
+                    _files = []
+                if _files:
+                    _key_idx = len(_files) - 1 if gmt_db == 'mSigDB' else 0
+                    _gmt_file = st.selectbox('GMT file', _files, index=_key_idx,
+                                             key='heatmap_gmt_file')
+                    _gmt_path = os.path.join(_dir, _gmt_file)
+                    try:
+                        if gmt_db in ('mSigDB', 'Homemade'):
+                            with open(_gmt_path) as _f:
+                                _t = _f.read().split('\n')
+                            for _row in _t:
+                                _parts = _row.split('\t')
+                                if len(_parts) >= 3 and _parts[0]:
+                                    _gmt_dict[_parts[0]] = [g for g in _parts[2:] if g]
+                        else:
+                            with open(_gmt_path, 'rb') as _f:
+                                _gmt_dict = _pickle.load(_f)
+                        _gmt_loaded = bool(_gmt_dict)
+                    except Exception as _e:
+                        st.error(f"Failed to parse GMT: {_e}")
+            else:
+                _uploaded = st.file_uploader("Upload GMT file",
+                                              type=['txt', 'gmt'],
+                                              key='heatmap_gmt_upload')
+                if _uploaded is not None:
+                    try:
+                        _t = _StringIO(_uploaded.getvalue().decode('utf-8')).read().split('\n')
+                        for _row in _t:
+                            _parts = _row.split('\t')
+                            if len(_parts) >= 3 and _parts[0]:
+                                _gmt_dict[_parts[0]] = [g for g in _parts[2:] if g]
+                        _gmt_loaded = bool(_gmt_dict)
+                    except Exception as _e:
+                        st.error(f"Failed to parse uploaded GMT: {_e}")
+
+            if _gmt_loaded:
+                _term_keys = sorted(_gmt_dict.keys())
+                _term_labels = [f"{t}  ({len(_gmt_dict[t])} genes)"
+                                for t in _term_keys]
+                _term_idx = st.selectbox('Term', range(len(_term_keys)),
+                                         format_func=lambda i: _term_labels[i],
+                                         key='heatmap_gmt_term')
+                _term = _term_keys[_term_idx]
+                _gmt_genes = list(_gmt_dict.get(_term, []))
+                # Remove duplicates (preserve order)
+                _seen = set()
+                for g in _gmt_genes:
+                    gl = g.lower()
+                    if gl not in _seen:
+                        _seen.add(gl)
+                        ordered_unique_genes.append(g)
+                if ordered_unique_genes:
+                    st.caption(f"✓ {_term}: {len(ordered_unique_genes)} genes loaded")
+                    st.download_button(
+                        label=f"Download {_term} gene list",
+                        data="\n".join(ordered_unique_genes),
+                        file_name=f"{_term}.txt", mime="text/plain",
+                        key='heatmap_gmt_download')
+                else:
+                    st.warning(f"Term '{_term}' has no genes.")
+            elif _dir is not None and not _files:
+                st.warning(f"No GMT files found in {_dir}")
+
+        if ordered_unique_genes:
+            _gene_subset_tuple = tuple(ordered_unique_genes)
 
     st.markdown('---')
 
-    df = df.astype(float)
+    # === Cached preprocessing (session_state) ===
+    if not Manip:
+        div_unit = 1
+        min_val = -float('inf')
+        max_val = -float('inf')
+        high_min_val = float('inf')
+        high_max_val = float('inf')
+        delta_val = 1
+        fold_val = 1
+        min_variance = 0
+        top_n = float('inf')
+
+    # Lightweight cache key -- scalar params only, no DataFrame hashing
+    _filter_key = (
+        df.shape, tuple(df.columns),
+        nonzero, use_pvalue_overlay_check,
+        Manip, div_unit, howlog,
+        min_val, max_val, delta_val, fold_val, min_variance,
+        high_min_val, high_max_val, top_n,
+        calc_z, _gene_subset_tuple,
+        group_avg, group_map_tuple,
+    )
+
+    if (st.session_state.get('_filter_key') == _filter_key
+            and '_filtered_df' in st.session_state):
+        df = st.session_state['_filtered_df']
+        center0_z = st.session_state['_center0_z']
+        _low_var_cols = st.session_state['_low_var_cols']
+    else:
+        df, center0_z, _low_var_cols = filter_transform_data(
+            df, nonzero, use_pvalue_overlay_check,
+            Manip, div_unit, howlog,
+            min_val, max_val, delta_val, fold_val, min_variance,
+            high_min_val, high_max_val, top_n,
+            calc_z, _gene_subset_tuple,
+            group_avg, group_map_tuple,
+        )
+        st.session_state['_filtered_df'] = df
+        st.session_state['_center0_z'] = center0_z
+        st.session_state['_low_var_cols'] = _low_var_cols
+        st.session_state['_filter_key'] = _filter_key
+
+    # Z-score warnings
+    if _low_var_cols:
+        st.warning(f"⚠️ Z-score warning: the following columns have very low variance after transformation and will appear white in the heatmap: {_low_var_cols}")
+        st.info("💡 The original data for these columns is very close to each row's mean, so they end up near 0 after Z-score transformation.")
+
+    # Make the group-averaged matrix downloadable as TSV
+    if group_avg and group_map_tuple:
+        st.download_button(
+            "⬇ Download group-averaged matrix (TSV)",
+            df.to_csv(sep='\t').encode('utf-8'),
+            file_name="heatmap_group_averaged.tsv", mime="text/tab-separated-values",
+            help="Exports the currently displayed matrix (after log/Z-score/group averaging) as TSV.")
+
+    # Apply the same subset to the P-value matrix
+    if _gene_subset_tuple is not None or calc_z or Manip:
+        if use_pvalue_overlay_check and df_pvalues is not None:
+            common_idx = df.index.intersection(df_pvalues.index)
+            df_pvalues = df_pvalues.loc[common_idx]
+        if use_stouffer and df_nominal_pvalues is not None:
+            common_idx = df.index.intersection(df_nominal_pvalues.index)
+            df_nominal_pvalues = df_nominal_pvalues.loc[common_idx]
+
     st.markdown("##### Cleaned data:")
- #   df.iloc[:3,:]
     st.write(df.head())
     st.write('Data Dimension: '+str(df.shape))
     st.markdown('---')
@@ -1658,6 +1850,10 @@ if df is not None:
     #    sns_font_scale = float(st.text_input("Font scale:", value = 1))
         x_font_size = float(st.text_input("Sample name (column) font size:", value = 12))
         y_font_size = float(st.text_input("Gene name (row) font size:", value = 12))
+        gene_italic = st.checkbox(
+            'Italicize gene names', value=False,
+            help="Displays the heatmap row labels (gene names) in italics.")
+        _gene_fs = 'italic' if gene_italic else 'normal'
 
         xticklabels= "auto"
         yticklabels= "auto"
@@ -1902,7 +2098,7 @@ if df is not None:
                     xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths, linecolor=line_col,
                      figsize = (py_x_size,py_y_size))
             g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size)
+            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
 
             # Add P-value dots
             if use_pvalue_overlay_check and df_pvalues is not None:
@@ -1976,7 +2172,7 @@ if df is not None:
                                       annot=annot, fmt=fmt, linewidths=linewidths, linecolor=line_col,
                                       figsize=(py_x_size, py_y_size))
                     g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize=x_font_size)
-                    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size)
+                    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
 
                     # Add P-value dots (corresponding to row clustering order)
                     if use_pvalue_overlay_check and df_pvalues_with_combined is not None:
@@ -2005,7 +2201,7 @@ if df is not None:
                     g = plot_clustermap(
                         df_for_clustering, row_linkage, col_linkage, v_center, cmap, v_min, v_max, y_c, x_c,
                         xticklabels, yticklabels, annot, fmt, linewidths, line_col,
-                        py_x_size, py_y_size, x_font_size, y_font_size
+                        py_x_size, py_y_size, x_font_size, y_font_size, gene_fontstyle=_gene_fs
                     )
 
                     # Add P-value dots (corresponding to clustering order)
@@ -2073,7 +2269,7 @@ if df is not None:
                 xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                          figsize = (py_x_size,py_y_size))
                 g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size)
+                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
                 if show_boundary:
                     ax = g.ax_heatmap
                     cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
@@ -2154,7 +2350,7 @@ if df is not None:
             xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                      figsize = (py_x_size,py_y_size))
             g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size)
+            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
             if boundary_line > 0:
                 ax = g.ax_heatmap
                 cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
@@ -2235,7 +2431,7 @@ if df is not None:
             xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                      figsize = (py_x_size,py_y_size))
             g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size)
+            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
             if boundary_line > 0:
                 ax = g.ax_heatmap
                 cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
@@ -2338,7 +2534,7 @@ if df is not None:
                     linewidths= linewidths, linecolor=line_col,
                     figsize = (py_x_size, py_y_size))
                 g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size)
+                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
 
                 # Add cluster boundaries
                 if show_boundary:

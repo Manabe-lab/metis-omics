@@ -80,6 +80,10 @@ input_file_type = st.radio(
 
 uploaded_file = st.file_uploader(" ", type=['txt','tsv','csv','xls','xlsx'])
 if uploaded_file is not None:
+
+    def _basename_cols(cols):
+        return [os.path.splitext(os.path.basename(str(c)))[0] for c in cols]
+
     try:
         if input_file_type == "csv":
             df = read_csv(uploaded_file, index_col = 0)
@@ -96,24 +100,24 @@ if uploaded_file is not None:
     Gene_column = content[0]
 
     if "Annotation/Divergence" in content:
-         # colnamesofchangechange
+         # Convert the column names
         search_word = '([^\ \(]*)\ \(.*'
 
         for i in range(1, len(content)):
             match = re.search(search_word, content[i])
             if match:
                 content[i] = match.group(1).replace(' ', '_')
-        df.columns = content # oneoncenamebeforethechangefurther
-        df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel pairrespond
+        df.columns = content # rename the columns first
+        df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for Excel compatibility
         pattern = "([^|]*)"
         repatter = re.compile(pattern)
         f_annotation = lambda x: repatter.match(x).group(1)
         df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-        # annotation/divergencebeforetheremoveku
+        # drop everything before Annotation/Divergence
         df = df.loc[:,'Annotation/Divergence':]
         content = df.columns.tolist()
         content[0] = 'Gene'
-        df.columns = content
+        df.columns = [str(content[0])] + _basename_cols(content[1:])
         st.write("Converted Annotation/Divergence to gene symbols.")
         df.set_index("Gene", inplace = True)
 

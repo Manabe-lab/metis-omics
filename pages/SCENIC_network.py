@@ -7,7 +7,6 @@ import os
 from collections import defaultdict
 import numpy as np
 from typing import Dict, Set, Tuple, List, Optional
-import streamlit.components.v1 as components
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 from scipy import stats
@@ -16,9 +15,81 @@ import requests
 import time
 from io import StringIO
 import hashlib
+import re as _re
+import pyvis as _pyvis
 
 
-def visualize_single_distribution(data: Dict[str, Dict[str, float]], 
+def _render_pyvis_inline(html_content: str, height: int = 600):
+    """Display self-contained HTML (e.g. from pyvis) inline.
+
+    Since `st.components.v1.html` is scheduled for removal on 2026-06-01, we
+    fall back in the order `st.iframe` (temp file) -> `st.html` (inline) ->
+    the legacy components.html (a safety net until the removal date).
+    """
+    import tempfile
+    # 1) st.iframe with temp file (Streamlit's recommended replacement)
+    try:
+        if hasattr(st, 'iframe'):
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.html',
+                                             mode='w', encoding='utf-8') as f:
+                f.write(html_content)
+                tmp_path = f.name
+            st.iframe(tmp_path, height=height)
+            return
+    except Exception:
+        pass
+    # 2) st.html (inline, requires JS)
+    try:
+        if hasattr(st, 'html'):
+            st.html(html_content, unsafe_allow_javascript=True)
+            return
+    except Exception:
+        pass
+    # 3) Legacy fallback (a safety net until 2026-06-01)
+    import streamlit.components.v1 as _components
+    _components.html(html_content, height=height, scrolling=True)
+
+
+def _inline_pyvis_utils_js(html_content: str) -> str:
+    """
+    Replace the local-file reference <script src="lib/bindings/utils.js">
+    that pyvis 0.3+ generates in its HTML with a <script>...</script> tag
+    that embeds the contents of utils.js inline.
+
+    This is necessary because Streamlit's components.html() / st.html()
+    cannot resolve local relative paths, which would otherwise prevent the
+    interactive network from rendering.
+    """
+    try:
+        utils_path = os.path.join(
+            os.path.dirname(_pyvis.__file__),
+            'lib', 'bindings', 'utils.js'
+        )
+        if not os.path.exists(utils_path):
+            # In pyvis 0.3.x it can sometimes be in a different location
+            alt_path = os.path.join(
+                os.path.dirname(_pyvis.__file__),
+                'templates', 'lib', 'bindings', 'utils.js'
+            )
+            if os.path.exists(alt_path):
+                utils_path = alt_path
+            else:
+                return html_content  # return unchanged if the file cannot be found
+
+        with open(utils_path, 'r', encoding='utf-8') as f:
+            utils_js = f.read()
+
+        # Replace <script src="lib/bindings/utils.js"></script> with the inline version
+        pattern = r'<script\s+src=["\']lib/bindings/utils\.js["\']\s*></script>'
+        replacement = f'<script type="text/javascript">\n{utils_js}\n</script>'
+        new_html = _re.sub(pattern, replacement, html_content)
+        return new_html
+    except Exception:
+        # Return the original even on failure (interactive rendering breaks, but everything else still works)
+        return html_content
+
+
+def visualize_single_distribution(data: Dict[str, Dict[str, float]],
                                 threshold: float = 0.1,
                                 title: str = "Score Distribution"):
     """
@@ -2661,8 +2732,13 @@ window.addEventListener('load', function() {
     # generate the full HTML and write it directly
     html_content = net.generate_html()
 
-    # show it in‑page
-    components.html(html_content, height=height, scrolling=True)
+    # pyvis 0.3+ generates HTML containing a local-file reference
+    # <script src="lib/bindings/utils.js">. Streamlit cannot read local
+    # files, so inline the contents of utils.js
+    html_content = _inline_pyvis_utils_js(html_content)
+
+    # show it in-page (via the st.iframe -> st.html -> legacy components fallback helper)
+    _render_pyvis_inline(html_content, height=height)
 
 
 def save_static_network(tf_network: nx.DiGraph,
@@ -3045,9 +3121,15 @@ window.addEventListener('load', function() {
     # Save network to file
     #net.save_graph(output_path)
     # write the pyvis HTML straight to your chosen path
-    html_content = net.generate_html()
-    with open(output_path, 'w', encoding='utf-8') as out:
-        out.write(html_content)
+    try:
+        html_content = net.generate_html()
+        # Also inline utils.js when saving to a file (a relative path would be environment-dependent)
+        html_content = _inline_pyvis_utils_js(html_content)
+        with open(output_path, 'w', encoding='utf-8') as out:
+            out.write(html_content)
+    except AttributeError:
+        # pyvis < 0.3.0: use write_html directly
+        net.write_html(output_path, notebook=False)
 
 
 def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_gene, 

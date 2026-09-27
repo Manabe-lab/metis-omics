@@ -132,6 +132,22 @@ def calc_mds(df, n_components=2):
     x_embedded = mds.fit_transform(df.T)
     return x_embedded
 
+
+def _apply_pub_axes(fig):
+    """Apply a publication-style 2D axis look (by default plotly draws a
+    cross-hair through zero, but for PCA/tSNE/UMAP/MDS plots the standard is
+    **a left-edge y-axis and bottom-edge x-axis (an L shape), no zeroline,
+    outward ticks, no grid, and a white background**.
+    3D plots (px.scatter_3d) have a different scene structure, so this is left untouched."""
+    common = dict(
+        showline=True, linecolor='black', linewidth=1,
+        ticks='outside', zeroline=False, showgrid=False, mirror=False,
+    )
+    fig.update_xaxes(**common)
+    fig.update_yaxes(**common)
+    fig.update_layout(plot_bgcolor='white')
+    return fig
+
 st.sidebar.title("Options")
 st.markdown("##### Options are displayed at the bottom of the left side panel")
 
@@ -675,6 +691,7 @@ if df is not None:
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
+                _apply_pub_axes(fig)
                 st.write("Explained variance ratio:")
                 st.write(pca_x + ": " + str(pca.explained_variance_ratio_[x_show - 1]))
                 st.write(pca_y + ": " + str(pca.explained_variance_ratio_[y_show - 1]))
@@ -718,6 +735,7 @@ if df is not None:
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
+                _apply_pub_axes(fig)
             else:
                 if not show_text:
                     fig = px.scatter_3d(df_tsne, x= 'tSNE1', y= 'tSNE2',z='tSNE3',  color=condition, color_discrete_sequence=c_choice)
@@ -754,6 +772,7 @@ if df is not None:
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
+                _apply_pub_axes(fig)
             else:
                 if not show_text:
                     fig = px.scatter_3d(df_umap, x= 'UMAP1', y= 'UMAP2',z='UMAP3', color=condition, color_discrete_sequence=c_choice)
@@ -784,6 +803,7 @@ if df is not None:
                     fig.update_traces(textposition='top center', textfont_size=textfont_size)
                 fig.update_traces(marker_size = marker_size)
                 fig.update_layout(width = width, height=height)
+                _apply_pub_axes(fig)
             else:
                 if not show_text:
                     fig = px.scatter_3d(df_umap, x= 'MDS1', y= 'MDS2',z='MDS3', color=condition, color_discrete_sequence=c_choice)

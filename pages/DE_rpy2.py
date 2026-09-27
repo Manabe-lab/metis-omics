@@ -125,11 +125,18 @@ def create_venn_diagram(set1, set2, set3, labels):
     return plt
 
 class DE_rpy2:
-    def __init__(self, count_matrix_path, design_matrix_path, design_formula=None, gene_column='id', temp_dir='temp'):
+    def __init__(self, count_matrix_path, design_matrix_path, design_formula=None, gene_column='id',
+                 temp_dir='temp',
+                 deseq2_K=10, deseq2_S=3,                # DESeq2 vignette filter: rowSums(counts >= K) >= S
+                 edger_use_filterByExpr=True):           # edgeR / limma-voom: filterByExpr
         self.count_matrix_path = count_matrix_path
         self.design_matrix_path = design_matrix_path
         self.temp_dir = temp_dir
-        
+        # filter params (defaults match the per-test_method defaults in DE_count.py)
+        self.deseq2_K = int(deseq2_K)
+        self.deseq2_S = int(deseq2_S)
+        self.edger_use_filterByExpr = bool(edger_use_filterByExpr)
+
         if not os.path.exists(self.temp_dir):
             os.makedirs(self.temp_dir)
 
@@ -150,54 +157,102 @@ class DE_rpy2:
         self.limma_fit = None
 
     def run_deseq2(self):
+        # DESeq2 vignette filter: rowSums(counts >= K) >= S
+        # Default K=10, S=3 (vignette example) — matches the DESeq2 default in DE_count.py
+        _K = self.deseq2_K
+        _S = self.deseq2_S
         ro.r(f'''
         count_data <- as.matrix(read.csv("{self.count_matrix_path}", sep="\t", row.names=1, check.names=FALSE))
         count_data <- round(count_data) #Round to integer
         coldata <- read.csv("{self.design_matrix_path}", sep="\t", row.names=1, check.names=FALSE)
         stopifnot(all(colnames(count_data) == rownames(coldata)))
-        
+
+        # The official code example from the DESeq2 vignette's "Pre-filtering"
+        # keep <- rowSums(counts(dds) >= K) >= smallestGroupSize
+        if ({_K} > 0 && {_S} > 0) {{
+          .n_before <- nrow(count_data)
+          count_data <- count_data[rowSums(count_data >= {_K}) >= {_S}, ]
+          cat(sprintf("[DESeq2 filter] rowSums(counts >= %d) >= %d: %d -> %d\\n",
+                      {_K}, {_S}, .n_before, nrow(count_data)))
+        }}
+
         dds <- DESeqDataSetFromMatrix(countData = count_data,
                                       colData = coldata,
                                       design = {self.design_formula.r_repr()})
         dds <- DESeq(dds)
-        
+
         saveRDS(dds, file="{os.path.join(self.temp_dir, 'deseq2_dds.rds')}")
         ''')
-        
+
         self.deseq2_dds = ro.r(f'readRDS("{os.path.join(self.temp_dir, "deseq2_dds.rds")}")')
 
     def get_deseq2_results(self, group1, group2, threshold=0.05):
-        ro.r(f'''
-        dds <- readRDS("{os.path.join(self.temp_dir, 'deseq2_dds.rds')}")
-        res <- results(dds, contrast=c("condition", "{group2}", "{group1}"))
-        write.csv(as.data.frame(res), file="{os.path.join(self.temp_dir, f'deseq2_results_{group1}_vs_{group2}.csv')}")
-        ''')
+        # Consistent with part of DE_count.py's DESeq2 defaults:
+        #  - results(alpha=0.05) aligns independent filtering with the significance level
+        # lfcShrink is opt-in via a UI checkbox (default OFF) — since edgeR/limma's
+        # logFC is not shrunk in the method comparison, the default keeps the raw LFC
+        # to prioritize symmetry. When ON, DESeq2's LFC is shrunk with ashr (contrast-aware).
+        apply_shrink = bool(globals().get('deseq2_apply_lfcshrink', False))
+        if apply_shrink:
+            ro.r(f'''
+            suppressMessages(library(ashr))
+            dds <- readRDS("{os.path.join(self.temp_dir, 'deseq2_dds.rds')}")
+            res <- results(dds, contrast=c("condition", "{group2}", "{group1}"),
+                           alpha = 0.05)
+            res_shrunk <- suppressMessages(
+                lfcShrink(dds, contrast=c("condition", "{group2}", "{group1}"),
+                          res = res, type = "ashr")
+            )
+            res$log2FoldChange <- res_shrunk$log2FoldChange
+            res$lfcSE          <- res_shrunk$lfcSE
+            write.csv(as.data.frame(res), file="{os.path.join(self.temp_dir, f'deseq2_results_{group1}_vs_{group2}.csv')}")
+            ''')
+        else:
+            ro.r(f'''
+            dds <- readRDS("{os.path.join(self.temp_dir, 'deseq2_dds.rds')}")
+            res <- results(dds, contrast=c("condition", "{group2}", "{group1}"),
+                           alpha = 0.05)
+            write.csv(as.data.frame(res), file="{os.path.join(self.temp_dir, f'deseq2_results_{group1}_vs_{group2}.csv')}")
+            ''')
 
         result = pd.read_csv(os.path.join(self.temp_dir, f'deseq2_results_{group1}_vs_{group2}.csv'), index_col=0)
-        result[self.gene_column] = self.gene_ids
+        # NOTE: filtering reduces the gene count, so self.gene_ids (the pre-filter
+        # count) cannot be assigned directly. Use result's own index (the post-filter gene names) instead.
+        result[self.gene_column] = result.index
         label = result.index[result['padj'] < threshold].tolist()
 
         return result, label
 
     def run_edger(self):
+        # edgeR filterByExpr (recommended by the edgeR User's Guide §1.4 Quick start / §4.x case studies)
+        # Default ON — matches the edgeR default in DE_count.py
+        _use_fbe = self.edger_use_filterByExpr
         ro.r(f'''
         count_data <- as.matrix(read.csv("{self.count_matrix_path}", sep="\t", row.names=1, check.names=FALSE))
         coldata <- read.csv("{self.design_matrix_path}", sep="\t", row.names=1, check.names=FALSE)
         stopifnot(all(colnames(count_data) == rownames(coldata)))
 
         y <- DGEList(counts=count_data, group=coldata$condition)
+        # filterByExpr — placed before normLibSizes / estimateDisp in every case
+        # study of the edgeR User's Guide §1.4 / §2.7 / §4.5.4
+        if ({str(_use_fbe).upper()}) {{
+          .n_before <- nrow(y)
+          keep <- filterByExpr(y, group=coldata$condition)
+          y <- y[keep, , keep.lib.sizes=FALSE]
+          cat(sprintf("[edgeR filterByExpr] %d -> %d\\n", .n_before, nrow(y)))
+        }}
         y <- calcNormFactors(y)
         condition <- factor(coldata$condition)
         design <- model.matrix(~0 + condition, data=y$samples)
-        print('design in R')
-        print(design)
 
-        y <- estimateDisp(y, design, robust =TRUE)
-        fit <- glmQLFit(y, design)
-        
+        y <- estimateDisp(y, design, robust = TRUE)
+        # glmQLFit(robust=TRUE): recommended by Phipson et al. 2016 / the edgeR User's
+        # Guide. Consistent with edgeR being ON by default in DE_count.py.
+        fit <- glmQLFit(y, design, robust = TRUE)
+
         saveRDS(list(y=y, fit=fit, design=design), file="{os.path.join(self.temp_dir, 'edger_fit.rds')}")
         ''')
-        
+
         self.edger_fit = ro.r(f'readRDS("{os.path.join(self.temp_dir, "edger_fit.rds")}")')
 
     def get_edger_results(self, group1, group2, threshold=0.05):
@@ -220,36 +275,49 @@ class DE_rpy2:
         return result, label
 
     def run_limma(self):
+        # limma-voom filterByExpr (recommended by Law et al. 2018 §5.2)
+        # Essential to avoid distorting voom()'s mean-variance trend
+        _use_fbe = self.edger_use_filterByExpr
         ro.r(f'''
         library(edgeR)
         library(limma)
         count_data <- as.matrix(read.csv("{self.count_matrix_path}", sep="\t", row.names=1, check.names=FALSE))
         coldata <- read.csv("{self.design_matrix_path}", sep="\t", row.names=1, check.names=FALSE)
         stopifnot(all(colnames(count_data) == rownames(coldata)))
-        
+
         y <- DGEList(counts=count_data, group=coldata$condition)
+        # filterByExpr — recommended before voom by Law et al. 2018 §5.2. Nearly
+        # essential so that low counts don't distort voom's lowess mean-variance fit.
+        if ({str(_use_fbe).upper()}) {{
+          .n_before <- nrow(y)
+          keep <- filterByExpr(y, group=coldata$condition)
+          y <- y[keep, , keep.lib.sizes=FALSE]
+          cat(sprintf("[limma-voom filterByExpr] %d -> %d\\n", .n_before, nrow(y)))
+        }}
         y <- calcNormFactors(y)
         condition <- factor(coldata$condition)
         l_design <- model.matrix(~0 + condition, data=y$samples)
         ''')
 
         # Execute different R code based on selected method
+        # eBayes(robust=TRUE): Phipson et al. 2016. Consistent with limma being ON
+        # by default in DE_count.py (trend stays FALSE when voom is used, since voom already handles that).
         if which_voom != 'voomLmFit':
             ro.r(f'''
             # Apply voom transformation and quality weights
             l_v <- {which_voom}(y, l_design)
             l_fit <- lmFit(l_v, l_design)
-            l_fit <- eBayes(l_fit)
+            l_fit <- eBayes(l_fit, robust = TRUE)
             saveRDS(list(fit=l_fit, design=l_design), file="{os.path.join(self.temp_dir, 'limma_fit.rds')}")
             ''')
         else:  # edgeR::voomLmFit
         #    st.write("using voomLmFit")
             ro.r(f'''
             l_fit <- voomLmFit(y, l_design)
-            l_fit <- eBayes(l_fit)
+            l_fit <- eBayes(l_fit, robust = TRUE)
             saveRDS(list(fit=l_fit, design=l_design), file="{os.path.join(self.temp_dir, 'limma_fit.rds')}")
             ''')
-        
+
         self.limma_fit = ro.r(f'readRDS("{os.path.join(self.temp_dir, "limma_fit.rds")}")')
 
     def get_limma_results(self, group1, group2, threshold=0.05):
@@ -257,10 +325,10 @@ class DE_rpy2:
         limma_data <- readRDS("{os.path.join(self.temp_dir, 'limma_fit.rds')}")
         fit <- limma_data$fit
         design <- limma_data$design
-        
+
         contrast <- makeContrasts(paste0("condition", "{group2}", "-", "condition", "{group1}"), levels=design)
         fit2 <- contrasts.fit(fit, contrast)
-        fit2 <- eBayes(fit2)
+        fit2 <- eBayes(fit2, robust = TRUE)
         res <- topTable(fit2, number=Inf)
         write.csv(as.data.frame(res), file="{os.path.join(self.temp_dir, f'limma_results_{group1}_vs_{group2}.csv')}")
         ''')
@@ -446,34 +514,47 @@ if uploaded_file is not None:
     df.columns = df.columns.str.replace('-', '_')
 
     with st.sidebar:
-        st.markdown("##### Filter out weakly-expressed genes:")
-        independentFiltering = st.checkbox('Yes', value= True)
-        st.markdown("""Excluding low-expression genes improves FDR calculation.
-        If many genes are filtered out, uncheck this option to rank all genes for GSEA.""")
-        min_threshold = 0
-        max_threshold = 0
-        if independentFiltering:
+        st.markdown("##### Filter out weakly-expressed genes (independent filtering):")
+        independentFiltering = st.checkbox('Yes', value=True)
+        st.markdown("""Excluding low-expression genes improves the FDR calculation.
+        If too many genes get filtered out, uncheck this to rank all genes for GSEA.""")
 
-            st.markdown("##### Filter the genes > counts in all samples:")
-            min_threshold = st.number_input("count minimum", value = 0, label_visibility = 'collapsed')
-            min_threshold = int(min_threshold)
-            st.markdown("##### Filter the genes > counts in at least one sample:")
-            max_threshold = st.number_input("count max", value = 0, label_visibility = 'collapsed')
-            max_threshold = int(max_threshold)
+        # NOTE: the generic "Additional filtering" radio (None / min / max /
+        # rowSums / filterByExpr) that used to be here has been removed.
+        # Applying the same single filter to all 3 methods conflicts with
+        # their official workflows (DESeq2 uses the vignette filter, edgeR/limma
+        # use filterByExpr — they are different things). The **per-method filter
+        # UI in the main panel** (DESeq2 filter / edgeR/limma filter) now sets
+        # each method's appropriate filter independently.
 
-        which_voom = st.radio("Voom method: ", ['voom', 'voomWithQualityWeights', 'voomLmFit'] , index=2)
-        st.write("voomWithQualityWeights for a dataset containing low quality data")
-        st.write("voomLmFit for sparse data (e.g., scRNA)")
+        which_voom = st.radio("Voom method: ", ['voom', 'voomWithQualityWeights', 'voomLmFit'] , index=0)
+        st.write("voom: the standard choice for bulk RNA-seq (Law et al. 2014). Use this if quality is roughly uniform")
+        st.write("voomWithQualityWeights: when sample quality varies (Liu et al. 2015)")
+        st.write("voomLmFit: for paired/blocked designs or sparse data with many zeros (e.g., scRNA)")
+
+        st.markdown("##### DESeq2 LFC shrinkage:")
+        deseq2_apply_lfcshrink = st.checkbox(
+            "Apply DESeq2 lfcShrink (ashr)", value=False,
+            help="**OFF (default, recommended)**: keeps DESeq2's logFC "
+                 "unshrunk, using the raw GLM coefficients. Since edgeR "
+                 "(`glmQLFit`) / limma-voom (`lmFit`)'s logFC are also not "
+                 "shrunk, the LFC scale is aligned across all 3 methods, "
+                 "making them suitable for comparison.\n\n"
+                 "**ON**: shrinks DESeq2's log2FoldChange with "
+                 "lfcShrink(type='ashr', Stephens 2017). Matches the "
+                 "DESeq2 default (ashr) in DE_count.py, but makes the LFC "
+                 "scale asymmetric relative to edgeR/limma."
+                 " The p-value / adj.pvalue are unaffected by shrinkage, so "
+                 "the set of significant genes (Venn) is unchanged.",
+        )
 
     sample_threshold = 0
 
-
-    if min_threshold > 0:
-        df = df[df.apply(min, axis=1) > min_threshold]
-    if max_threshold > 0:
-        df = df[df.apply(max, axis=1) > max_threshold]
-
-    st.write('Filtered gene number:  ' + str(len(df)))
+    # NOTE: the generic Additional filtering (min/max/rowSums/filterByExpr)
+    # that used to be applied to df here has been removed, since applying the
+    # same single filter to all 3 methods conflicts with their official
+    # workflows. The actual per-method filters are applied on the R side
+    # (inside run_deseq2 / run_edger / run_limma), as specified in the main panel UI below.
 
     if any(df.sum() <= sample_threshold): # Remove columns with count 0
         st.markdown('#### There are the samples that have counts <= ' + str(sample_threshold))
@@ -532,10 +613,49 @@ if uploaded_file is not None:
     # Add a slider for threshold selection
     threshold = st.slider("##### Select p-value threshold for Venn diagram", 0.0, 0.2, 0.05, 0.01)
 
+    # --- Filter settings (defaults from DE_count.py) ---
+    # Defaults matching each method's official workflow:
+    #  - DESeq2:        rowSums(counts >= K) >= S  (vignette "Pre-filtering" K=10, S=3)
+    #  - edgeR / limma: filterByExpr               (edgeR User's Guide / Law 2018 §5.2)
+    st.markdown("#### Additional filtering (defaults match DE_count.py)")
+    _fcol1, _fcol2 = st.columns(2)
+    with _fcol1:
+        st.markdown("**DESeq2 filter** — vignette")
+        deseq2_filter_on = st.checkbox(
+            "Apply `rowSums(counts >= K) >= S`",
+            value=True, key='cmp_deseq2_filter_on',
+            help="The official code example from the DESeq2 vignette's "
+                 "'Pre-filtering' section. Consistent with the overall "
+                 "default workflow. Turning this OFF leaves filtering to "
+                 "DESeq2's internal independent filtering only")
+        if deseq2_filter_on:
+            deseq2_K = int(st.number_input(
+                "K (count threshold per sample)", value=10, min_value=0, step=1,
+                key='cmp_deseq2_K',
+                help="vignette: 'The count of 10 is a reasonable choice for bulk RNA-seq.'"))
+            deseq2_S = int(st.number_input(
+                "S (min number of samples)", value=3, min_value=1, step=1,
+                key='cmp_deseq2_S',
+                help="vignette: 'specify the smallest group size'"))
+        else:
+            deseq2_K, deseq2_S = 0, 0
+    with _fcol2:
+        st.markdown("**edgeR / limma-voom filter** — filterByExpr")
+        edger_filter_on = st.checkbox(
+            "Apply `filterByExpr` (group-aware, CPM-based)",
+            value=True, key='cmp_edger_filter_on',
+            help="Recommended by the edgeR User's Guide §1.4 Quick start / "
+                 "§4.x case studies and Law et al. 2018 §5.2. Turning this "
+                 "off lets low-expression genes distort the trend fit in "
+                 "estimateDisp / voom")
+
     if st.button('Run Differential Expression Analysis'):
         with st.spinner('Calculating...'):
-            de_analysis = DE_rpy2(count_matrix_path, design_matrix_path, temp_dir=temp_dir)
-            
+            de_analysis = DE_rpy2(count_matrix_path, design_matrix_path,
+                                   temp_dir=temp_dir,
+                                   deseq2_K=deseq2_K, deseq2_S=deseq2_S,
+                                   edger_use_filterByExpr=edger_filter_on)
+
             # Run analysis on all data
             de_analysis.run_deseq2()
             de_analysis.run_edger()

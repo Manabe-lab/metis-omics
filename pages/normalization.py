@@ -32,6 +32,32 @@ def read_csv(file, index_col=None, sep=','):
 def convert_df(df):
    return df.to_csv(index=True, sep='\t').encode('utf-8')
 
+
+@st.fragment
+def _norm_download_fragment():
+    """Render the download buttons as a fragment. When the button is clicked,
+    only this fragment re-runs, so the upstream heavy R computation
+    (rlog/vst, batch correction) is not recomputed. All the data it needs is
+    read from session_state."""
+    dfc = st.session_state.get('norm_result_df')
+    if dfc is None:
+        return
+    fn = st.session_state.get('norm_result_filename', 'normalized.tsv')
+    st.download_button("Press to Download", convert_df(dfc), fn, "text/csv",
+                       key='download-csv')
+    covdf = st.session_state.get('norm_latent_cov_df')
+    if covdf is not None:
+        st.markdown("##### Export latent factors (SV / ISV / RUV)")
+        st.caption("The latent factors removed here (rows=samples, columns=SV1, SV2, …). "
+                   "Adding **the same factors as covariates** in DESeq2-LRT etc. keeps the "
+                   "batch removal in the visualization consistent with the correction in the DE "
+                   "analysis. They can be loaded via DESeq2-LRT's 'Upload precomputed covariates'.")
+        st.dataframe(covdf)
+        st.download_button("Download latent covariates (SV/ISV/RUV) TSV",
+                           convert_df(covdf), file_name="latent_covariates.tsv",
+                           mime="text/tab-separated-values", key='download-latent-cov')
+
+
 def remove_sample_num(i):
     i = re.sub(r'[_-][^-_]*\d+$', '', i)
     i = re.sub(r'\d+$', '', i)
@@ -907,12 +933,15 @@ if uploaded_file is not None:
                         st.write(f"Min value: {df_conv.values.min():.3f}")
                         st.write(f"Max value: {df_conv.values.max():.3f}")
 
-            csv = convert_df(df_conv)
-            st.download_button(
-               "Press to Download",
-               csv,
-               file_name,
-               "text/csv",
-               key='download-csv'
-            )
+            # Save the result to session_state and render the download via a
+            # fragment. This way, clicking the download button only re-runs
+            # the fragment, and the upstream heavy R computation (rlog/vst,
+            # batch correction) is not recomputed.
+            st.session_state['norm_result_df'] = df_conv
+            st.session_state['norm_result_filename'] = file_name
+            _cov_path = temp_dir + '/latent_covariates.tsv'
+            st.session_state['norm_latent_cov_df'] = (
+                pd.read_csv(_cov_path, sep='\t', index_col=0)
+                if os.path.exists(_cov_path) else None)
+            _norm_download_fragment()
 

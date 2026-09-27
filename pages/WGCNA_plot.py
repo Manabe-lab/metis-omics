@@ -11,6 +11,41 @@ import io
 from adjustText import adjust_text
 import math
 
+
+def _render_pyvis_inline(html_content: str, height: int = 600, width=None):
+    """Display self-contained HTML (e.g. from pyvis) inline (width is optional).
+
+    Since `st.components.v1.html` is scheduled for removal on 2026-06-01, we
+    fall back in the order `st.iframe` (temp file) -> `st.html` (inline) ->
+    the legacy components.html (a safety net until the removal date).
+    """
+    import tempfile
+    # 1) st.iframe with temp file (Streamlit's recommended replacement)
+    try:
+        if hasattr(st, 'iframe'):
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.html',
+                                             mode='w', encoding='utf-8') as f:
+                f.write(html_content)
+                tmp_path = f.name
+            kw = {'height': height}
+            if width:
+                kw['width'] = width
+            st.iframe(tmp_path, **kw)
+            return
+    except Exception:
+        pass
+    # 2) st.html (inline, requires JS)
+    try:
+        if hasattr(st, 'html'):
+            st.html(html_content, unsafe_allow_javascript=True)
+            return
+    except Exception:
+        pass
+    # 3) Legacy fallback (a safety net until 2026-06-01)
+    import streamlit.components.v1 as _components
+    _components.html(html_content, height=height, width=width, scrolling=True)
+
+
 # ForceAtlas2 layout implementation - use fa2 package
 FA2_AVAILABLE = False
 fa2_ForceAtlas2 = None
@@ -1559,7 +1594,7 @@ def main():
                         )
                         
                         if html_content and fig_static:
-                            st.components.v1.html(html_content, height=800, width=800)
+                            _render_pyvis_inline(html_content, height=800, width=800)
                             
                             download_container = st.container()
                             with download_container:

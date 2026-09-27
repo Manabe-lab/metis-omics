@@ -98,6 +98,14 @@ def check_excel_autoconversion(dfx):
             st.write(i)
 
 
+def _tnum(x):
+    """Natural-sort key for time/level labels: extract the first numeric
+    substring (e.g. '6h' -> 6.0) so levels sort numerically when possible,
+    falling back to the end of the ordering when no number is present."""
+    m = re.search(r"-?\d+\.?\d*", str(x))
+    return float(m.group()) if m else np.inf
+
+
 r = pyper.R(use_pandas=True)
 f = ro.r("source('pages/deseq2_func.R')") # full path required
 
@@ -423,6 +431,52 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
         st.markdown("##### Robust estimation:")
         use_robust_edger = st.checkbox("Use robust estimation", value=True,
                                        help="Uses robust=TRUE in estimateDisp() and glmQLFit(). Performs outlier-robust estimation (recommended)")
+
+        # Polynomial — the same feature as DESeq2/limma/GLM. Since edgeR works
+        # by putting poly() or I() into the `model.matrix` design formula, we
+        # offer the same UI.
+        st.markdown("---")
+        st.markdown("### edgeR-QL Polynomial Options:")
+        edger_add_polynomial = st.checkbox(
+            "Add polynomial terms for time variable?", value=False,
+            help="Turn ON when you want to capture non-linear (2nd/3rd order) "
+                 "changes in time-course data. Adds a higher-order term via "
+                 "poly() or I() to the 1st term (the time variable) of the "
+                 "full_model. Same implementation as DESeq2/limma/GLM.")
+        if edger_add_polynomial:
+            edger_polynomial_term = st.radio(
+                "Polynomial degree",
+                ['2:Quadratic term', '3:Cubic term'], index=0,
+                key='edger_poly_degree',
+                help="2nd order: captures U-shaped / inverted U-shaped patterns. "
+                     "3rd order: captures more complex changes (e.g. a sharp rise "
+                     "followed by a plateau then a decline, or a wave shape)")
+            edger_poly_implementation = st.radio(
+                "Implementation method",
+                ['poly() function (recommended)', 'I() explicit powers'],
+                index=0, key='edger_poly_impl',
+                help="poly(): R's recommended orthogonal polynomial (harder to "
+                     "interpret the coefficients but numerically stable). "
+                     "I(x^2)/I(x^3): explicit powers, easier to interpret but "
+                     "more prone to collinearity.")
+            edger_use_poly_function = edger_poly_implementation.startswith("poly()")
+            if edger_use_poly_function:
+                edger_poly_type = st.radio(
+                    "Polynomial type",
+                    ['Orthogonal (default, recommended)', 'Raw'],
+                    index=0, key='edger_poly_type',
+                    help="Orthogonal: poly(time, degree=N) — an orthogonalized "
+                         "polynomial basis. Raw: poly(time, degree=N, raw=TRUE) "
+                         "= the same as I(time) + I(time^2) ...")
+                edger_use_raw = edger_poly_type.startswith("Raw")
+            else:
+                edger_use_raw = False
+            edger_polynomial_degree = 2 if edger_polynomial_term.startswith('2:') else 3
+        else:
+            edger_polynomial_variable = None
+            edger_polynomial_degree = 1
+            edger_use_raw = False
+            edger_use_poly_function = True
 
     # Options specific to beta regression
     if test_method == 'Beta Regression':
@@ -1011,41 +1065,78 @@ if df is not None:
         poly_degree = glm_polynomial_degree
         poly_use_raw = glm_use_raw
         poly_use_poly_function = glm_use_poly_function
-    
+    elif test_method == 'edgeR-QL' and 'edger_add_polynomial' in locals() and edger_add_polynomial and len(full) > 0 and time_var is not None:
+        polynomial_enabled = True
+        poly_degree = edger_polynomial_degree
+        poly_use_raw = edger_use_raw
+        poly_use_poly_function = edger_use_poly_function
+
+    # Whether to also apply the polynomial basis to the reduced model's lone time
+    # term (to keep an interaction x polynomial consistent).
+    #  - linear:     full=poly(time) vs reduced=time  -> tests "non-linear deviation from a straight line"
+    #  - polynomial: align both full and reduced to the same polynomial basis -> for
+    #                testing the time effect under an interaction poly(time):group
+    #                or after adjusting for other factors (keeps the basis consistent between reduced and full)
+    reduced_time_poly = True
+    if polynomial_enabled and any(t.split(':') == [time_var] for t in reduced):
+        reduced_time_mode = st.radio(
+            f"How to treat the lone '{time_var}' term in the reduced model",
+            ["polynomial (test under interaction/adjustment for other factors; align to the same basis as full)",
+             "linear (test for non-linear deviation from a straight line)"],
+            index=0,
+            help="Setting full=poly(time) vs reduced=linear time tests for a "
+                 "'non-linear deviation from a straight line'. If you are "
+                 "testing the time effect under an interaction poly(time):group "
+                 "or after adjusting for a batch, choose polynomial, since full "
+                 "and reduced then need to share the same polynomial basis.",
+            key="reduced_time_mode",
+        )
+        reduced_time_poly = reduced_time_mode.startswith("polynomial")
+
     if polynomial_enabled:
+        def _poly_basis(var, degree=None):
+            # Return the formula string (poly() or explicit I()) for the target
+            # variable's polynomial basis. When degree is omitted, use the
+            # selected degree; degree=k gives a k-th degree basis (used for one
+            # degree lower in the reduced model).
+            deg = poly_degree if degree is None else degree
+            if poly_use_poly_function:
+                raw_param = ", raw=TRUE" if poly_use_raw else ""
+                return f"poly({var}, degree={deg}{raw_param})"
+            if deg <= 1:
+                return f"{var}"
+            if deg == 2:
+                return f"({var} + I({var}^2))"
+            return f"({var} + I({var}^2) + I({var}^3))"
+
+        def _transform_term(term, in_reduced=False):
+            # If term contains the target variable alone or in an interaction,
+            # replace it with the polynomial basis. Using the same basis for
+            # both the main effect and any interaction keeps poly(x):group from
+            # collapsing to linear.
+            parts = term.split(':')
+            if parts == [time_var]:
+                if in_reduced and not reduced_time_poly:
+                    # For testing non-linearity: use the same basis one degree
+                    # below full's (even with orthogonal poly, the columns are
+                    # nested, satisfying DESeq2 LRT's nesting requirement — using
+                    # plain ~time can produce columns that don't match the
+                    # orthogonal poly, causing a "less than one df" error)
+                    return _poly_basis(time_var, degree=poly_degree - 1)
+                return _poly_basis(time_var)
+            if time_var in parts:
+                return ':'.join(_poly_basis(p) if p == time_var else p for p in parts)
+            return term
+
+        full = [_transform_term(t) for t in full]
+        reduced = [_transform_term(t, in_reduced=True) for t in reduced]
 
         if poly_use_poly_function:
-            # Implementation using poly() function
-            if poly_degree == 2:
-                # Add raw=TRUE if specified
-                raw_param = ", raw=TRUE" if poly_use_raw else ""
-                full[0] = f"poly({time_var}, degree=2{raw_param})"
-            else:  # Cubic polynomial
-                raw_param = ", raw=TRUE" if poly_use_raw else ""
-                full[0] = f"poly({time_var}, degree=3{raw_param})"
-
-            st.markdown(f"##### Using {'raw' if poly_use_raw else 'orthogonal'} polynomial term for {time_var}: {full[0]}")
+            basis_desc = f"{'raw' if poly_use_raw else 'orthogonal'} poly(degree={poly_degree})"
         else:
-            # Implementation using I() function (explicit powers)
-            if poly_degree == 2:
-                # Replace original time variable and add quadratic term
-                new_terms = [time_var, f"I({time_var}^2)"]
-                # Replace first element of full
-                full[0] = new_terms[0]
-                # Insert quadratic term
-                full.insert(1, new_terms[1])
-
-                st.markdown(f"##### Using explicit powers for {time_var}: {time_var} + I({time_var}^2)")
-            else:  # Cubic polynomial
-                # Replace original time variable and add quadratic and cubic terms
-                new_terms = [time_var, f"I({time_var}^2)", f"I({time_var}^3)"]
-                # Replace first element of full
-                full[0] = new_terms[0]
-                # Insert quadratic and cubic terms
-                full.insert(1, new_terms[1])
-                full.insert(2, new_terms[2])
-
-                st.markdown(f"##### Using explicit powers for {time_var}: {time_var} + I({time_var}^2) + I({time_var}^3)")
+            basis_desc = f"explicit I() powers up to degree {poly_degree}"
+        st.markdown(f"##### Polynomial basis applied to **{time_var}** ({basis_desc}). "
+                    "The same basis is also expanded in any interaction terms.")
 
 
     full = [x.replace(':','\:') for x in full] # String disappears if : remains as is
