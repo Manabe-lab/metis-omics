@@ -1695,13 +1695,28 @@ def multi_mode_ui(key_prefix, fastq_dir_default="", multi_gem_well=False,
     resolved_ht_key = f"{key_prefix}_resolved_hashtags"
     resolved_samples_key = f"{key_prefix}_resolved_samples"
 
-    if info_file is not None:
-        if st.button("Extract with LLM", type="primary", key=f"{key_prefix}_extract_llm"):
-            content = read_uploaded_file_content(info_file)
+    # The sample sheet (characteristics) fetched via GEO / SRA can also be used for extraction
+    _geo_sheet = (
+        st.session_state.get("scrna_geo_samplesheet_csv")
+        if key_prefix == "azenta"
+        and st.session_state.get("azenta_source") == "GEO / SRA"
+        else None
+    )
+    _use_geo_sheet = False
+    if info_file is None and _geo_sheet:
+        st.caption("The sample sheet (characteristics) fetched from GEO can be used for LLM extraction.")
+        _use_geo_sheet = st.button(
+            "Extract with LLM (GEO sample sheet)", key=f"{key_prefix}_extract_llm_geo"
+        )
+
+    if info_file is not None or _use_geo_sheet:
+        if _use_geo_sheet or st.button("Extract with LLM", type="primary", key=f"{key_prefix}_extract_llm"):
+            content = _geo_sheet if _use_geo_sheet else read_uploaded_file_content(info_file)
+            _content_name = "geo_sample_sheet.csv" if _use_geo_sheet else info_file.name
             if content:
                 with st.spinner("Extracting sample info with LLM..."):
                     result = extract_sample_info_with_llm(
-                        content, info_file.name,
+                        content, _content_name,
                         fastq_filenames=fastq_filenames,
                     )
                     if result:
@@ -2135,7 +2150,7 @@ def multi_mode_ui(key_prefix, fastq_dir_default="", multi_gem_well=False,
 
 st.title("FASTQ to scRNA (Cell Ranger)")
 
-tab_local, tab_azenta, tab_monitor = st.tabs(["Local NovaSeq", "Azenta / Dropbox / Upload", "Job Monitor"])
+tab_local, tab_azenta, tab_monitor = st.tabs(["Local NovaSeq", "Azenta / Dropbox / Upload / GEO", "Job Monitor"])
 
 # =============================================================================
 #  Tab 1: Local NovaSeq
@@ -2675,8 +2690,9 @@ with tab_local:
                     }
 
         job_id = submit_job(config)
-        st.success(f"Job submitted! ID: {job_id}")
-        st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+        if job_id:
+            st.success(f"Job submitted! ID: {job_id}")
+            st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
 
 
 # =============================================================================
@@ -2688,7 +2704,7 @@ with tab_azenta:
 
     azenta_source = st.radio(
         "Data source",
-        ["Azenta OSS", "SFTP", "Upload", "Dropbox", "Google Drive", "Local Folder"],
+        ["Azenta OSS", "SFTP", "Upload", "Dropbox", "Google Drive", "Local Folder", "GEO / SRA"],
         key="azenta_source",
         horizontal=True,
     )
@@ -3115,6 +3131,417 @@ with tab_azenta:
         elif local_folder_path:
             st.error(f"Directory does not exist: `{local_folder_path}`")
 
+    elif azenta_source == "GEO / SRA":
+        st.caption(
+            "Download and analyze raw FASTQ from a GEO / SRA accession "
+            "(GSE / GSM / SRP / PRJNA / SRR). Uses the NCBI E-utilities + ENA API."
+        )
+
+        # Public GEO data is mostly already-demultiplexed GEX libraries, so
+        # default Mode to count (only on first load; can be switched to multi manually)
+        if not st.session_state.get("scrna_geo_mode_defaulted"):
+            st.session_state["azenta_mode"] = "count"
+            st.session_state["scrna_geo_mode_defaulted"] = True
+
+        # Warn upfront if this server doesn't have sra-tools installed
+        if not (shutil.which("prefetch")
+                or os.path.exists(os.path.join(_HOME, "Programs", "NGStools", "prefetch"))):
+            st.warning(
+                "sra-tools (prefetch / fasterq-dump) was not found on this server. "
+                "Runs without separate R1/R2 fastq on ENA (most 10x datasets) cannot be "
+                "downloaded here. Run the job on a machine that has sra-tools installed."
+            )
+
+        geo_acc_input = st.text_input(
+            "Accession",
+            key="scrna_geo_accession",
+            placeholder="GSE310923",
+        )
+        if st.button("Search", type="primary", key="scrna_geo_search") and geo_acc_input.strip():
+            with st.spinner("Fetching GEO / SRA metadata... (large series can take about a minute)"):
+                try:
+                    st.session_state.scrna_geo_meta = _fetch_geo_meta_cached(geo_acc_input.strip())
+                except Exception as e:
+                    st.session_state.pop("scrna_geo_meta", None)
+                    st.error(f"Failed to fetch metadata: {e}")
+
+        geo_meta = st.session_state.get("scrna_geo_meta")
+
+        # The LLM plan's processed-data judgment (if any) lets the user choose how to proceed
+        _plan_pd = (st.session_state.get("scrna_geo_plan") or {}).get("processed_data") or {}
+        if not isinstance(_plan_pd, dict):
+            _plan_pd = {}
+        _geo_go_fastq = True
+
+        if geo_meta:
+            n_sc = sum(1 for r in geo_meta["runs"] if r["single_cell"])
+            st.markdown(
+                f"**{geo_meta['accession']}**: {geo_meta['title']}  \n"
+                f"Organism: **{geo_meta['taxon']}** | "
+                f"Runs: {len(geo_meta['runs'])} (single cell: {n_sc})"
+            )
+
+            # List and download UI for processed / supplementary files
+            _render_geo_supplementary(
+                geo_meta,
+                expanded=bool(_plan_pd.get("available")) or not geo_meta["runs"],
+            )
+
+            if not geo_meta["runs"]:
+                st.info(
+                    "This GSE has no raw fastq (SRA runs). Only the processed / "
+                    "supplementary file downloads above are available."
+                )
+
+            if geo_meta["runs"] and _plan_pd.get("available"):
+                st.success(
+                    "LLM assessment: **processed data is available** — "
+                    + str(_plan_pd.get("reason", ""))
+                )
+                _proceed = st.radio(
+                    "How to proceed",
+                    ["Continue to fastq reanalysis", "Finish with processed-data download only"],
+                    index=1 if _plan_pd.get("recommendation") == "processed_only" else 0,
+                    key="scrna_geo_proceed",
+                    horizontal=True,
+                )
+                _geo_go_fastq = _proceed.startswith("Continue")
+                if not _geo_go_fastq:
+                    st.caption(
+                        "Finishing with processed-data download only -- download it from the "
+                        "expander above. You can switch this choice if you decide to continue "
+                        "to fastq analysis."
+                    )
+
+        if geo_meta and geo_meta["runs"] and _geo_go_fastq:
+            # Group by GSM
+            geo_samples = {}
+            for r in geo_meta["runs"]:
+                geo_samples.setdefault(r["gsm"], []).append(r)
+
+            # Note: older submissions (~pre-2017) often have LibrarySource simply
+            # marked TRANSCRIPTOMIC even for 10x data, so single-cell status can't
+            # be determined. If no run in the series carries a single-cell flag,
+            # treat it as "unknown" rather than assuming bulk.
+            _series_has_sc = n_sc > 0
+            def _type_label(r):
+                if r["single_cell"]:
+                    return "single cell"
+                return "bulk" if _series_has_sc else "? (not indicated in SRA)"
+
+            _geo_chars = geo_meta.get("characteristics", {})
+
+            def _char_summary(gsm):
+                c = _geo_chars.get(gsm, {})
+                return "; ".join(f"{k}: {v}" for k, v in c.get("characteristics", {}).items())
+
+            run_table = pd.DataFrame([
+                {
+                    "GSM": r["gsm"],
+                    "Title": r["gsm_title"],
+                    "SRR": r["srr"],
+                    "Size": format_size(r["size_mb"] * 1e6),
+                    "Type": _type_label(r),
+                    "Layout": r["layout"],
+                    "ENA R1/R2": "✓" if r["ena_paired"] else "- (sra-tools)",
+                    "Source": _geo_chars.get(r["gsm"], {}).get("source_name", ""),
+                    "Characteristics": _char_summary(r["gsm"]),
+                }
+                for r in geo_meta["runs"]
+            ])
+            st.dataframe(run_table, height=280, use_container_width=True)
+            if not _series_has_sc:
+                st.info(
+                    "The SRA metadata has no single-cell flag (common for older submissions). "
+                    "The barcode read will be auto-detected from read length at download time."
+                )
+
+            def _gsm_label(gsm):
+                t = geo_samples[gsm][0]["gsm_title"]
+                return f"{gsm} ({t})" if t else gsm
+
+            # --- LLM analysis plan ---
+            # Feed the series summary + experimental design + sample list to the LLM
+            # and have it propose sample selection, sample names, mode, and species together
+            st.markdown(
+                """
+                <style>
+                .st-key-scrna_geo_plan_btn button {
+                    background-color: #f5c518;
+                    color: #1a1a1a;
+                    border: 1px solid #d4a900;
+                }
+                .st-key-scrna_geo_plan_btn button:hover {
+                    background-color: #ffd83d;
+                    color: #000000;
+                    border: 1px solid #b89200;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button("Have the LLM draw up an analysis plan", key="scrna_geo_plan_btn"):
+                _series = geo_meta.get("series_info", {})
+                _ctx = [
+                    f"Series: {geo_meta['accession']} — {geo_meta['title']}",
+                    f"Organism: {geo_meta['taxon']}",
+                ]
+                if _series.get("summary"):
+                    _ctx.append("Summary: " + _series["summary"][:1500])
+                if _series.get("overall_design"):
+                    _ctx.append("Overall design: " + _series["overall_design"][:800])
+                _series_supp = _series.get("supplementary") or []
+                if _series_supp:
+                    _ctx.append("Series supplementary files: "
+                                + ", ".join(s["name"] for s in _series_supp[:20]))
+                _ctx.append("")
+                _ctx.append("GSM\ttitle\tsource\tcharacteristics\ttype\tn_runs\ttotal_MB\tsupplementary_files")
+                for g, rr in geo_samples.items():
+                    _c = _geo_chars.get(g, {})
+                    _typ = ("single cell" if all(r["single_cell"] for r in rr)
+                            else ("bulk" if _series_has_sc else "unknown"))
+                    _ctx.append("\t".join([
+                        g, rr[0]["gsm_title"], _c.get("source_name", ""),
+                        _char_summary(g), _typ, str(len(rr)),
+                        str(sum(r["size_mb"] for r in rr)),
+                        ",".join(_c.get("supplementary", [])[:5]),
+                    ]))
+                with st.spinner("LLM is drawing up an analysis plan..."):
+                    _plan = extract_sample_info_with_llm(
+                        "\n".join(_ctx), f"{geo_meta['accession']}_metadata.txt",
+                        extraction_type="geo_plan",
+                    )
+                if _plan:
+                    # Guard against type variance in LLM output (dict/list/str)
+                    for _k in ("sample_names", "excluded", "processed_data"):
+                        if not isinstance(_plan.get(_k), dict):
+                            _plan[_k] = {}
+                    if isinstance(_plan.get("warnings"), str):
+                        _plan["warnings"] = [_plan["warnings"]]
+                    if not isinstance(_plan.get("warnings"), list):
+                        _plan["warnings"] = []
+                    st.session_state["scrna_geo_plan"] = _plan
+                    _plan_gsms = [g for g in (_plan.get("selected_gsms") or [])
+                                  if isinstance(g, str) and g in geo_samples]
+                    if _plan_gsms:
+                        st.session_state["scrna_geo_selected"] = [_gsm_label(g) for g in _plan_gsms]
+                    if _plan.get("mode") in ("count", "multi"):
+                        st.session_state["azenta_mode"] = _plan["mode"]
+                    _sp = (_plan.get("species") or "").lower()
+                    _ref = default_reference_for_taxon(
+                        "Mus" if _sp == "mouse" else "Homo" if _sp == "human" else "")
+                    if _ref:
+                        st.session_state["azenta_reference"] = _ref
+                    # Reset the sample name editor so the plan's sample names take effect
+                    st.session_state.pop("scrna_geo_names", None)
+                    # The processed-data judgment / how-to-proceed radio render above
+                    # the plan button, so rerun to reflect this immediately
+                    st.rerun()
+                else:
+                    st.warning("Could not get an analysis plan from the LLM.")
+
+            _geo_plan = st.session_state.get("scrna_geo_plan") or {}
+            if _geo_plan:
+                with st.expander("LLM analysis plan (applied -- selection/settings below remain editable)", expanded=True):
+                    if _geo_plan.get("plan"):
+                        st.markdown(_geo_plan["plan"])
+                    st.markdown(
+                        f"**Mode**: {_geo_plan.get('mode')} / "
+                        f"**Species**: {_geo_plan.get('species')} / "
+                        f"{len(_geo_plan.get('selected_gsms') or [])} samples selected"
+                    )
+                    _excl = _geo_plan.get("excluded") or {}
+                    if _excl:
+                        st.markdown(
+                            "**Excluded**: "
+                            + "; ".join(f"{k} ({v})" for k, v in list(_excl.items())[:12])
+                            + (" ..." if len(_excl) > 12 else "")
+                        )
+                    for _w in (_geo_plan.get("warnings") or []):
+                        st.warning(_w)
+
+            # Sample selection. Default: GSMs flagged single-cell (all GSMs for
+            # older series with no such flag at all). Applying an LLM plan fills this in.
+            sc_gsms = [g for g, runs in geo_samples.items()
+                       if all(r["single_cell"] for r in runs)]
+            default_gsms = sc_gsms if _series_has_sc else list(geo_samples)
+            if "scrna_geo_selected" not in st.session_state:
+                st.session_state["scrna_geo_selected"] = [_gsm_label(g) for g in default_gsms]
+            selected_labels = st.multiselect(
+                "Samples to analyze (GSM)",
+                options=[_gsm_label(g) for g in geo_samples],
+                key="scrna_geo_selected",
+            )
+            selected_gsms = [l.split(" ")[0] for l in selected_labels]
+
+            bulk_selected = [g for g in selected_gsms
+                             if not all(r["single_cell"] for r in geo_samples[g])]
+            if bulk_selected and _series_has_sc:
+                st.warning(
+                    f"Bulk RNA-seq samples are selected: {', '.join(bulk_selected[:5])}"
+                    f"{' ...' if len(bulk_selected) > 5 else ''} — "
+                    "Cell Ranger may fail on these since they have no barcode read."
+                )
+
+            if selected_gsms:
+                # Edit sample names (become the Cell Ranger sample prefix)
+                _plan_names = _geo_plan.get("sample_names") or {}
+                _name_df_default = pd.DataFrame([
+                    {
+                        "GSM": g,
+                        "Title": geo_samples[g][0]["gsm_title"],
+                        "sample_name": sanitize_sample_name(
+                            _plan_names.get(g) or geo_samples[g][0]["gsm_title"] or g,
+                            fallback=g),
+                    }
+                    for g in selected_gsms
+                ])
+                st.caption("sample_name becomes the FASTQ filename / Cell Ranger sample name (editable).")
+                _name_df = st.data_editor(
+                    _name_df_default,
+                    key="scrna_geo_names",
+                    disabled=["GSM", "Title"],
+                    hide_index=True,
+                    use_container_width=True,
+                )
+                geo_name_map = dict(zip(_name_df["GSM"], _name_df["sample_name"]))
+
+                _names = list(geo_name_map.values())
+                names_valid = (
+                    len(set(_names)) == len(_names)
+                    and all(re.fullmatch(r"[A-Za-z0-9_\-]+", n or "") for n in _names)
+                )
+                if not names_valid:
+                    st.error("sample_name has duplicates or contains invalid characters "
+                              "(alphanumeric, _, - only).")
+
+                # --- Turn the sample sheet (characteristics) into a CSV ---
+                # Summarize the characteristics of the selected samples as a table, so it
+                # can both be downloaded and used for LLM extraction in count/multi mode
+                _char_keys = sorted({
+                    k for g in selected_gsms
+                    for k in _geo_chars.get(g, {}).get("characteristics", {})
+                })
+                _sheet_df = pd.DataFrame([
+                    {
+                        "GSM": g,
+                        "title": geo_samples[g][0]["gsm_title"],
+                        "sample_name": geo_name_map.get(g, ""),
+                        "source_name": _geo_chars.get(g, {}).get("source_name", ""),
+                        **{
+                            k: _geo_chars.get(g, {}).get("characteristics", {}).get(k, "")
+                            for k in _char_keys
+                        },
+                        "runs": ",".join(r["srr"] for r in geo_samples[g]),
+                    }
+                    for g in selected_gsms
+                ])
+                _sheet_csv = _sheet_df.to_csv(index=False)
+                st.session_state["scrna_geo_samplesheet_csv"] = _sheet_csv
+                with st.expander("Sample sheet (GEO characteristics)", expanded=False):
+                    st.dataframe(_sheet_df, use_container_width=True)
+                    st.download_button(
+                        "Download sample sheet (CSV)",
+                        data=_sheet_csv,
+                        file_name=f"{geo_meta['accession']}_sample_sheet.csv",
+                        mime="text/csv",
+                        key="scrna_geo_sheet_dl",
+                    )
+
+                # Check download size against available disk space.
+                # count mode downloads/analyzes/deletes one sample at a time, so
+                # required space is estimated as "the peak for the single largest sample".
+                # The sra-tools path is budgeted at ~12x the SRA size (includes fasterq-dump temp files)
+                _sel_runs = [r for g in selected_gsms for r in geo_samples[g]]
+                _dl_bytes = sum(r["size_mb"] for r in _sel_runs) * 1e6
+
+                def _gsm_need_bytes(g):
+                    return sum(
+                        (sum(r.get("ena_bytes") or [0]) * 1.2) if r["ena_paired"]
+                        else r["size_mb"] * 1e6 * 12
+                        for r in geo_samples[g]
+                    )
+
+                _peak_need = max((_gsm_need_bytes(g) for g in selected_gsms), default=0)
+                _total_need = sum(_gsm_need_bytes(g) for g in selected_gsms)
+                _work_dir_now = st.session_state.get("azenta_work_dir", str(Path.home() / "analysis"))
+                try:
+                    _free_bytes = shutil.disk_usage(
+                        _work_dir_now if os.path.isdir(_work_dir_now) else str(Path.home() / "analysis")
+                    ).free
+                except OSError:
+                    _free_bytes = 0
+                st.info(
+                    f"Selected: {len(selected_gsms)} samples / {len(_sel_runs)} runs | "
+                    f"Total download **{format_size(_dl_bytes)}** | "
+                    f"Estimated peak disk need **{format_size(_peak_need)}** "
+                    f"(count mode: download -> analyze -> delete, one sample at a time) | "
+                    f"Free space on work disk {format_size(_free_bytes)}"
+                )
+                disk_ok = _peak_need < _free_bytes
+                if not disk_ok:
+                    st.error(
+                        "Not enough free space even for the peak usage of the single largest "
+                        "sample. Reconsider your sample selection or change work_dir."
+                    )
+                elif _total_need > _free_bytes:
+                    st.warning(
+                        f"multi mode downloads all samples at once, requiring roughly "
+                        f"{format_size(_total_need)}, which may exceed available space "
+                        f"(count mode processes one sample at a time, so this isn't an issue there)."
+                    )
+
+                # Pre-select a reference based on organism (user can still change it in Settings)
+                if not st.session_state.get("azenta_reference"):
+                    _ref_suggest = default_reference_for_taxon(geo_meta["taxon"])
+                    if _ref_suggest:
+                        st.session_state["azenta_reference"] = _ref_suggest
+
+                if names_valid and disk_ok:
+                    # Pass the predicted filenames (Cell Ranger naming that the worker
+                    # will generate) into fastq_filenames, so the existing rename-detection /
+                    # auto sample-detection code keeps working unchanged downstream
+                    for g in selected_gsms:
+                        for lane, r in enumerate(
+                                sorted(geo_samples[g], key=lambda x: x["srr"]), 1):
+                            for rd in (1, 2):
+                                fastq_filenames.append(
+                                    f"{geo_name_map[g]}_S1_L{lane:03d}_R{rd}_001.fastq.gz"
+                                )
+
+                    azenta_data_config = {
+                        "data_source": "geo",
+                        "geo_runs": {
+                            "accession": geo_meta["accession"],
+                            "taxon": geo_meta["taxon"],
+                            "total_size_mb": int(sum(r["size_mb"] for r in _sel_runs)),
+                            # The worker saves the LLM analysis plan as ANALYSIS_PLAN.md alongside the results
+                            "llm_plan": {
+                                k: _geo_plan.get(k)
+                                for k in ("plan", "warnings", "excluded", "mode", "species")
+                            } if _geo_plan else {},
+                            "samples": [
+                                {
+                                    "gsm": g,
+                                    "title": geo_samples[g][0]["gsm_title"],
+                                    "sample_name": geo_name_map[g],
+                                    "runs": [
+                                        {
+                                            "srr": r["srr"],
+                                            "size_mb": r["size_mb"],
+                                            "layout": r["layout"],
+                                            "library_source": r["library_source"],
+                                            "ena_urls": r["ena_urls"] if r["ena_paired"] else [],
+                                            "ena_bytes": r["ena_bytes"] if r["ena_paired"] else [],
+                                        }
+                                        for r in sorted(geo_samples[g], key=lambda x: x["srr"])
+                                    ],
+                                }
+                                for g in selected_gsms
+                            ],
+                        },
+                    }
+
     # --- FASTQ Rename ---
     st.markdown("---")
     st.subheader("2. FASTQ Rename → Cell Ranger format")
@@ -3435,8 +3862,9 @@ with tab_azenta:
             config["upload_dir"] = upload_dir
 
         job_id = submit_job(config)
-        st.success(f"Job submitted! ID: {job_id}")
-        st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+        if job_id:
+            st.success(f"Job submitted! ID: {job_id}")
+            st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
 
 
 # =============================================================================
@@ -3447,6 +3875,28 @@ with tab_monitor:
     st.subheader("Job Monitor")
 
     # Delete job directories and work_dirs older than 7 days
+    #
+    # Important safety check: if work_dir is still left at its default value
+    # (a mount-root path such as "/mnt/data/"), rmtree here would wipe out
+    # unrelated data on that disk. A past incident deleted an entire mounted
+    # volume this way. Never delete mount points, shallow paths, or the home
+    # directory.
+    def _safe_to_delete_work_dir(_wd):
+        if not _wd:
+            return False
+        _real = os.path.realpath(_wd)
+        if not os.path.isdir(_real):
+            return False
+        if os.path.ismount(_real):
+            return False  # e.g. mount roots like /mnt/data
+        # Reject paths that are too shallow (/, /mnt, /mnt/XXX, /home, /home/user):
+        # only allow deletion at /mnt/XXX/subdir or deeper
+        if _real.count(os.sep) < 3:
+            return False
+        if _real == os.path.realpath(str(Path.home())):
+            return False
+        return True
+
     _cleanup_days = 7
     _now = time.time()
     _old_dt = _now - _cleanup_days * 86400
@@ -3457,15 +3907,16 @@ with tab_monitor:
                 continue
             if os.path.getmtime(_jdir) >= _old_dt:
                 continue
-            # Also delete work_dir
+            # Also delete work_dir (only when it's a safe, deep enough path)
             _cp = os.path.join(_jdir, "config.json")
             if os.path.isfile(_cp):
                 try:
                     with open(_cp) as _f:
                         _jc = json.load(_f)
                     _wd = _jc.get("work_dir", "")
-                    if _wd and os.path.isdir(_wd) and _wd != "/":
-                        shutil.rmtree(_wd, ignore_errors=True)
+                    if _safe_to_delete_work_dir(_wd):
+                        shutil.rmtree(os.path.realpath(_wd),
+                                      ignore_errors=True)
                 except Exception:
                     pass
             shutil.rmtree(_jdir, ignore_errors=True)
@@ -3522,14 +3973,17 @@ with tab_monitor:
                             st.markdown("**Web Summaries:**")
                             for ws in summaries:
                                 if os.path.isfile(ws):
+                                    # web_summary.html appears once per sample, so use the
+                                    # parent directory name (sample name) to keep keys/labels unique
+                                    sample = os.path.basename(os.path.dirname(ws))
                                     with open(ws, "rb") as fh:
                                         fname = os.path.basename(ws)
                                         st.download_button(
-                                            f"Download {fname}",
+                                            f"Download {sample} {fname}",
                                             data=fh.read(),
-                                            file_name=fname,
+                                            file_name=f"{sample}_{fname}",
                                             mime="text/html",
-                                            key=f"dl_{job['name']}_{fname}",
+                                            key=f"dl_{job['name']}_{sample}_{fname}",
                                         )
                         # cell_types.csv download (cellranger annotate)
                         work_dir = c.get("work_dir", "")
@@ -3559,6 +4013,34 @@ with tab_monitor:
                                 lines = f.readlines()
                                 tail = lines[-80:] if len(lines) > 80 else lines
                                 st.code("".join(tail), language="text")
+
+                    if status_str not in ("done", "completed", "error",
+                                           "cancelled", "canceled"):
+                        confirm_key = f"scrna_confirm_stop_{job['name']}"
+                        if st.session_state.get(confirm_key):
+                            st.warning("Are you sure you want to stop this job and delete its "
+                                       "generated files? This cannot be undone.")
+                            col_yes, col_no = st.columns(2)
+                            with col_yes:
+                                if st.button("Yes, stop and delete",
+                                             key=f"scrna_stop_yes_{job['name']}",
+                                             type="primary"):
+                                    st.session_state.pop(confirm_key, None)
+                                    killed, m = abort_job(job["dir"], delete_files=True)
+                                    st.warning(f"Job {job['name']}: {m}")
+                                    st.rerun()
+                            with col_no:
+                                if st.button("Cancel",
+                                             key=f"scrna_stop_no_{job['name']}"):
+                                    st.session_state.pop(confirm_key, None)
+                                    st.rerun()
+                        else:
+                            if st.button("⛔ Stop & delete files",
+                                         key=f"scrna_stop_{job['name']}",
+                                         help="Stops the worker and deletes this job's generated "
+                                              "files (pipeline output under work_dir) and management data."):
+                                st.session_state[confirm_key] = True
+                                st.rerun()
 
                 st.markdown("---")
 
