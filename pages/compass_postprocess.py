@@ -16,6 +16,8 @@ from io import BytesIO
 import zipfile
 import os
 from pathlib import Path
+from helper_func import (server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 
 def load_subsystem_annotations():
@@ -101,6 +103,13 @@ if upload_method == "compassR format (3 files)":
             type=['csv'],
             key="cell_metadata"
         )
+        if cell_metadata_file is None:
+            _p = server_file_tree_browser(
+                label="Or select from server",
+                root_dir=SCALA_PF_ROOT, file_extensions=('.csv',),
+                key_prefix="cpp_meta", multiple=False)
+            if _p:
+                cell_metadata_file = ServerUploadedFile(_p)
 
     with col2:
         reactions_file = st.file_uploader(
@@ -108,6 +117,13 @@ if upload_method == "compassR format (3 files)":
             type=['tsv', 'txt'],
             key="reactions"
         )
+        if reactions_file is None:
+            _p = server_file_tree_browser(
+                label="Or select from server",
+                root_dir=SCALA_PF_ROOT, file_extensions=('.tsv', '.txt'),
+                key_prefix="cpp_react", multiple=False)
+            if _p:
+                reactions_file = ServerUploadedFile(_p)
 
     with col3:
         expression_file = st.file_uploader(
@@ -115,6 +131,13 @@ if upload_method == "compassR format (3 files)":
             type=['tsv', 'txt'],
             key="expression"
         )
+        if expression_file is None:
+            _p = server_file_tree_browser(
+                label="Or select from server",
+                root_dir=SCALA_PF_ROOT, file_extensions=('.tsv', '.txt'),
+                key_prefix="cpp_expr", multiple=False)
+            if _p:
+                expression_file = ServerUploadedFile(_p)
 
     if cell_metadata_file and reactions_file:
         # Load data
@@ -137,6 +160,13 @@ else:
         type=['tsv', 'txt'],
         key="reactions_only"
     )
+    if reactions_file is None:
+        _p = server_file_tree_browser(
+            label="Or select from server",
+            root_dir=SCALA_PF_ROOT, file_extensions=('.tsv', '.txt'),
+            key_prefix="cpp_react2", multiple=False)
+        if _p:
+            reactions_file = ServerUploadedFile(_p)
 
     if reactions_file:
         reactions = pd.read_csv(reactions_file, sep='\t', index_col=0)

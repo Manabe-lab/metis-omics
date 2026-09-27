@@ -12,7 +12,9 @@ import os
 import io
 import tempfile
 import time
-from helper_func import clear_old_directories, clear_old_files
+from helper_func import (clear_old_directories, clear_old_files,
+                         server_file_tree_browser, ServerUploadedFile,
+                         server_save_file, SCALA_PF_ROOT)
 
 
 def parse_gene_list(genes_str):
@@ -154,6 +156,13 @@ with col1:
         key="dynamo_h5ad_upload",
         help="scVelo-processed h5ad file (UMAP/clusters/QC done)"
     )
+    if uploaded_h5ad is None:
+        _server_h5ad = server_file_tree_browser(
+            label="Or select a h5ad file from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="dyn_h5ad", multiple=False)
+        if _server_h5ad:
+            uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 with col2:
     uploaded_loom = st.file_uploader(
@@ -162,6 +171,13 @@ with col2:
         key="dynamo_loom_upload",
         help="Loom file filtered by Data filtering app (or raw loom)"
     )
+    if uploaded_loom is None:
+        _server_loom = server_file_tree_browser(
+            label="Or select a loom file from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".loom",),
+            key_prefix="dyn_loom", multiple=False)
+        if _server_loom:
+            uploaded_loom = ServerUploadedFile(_server_loom)
 
 # Cache for file loading - use file content hash for proper cache invalidation
 import hashlib
@@ -1534,6 +1550,13 @@ if uploaded_loom is not None:
             file_name=output_filename,
             mime="application/octet-stream",
             type="primary"
+        )
+
+        server_save_file(
+            default_name=output_filename,
+            key_prefix="dyn_save",
+            write_fn=lambda p: open(p, "wb").write(result_bytes),
+            last_dir_key="last_velocity_save",
         )
 
         st.info("""

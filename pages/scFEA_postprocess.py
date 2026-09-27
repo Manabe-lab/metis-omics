@@ -15,6 +15,8 @@ from matplotlib.patches import Patch
 from matplotlib.lines import Line2D
 from io import BytesIO
 import os
+from helper_func import (server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 # Supermodule name mapping
 SUPERMODULE_NAMES = {
@@ -139,6 +141,13 @@ with col1:
         key="scfea_data",
         help="Flux/Balance TSV file output from scFEA analysis"
     )
+    if data_file is None:
+        _p = server_file_tree_browser(
+            label="Or select from server",
+            root_dir=SCALA_PF_ROOT, file_extensions=('.tsv', '.csv', '.txt'),
+            key_prefix="sfp_data", multiple=False)
+        if _p:
+            data_file = ServerUploadedFile(_p)
 with col2:
     metadata_file = st.file_uploader(
         "Cell metadata TSV",
@@ -146,6 +155,13 @@ with col2:
         key="scfea_metadata",
         help="Cell metadata TSV file output from scFEA analysis. If not provided, groups will be inferred from column names"
     )
+    if metadata_file is None:
+        _p = server_file_tree_browser(
+            label="Or select from server",
+            root_dir=SCALA_PF_ROOT, file_extensions=('.tsv', '.csv', '.txt'),
+            key_prefix="sfp_meta", multiple=False)
+        if _p:
+            metadata_file = ServerUploadedFile(_p)
 
 
 def _read_table(f):

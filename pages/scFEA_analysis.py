@@ -15,6 +15,7 @@ import subprocess
 import shutil
 from pathlib import Path
 from helper_func import clear_old_directories, clear_old_files, check_species_index
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 
 st.set_page_config(page_title="scFEA Analysis", page_icon="🔬", layout="wide")
 
@@ -260,6 +261,14 @@ uploaded_h5ad = st.file_uploader(
     key="scfea_h5ad_upload",
     help="AnnData h5ad file with gene expression data (raw or normalized counts)"
 )
+
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="sf_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
@@ -1204,6 +1213,24 @@ if uploaded_h5ad is not None:
                         mime="application/zip",
                         help="Contains flux.h5ad and balance.h5ad"
                     )
+
+        # Server-side save of generated h5ad files (persist across reruns)
+        _flux_h5ad_path = os.path.join(scfea_temp_dir, f"{output_prefix}_flux.h5ad")
+        _balance_h5ad_path = os.path.join(scfea_temp_dir, f"{output_prefix}_balance.h5ad")
+        if os.path.exists(_flux_h5ad_path):
+            server_save_file(
+                default_name=f"{output_prefix}_flux.h5ad",
+                key_prefix="sf_save_flux",
+                write_fn=lambda p, _s=_flux_h5ad_path: shutil.copy2(_s, p),
+                last_dir_key="last_scrna_save",
+            )
+        if os.path.exists(_balance_h5ad_path):
+            server_save_file(
+                default_name=f"{output_prefix}_balance.h5ad",
+                key_prefix="sf_save_bal",
+                write_fn=lambda p, _s=_balance_h5ad_path: shutil.copy2(_s, p),
+                last_dir_key="last_scrna_save",
+            )
 
 else:
     st.info("👆 Upload an h5ad file to start analysis")

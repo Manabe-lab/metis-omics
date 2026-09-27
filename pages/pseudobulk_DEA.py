@@ -18,6 +18,7 @@ import scipy
 import matplotlib.pyplot as plt
 import decoupler as dc
 from helper_func import clear_old_directories, clear_old_files, mk_temp_dir
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
 from pathlib import Path
 import rpy2.robjects as ro
@@ -587,14 +588,70 @@ Note on NC genes: The paper validated using stably expressed gene sets [Deeke 20
 reported inconsistent results. The RUV2/RUVIII/RUVg implementations in this app use **empirical control genes**
 (genes with p > threshold in an initial DE test), which differs from the paper's validation approach.
 """)
+
+with st.expander("📖 Differences from RUV in `DESeq2 etc` (click to expand)", expanded=False):
+    st.markdown("""
+| Item | `DESeq2 etc` (`pages/6_Calc_DESeq2.py`) | This app (`pseudobulk_DEA.py`) |
+|---|---|---|
+| **Expected input** | bulk RNA-seq count matrix | scRNA-seq h5ad -> pseudobulk aggregation |
+| **RUV methods** | **RUVg only** (RUVSeq) | **5 methods**: SVA / RUVg / RUV2 / RUVIII / **RUVIII PBPS** (recommended default) |
+| **W estimation scope** | All samples at once | **Separately per cell type** (Trail 2 strategy, Prieto-Leon 2025) |
+| **k (number of correction factors)** | Fixed in UI | Adjustable 1-5 (default 1) |
+| **Control genes** | `RUV_alpha` (default 0.2) for empirical control | RUVg/RUV2 use `ruv_alpha` (default 0.1) for empirical control / **RUVIII PBPS uses all genes as NC** |
+| **PBPS generation** | None | Yes: specify BioVar (experimental condition) and NVar (sample/batch) to generate pseudosamples per bsg -> fed into RUVIII as replicates |
+| **Failure behavior** | Simple execution | On RUV2/RUVIII failure, warns and continues without correction |
+| **UI** | Single checkbox | Sidebar settings for method / k / alpha / PBPS |
+
+---
+
+#### The biggest difference: **RUVIII PBPS**
+
+The **RUVIII PBPS** in `pseudobulk_DEA` (this app) allows RUVIII to run even without technical replicates:
+
+1. Form a biological subgroup (bsg) using **BioVar** (e.g., condition)
+2. Confirm 2 or more levels within each bsg using **NVar** (e.g., sample / batch)
+3. Sample from the pseudobulk counts within each bsg to **generate pseudosamples** (default 10 per bsg)
+4. PBPS from the same bsg share the same `subject_id` -> RUVIII recognizes them as **replicates**
+5. All genes can be treated as NC (biological variation is averaged out within the same bsg)
+
+This provides:
+- Avoids the **risk of misspecifying** empirical control genes
+- **No technical replicates required**
+- Separate W per cell type -> **corrects cell-type-specific batch effects too**
+
+The RUVg in `DESeq2 etc` is a simpler classic version that selects control genes by p-value, intended for standard bulk RNA-seq analysis.
+
+---
+
+#### Usage guide
+
+| Situation | Recommendation |
+|---|---|
+| Batch correction for bulk RNA-seq | RUV (RUVg) in `DESeq2 etc` |
+| scRNA-seq pseudobulk DEA + cell-type-specific batch correction | **This app (default = RUVIII PBPS)** |
+| Want to use a classic NC-gene-based method | Select RUVg in this app |
+| Surrogate variable (SV) estimation | SVA in this app |
+""")
+
 st.markdown("---")
 
 st.markdown("### Step 1: Data Input & Pseudobulk Aggregation")
 
 uploaded_file = st.file_uploader("Upload h5ad file", type=['h5ad'])
 
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="pd_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
+
 if uploaded_file is not None:
-    adata = read_h5ad(uploaded_file)
+    if isinstance(uploaded_file, ServerUploadedFile):
+        adata = read_h5ad(uploaded_file.path)
+    else:
+        adata = read_h5ad(uploaded_file)
 
     st.write(f"Cells: {adata.n_obs}, Genes: {adata.n_vars}")
 

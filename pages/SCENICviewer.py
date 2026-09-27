@@ -10,6 +10,7 @@ from scipy import stats
 from scipy.spatial.distance import jensenshannon
 from statsmodels.stats.multitest import fdrcorrection
 import scanpy as sc
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
 # Function to load data
 def load_data(file_path):
@@ -334,6 +335,13 @@ def main():
             type=['h5ad'],
             help="h5ad file containing cell metadata (clustering information)"
         )
+        if h5ad_file is None:
+            _server_h5ad = server_file_tree_browser(
+                label="Or select an h5ad from the server (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                key_prefix="scv_h5ad", multiple=False)
+            if _server_h5ad:
+                h5ad_file = ServerUploadedFile(_server_h5ad)
 
         if auc_file and h5ad_file:
             # Load AUC matrix

@@ -7,6 +7,7 @@ import time
 import os
 from helper_func import clear_old_directories
 from helper_func import clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 import matplotlib.pyplot as plt
 import io
 import seaborn as sns
@@ -68,12 +69,22 @@ else:
 
 
 uploaded_file = st.file_uploader("Upload a h5ad file", type=['h5ad'])
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="sea_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 
 
 #---------------
 
 if uploaded_file is not None:
-    adata = read_h5ad(uploaded_file)
+    if isinstance(uploaded_file, ServerUploadedFile):
+        adata = read_h5ad(uploaded_file.path)
+    else:
+        adata = read_h5ad(uploaded_file)
     st.write("Uploaded data")
     st.write(adata)
 
@@ -673,4 +684,14 @@ if uploaded_file is not None:
                 file_name=file_name_head + ".zip",
                 mime="zip"
             )
+
+    _sea_file_name_head = os.path.splitext(uploaded_file.name)[0]
+    _sea_h5ad_path = seacell_temp_dir + "/seacell/" + _sea_file_name_head + "_SEAcells.summarized.h5ad"
+    if os.path.exists(_sea_h5ad_path):
+        server_save_file(
+            default_name=f"{_sea_file_name_head}_SEAcells.summarized.h5ad",
+            key_prefix="sea_save",
+            write_fn=lambda p: shutil.copy2(_sea_h5ad_path, p),
+            last_dir_key="last_scrna_save",
+        )
 

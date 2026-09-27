@@ -10,6 +10,8 @@ import numpy as np
 import os
 import tempfile
 
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
+
 st.set_page_config(page_title="Edit Metadata", page_icon="📝", layout="wide")
 st.title("Edit Metadata")
 
@@ -30,6 +32,14 @@ def set_adata(adata):
 
 # --- File upload ---
 uploaded_file = st.file_uploader("Upload h5ad file", type=['h5ad'], key='edit_meta_upload')
+
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="em_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 
 if uploaded_file is not None:
     # Load only if new file or not yet loaded
@@ -95,6 +105,13 @@ with tab_add:
             type=['h5ad'],
             key='add_meta_h5ad',
         )
+        if meta_file is None:
+            _server_meta_h5ad = server_file_tree_browser(
+                label="Or select an h5ad from the server (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                key_prefix="em_meta", multiple=False)
+            if _server_meta_h5ad:
+                meta_file = ServerUploadedFile(_server_meta_h5ad)
         if meta_file is not None:
             with st.spinner("Loading metadata h5ad..."):
                 with tempfile.NamedTemporaryFile(delete=False, suffix='.h5ad') as tmp:
@@ -529,6 +546,13 @@ with col_dl1:
             data=st.session_state['h5ad_download_data'],
             file_name=out_name,
             mime="application/octet-stream",
+        )
+        server_save_file(
+            default_name=out_name,
+            key_prefix="em_save",
+            write_fn=lambda p: open(p, "wb").write(
+                st.session_state['h5ad_download_data']),
+            last_dir_key="last_scrna_save",
         )
 
 with col_dl2:

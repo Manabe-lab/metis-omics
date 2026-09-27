@@ -13,7 +13,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from helper_func import (load_h5ad_hybrid, share_adata, server_h5ad_saver)
+from helper_func import (load_h5ad_hybrid, share_adata, server_h5ad_saver,
+                         server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 st.set_page_config(page_title="Subset / Merge h5ad", page_icon="✂", layout="wide")
 st.title("Subset / Merge h5ad")
@@ -179,6 +181,14 @@ with tab_merge:
         key="merge_upload",
         accept_multiple_files=True,
     )
+
+    if not uploaded_merge:
+        _server_h5ads = server_file_tree_browser(
+            label="Or select h5ad files from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="ssm_merge", multiple=True)
+        if _server_h5ads:
+            uploaded_merge = [ServerUploadedFile(p) for p in _server_h5ads]
 
     if not uploaded_merge:
         st.info("Please upload h5ad files to merge (select multiple).")

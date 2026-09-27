@@ -2,11 +2,10 @@
 FASTQ -> RNA-seq count table
 
 Data sources:
-  1. SFTP server: Navigate run directories to select FASTQ files
-  2. Azenta OSS: Download from Alibaba Cloud OSS via ossutil
-  3. Upload: Upload local FASTQ files
+  1. SFTP server: Nova-seq/{run}/SampleSheet/{project}/Other/{sample}/
+  2. Azenta OSS: download from Alibaba Cloud OSS via ossutil
 
-Runs STAR/Salmon pipeline in background to generate count tables.
+Runs the STAR/Salmon pipeline in the background to produce a count table.
 """
 
 import streamlit as st
@@ -19,7 +18,7 @@ import stat as stat_module
 import re
 from pathlib import Path
 from datetime import datetime
-from helper_func import clear_old_directories
+from helper_func import clear_old_directories, server_folder_tree_saver
 
 # =============================================================================
 #  Constants
@@ -28,7 +27,7 @@ from helper_func import clear_old_directories
 _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "fastq2rna_jobs")
 WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "fastq2rna_worker.py")
-PYTHON_PATH = "python3"
+PYTHON_PATH = os.path.join(str(Path.home()), "anaconda3", "envs", "shiny", "bin", "python3")
 
 GENOME_OPTIONS = ["mm10", "hg38", "mm39"]
 COUNT_TOOLS = ["salmon", "featurecounts", "homer"]
@@ -52,7 +51,7 @@ os.makedirs(JOBS_DIR, exist_ok=True)
 # =============================================================================
 
 def get_sftp_connection():
-    """Get SFTP connection (cached in session_state)"""
+    """Get an SFTP connection (cached in session_state)"""
     if "sftp_ssh" in st.session_state and st.session_state.sftp_ssh is not None:
         try:
             transport = st.session_state.sftp_ssh.get_transport()
@@ -93,7 +92,7 @@ def list_remote_dir(sftp, path):
 
 
 def scan_directory_tree(sftp, path):
-    """Scan the run directory tree focusing on FASTQ files
+    """Scan the run directory tree, focusing on FASTQ files
 
     Returns: list of dicts:
         {"project": str, "samples": [{"name": str, "files": [(name, size)]}]}
@@ -104,9 +103,23 @@ def scan_directory_tree(sftp, path):
         top_items = sftp.listdir_attr(path)
         top_dirs = {i.filename: i for i in top_items if stat_module.S_ISDIR(i.st_mode)}
 
-        # If SampleSheet exists, explore inside it; otherwise explore directly
+        # Look for SampleSheet in:
+        #   {run}/SampleSheet/          (old layout)
+        #   {run}/analysis/SampleSheet/ (new layout)
+        #   {run}/                      (fallback)
         if "SampleSheet" in top_dirs:
             base = f"{path}/SampleSheet"
+        elif "analysis" in top_dirs:
+            try:
+                analysis_items = sftp.listdir_attr(f"{path}/analysis")
+                analysis_dirs = {i.filename for i in analysis_items
+                                 if stat_module.S_ISDIR(i.st_mode)}
+                if "SampleSheet" in analysis_dirs:
+                    base = f"{path}/analysis/SampleSheet"
+                else:
+                    base = f"{path}/analysis"
+            except Exception:
+                base = path
         else:
             base = path
 
@@ -121,12 +134,12 @@ def scan_directory_tree(sftp, path):
             proj_path = f"{base}/{proj_name}"
             samples = []
 
-            # Look for Other/ subdirectory
+            # Look for an Other/ subdirectory
             other_path = f"{proj_path}/Other"
             try:
                 sample_items = sftp.listdir_attr(other_path)
             except Exception:
-                # If Other/ doesn't exist, look directly
+                # No Other/, so look directly under the project
                 other_path = proj_path
                 try:
                     sample_items = sftp.listdir_attr(other_path)
@@ -158,6 +171,58 @@ def scan_directory_tree(sftp, path):
     except Exception:
         pass
 
+    # Fallback: if nothing found via the SampleSheet layout, search recursively for FASTQ
+    if not projects:
+        projects = _scan_fastq_recursive(sftp, path)
+
+    return projects
+
+
+def _scan_fastq_recursive(sftp, path, max_depth=5):
+    """Recursively search for directories containing FASTQ files.
+
+    A directory containing FASTQ files is treated as a sample, and its
+    parent directory is treated as the project.
+    """
+    found = {}  # parent_dir -> [{"name": sample_name, "files": [(name, size)]}]
+
+    def _walk(current, depth):
+        if depth > max_depth:
+            return
+        try:
+            items = sftp.listdir_attr(current)
+        except Exception:
+            return
+        fastqs = [
+            (i.filename, i.st_size) for i in items
+            if not stat_module.S_ISDIR(i.st_mode)
+            and i.filename.endswith((".fastq.gz", ".fq.gz"))
+        ]
+        if fastqs:
+            parent = os.path.dirname(current)
+            sample_name = os.path.basename(current)
+            parent_name = os.path.basename(parent)
+            key = parent
+            if key not in found:
+                found[key] = []
+            found[key].append({"name": sample_name, "files": sorted(fastqs)})
+            return  # stop descending once FASTQ files are found
+
+        subdirs = sorted(
+            [i for i in items if stat_module.S_ISDIR(i.st_mode)],
+            key=lambda x: x.filename,
+        )
+        for sd in subdirs:
+            if sd.filename.startswith("."):
+                continue
+            _walk(f"{current}/{sd.filename}", depth + 1)
+
+    _walk(path, 0)
+
+    projects = []
+    for parent, samples in sorted(found.items()):
+        proj_name = os.path.basename(parent)
+        projects.append({"project": proj_name, "samples": samples})
     return projects
 
 
@@ -181,12 +246,12 @@ def format_project_tree(projects):
 def scan_samples(sftp, project_dir):
     """Detect samples within a project directory
 
-    Structure: R1/R2 fastq.gz files in {project}/Other/{sample}/
-    Also handles fastq.gz files directly under {project}/
+    Layout: R1/R2 fastq.gz under {project}/Other/{sample}/
+    or: fastq.gz directly under {project}/
     """
     samples = []
 
-    # Pattern 1: Samples inside Other/ subdirectory
+    # Pattern 1: samples inside an Other/ subdirectory
     other_dir = f"{project_dir}/Other"
     try:
         sample_dirs = sftp.listdir_attr(other_dir)
@@ -214,7 +279,7 @@ def scan_samples(sftp, project_dir):
     except:
         pass
 
-    # Pattern 2: fastq.gz files directly under project
+    # Pattern 2: fastq.gz files directly under the project directory
     if not samples:
         try:
             for f in sftp.listdir_attr(project_dir):
@@ -237,9 +302,9 @@ def scan_samples(sftp, project_dir):
 # =============================================================================
 
 def list_oss_files(oss_path, access_key_id, access_key_secret, endpoint):
-    """List files in an OSS path using ossutil"""
+    """List files under an OSS path using ossutil"""
     cmd = [
-        "ossutil", "ls", oss_path,
+        os.path.join(_STREAMLIT_DIR, "ossutil"), "ls", oss_path,
         "-i", access_key_id,
         "-k", access_key_secret,
         "-e", endpoint,
@@ -251,7 +316,7 @@ def list_oss_files(oss_path, access_key_id, access_key_secret, endpoint):
     files = []
     for line in result.stdout.strip().split("\n"):
         # Line format: date time tz_offset tz_name  size  StorageClass  ETAG  oss://path
-        # Example: 2026-02-13 17:10:11 +0900 JST   1494546648   Standard   ETAG   oss://...
+        # e.g.: 2026-02-13 17:10:11 +0900 JST   1494546648   Standard   ETAG   oss://...
         if not line.strip() or line.startswith("Last") or line.startswith("Object"):
             continue
         parts = line.split()
@@ -268,7 +333,7 @@ def list_oss_files(oss_path, access_key_id, access_key_secret, endpoint):
 
 
 def parse_oss_samples(files):
-    """Detect paired-end samples from OSS file listing"""
+    """Detect paired-end samples from an OSS file listing"""
     fastq_files = [f for f in files if f["name"].endswith((".fastq.gz", ".fq.gz"))]
 
     # Pairing: _1.fq.gz / _2.fq.gz or _R1 / _R2
@@ -314,7 +379,7 @@ def parse_oss_samples(files):
 # =============================================================================
 
 def format_size(size_bytes):
-    """Format file size into a human-readable string"""
+    """Format a file size into a human-readable string"""
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if size_bytes < 1024:
             return f"{size_bytes:.1f} {unit}"
@@ -325,31 +390,8 @@ def format_size(size_bytes):
 LAB_NGS_BASE = os.environ.get("NGS_DATA_DIR", os.path.expanduser("~/ngs_data"))
 
 
-def _build_dir_tree(path, prefix="", max_depth=3, depth=0):
-    """Generate a tree string of directories only"""
-    if depth >= max_depth:
-        return []
-    try:
-        entries = sorted([
-            d for d in os.listdir(path)
-            if os.path.isdir(os.path.join(path, d)) and not d.startswith(".")
-        ])
-    except Exception:
-        return []
-    lines = []
-    for i, name in enumerate(entries):
-        is_last = (i == len(entries) - 1)
-        connector = "└── " if is_last else "├── "
-        lines.append(f"{prefix}{connector}{name}/")
-        child_prefix = prefix + ("    " if is_last else "│   ")
-        lines.extend(_build_dir_tree(
-            os.path.join(path, name), child_prefix, max_depth, depth + 1,
-        ))
-    return lines
-
-
 def pipeline_config_ui(key_prefix, default_save_to_lab=False):
-    """Pipeline configuration UI (common section)"""
+    """Pipeline configuration UI (shared across tabs)"""
     col1, col2 = st.columns(2)
     with col1:
         genome = st.selectbox("Genome", GENOME_OPTIONS, index=0, key=f"{key_prefix}_genome")
@@ -357,6 +399,7 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
     with col2:
         annotation = "refseq"
         strandedness = 0
+        homer_pc = 0
         convert_bam = False
         make_bigwig = False
         if count_tool != "salmon":
@@ -365,8 +408,16 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
                 "Annotation", ["gencode", "refseq"],
                 index=default_ann_idx,
                 key=f"{key_prefix}_annotation",
-                help="Unify STAR index and GTF. "
+                help="Determines which STAR index and GTF are used. "
                      "RefSeq is the default for Homer.")
+        if count_tool == "homer":
+            homer_pc = st.number_input(
+                "Max tags per position (-pc)",
+                min_value=0, max_value=100, value=6, step=1,
+                key=f"{key_prefix}_homer_pc",
+                help="Maximum number of tags per position, used to suppress PCR duplicates. "
+                     "6 = the legacy setting (default). "
+                     "0 (no limit) is recommended unless comparing against past data.")
         if count_tool == "featurecounts":
             strandedness = st.selectbox(
                 "Strandedness", [0, 1, 2],
@@ -374,12 +425,26 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
                 key=f"{key_prefix}_strandedness",
             )
         if count_tool != "salmon":
-            convert_bam = st.checkbox("Convert to BAM", key=f"{key_prefix}_bam")
-            if convert_bam:
-                make_bigwig = st.checkbox("Generate bigWig", key=f"{key_prefix}_bigwig")
+            make_bigwig = st.checkbox(
+                "Generate bigWig (display)", value=True,
+                key=f"{key_prefix}_bigwig",
+                help="Generate a display bigWig (bamCoverage, CPM-normalized). On by default. "
+                     "bigWig generation requires a sorted+indexed BAM, so BAM conversion "
+                     "happens automatically.",
+            )
+            convert_bam = st.checkbox(
+                "Keep sorted BAM", value=True,
+                key=f"{key_prefix}_bam",
+                help="Keep the sorted BAM (+index) as an output. Always created when "
+                     "generating a bigWig.",
+            )
+            if make_bigwig:
+                convert_bam = True  # bigWig requires a BAM
+        else:
+            st.caption("Salmon: BAM/bigWig are not supported (no alignment BAM is produced)")
 
     if count_tool == "salmon":
-        st.info("Salmon: No STAR needed. fastp -> Salmon quant -> gene-level count table.")
+        st.info("Salmon: STAR is not needed. Runs fastp -> Salmon quant -> gene-level count table.")
 
     # --- Save directory selection ---
     st.markdown("**Save directory**")
@@ -395,77 +460,14 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
         save_to_lab = False
 
     if save_to_lab:
-        # --- Directory browser ---
-        browse_key = f"{key_prefix}_lab_path"
-        if browse_key not in st.session_state:
-            st.session_state[browse_key] = LAB_NGS_BASE
-
-        current_path = st.session_state[browse_key]
-
-        rel = os.path.relpath(current_path, LAB_NGS_BASE)
-        if rel == ".":
-            st.markdown("📁 **shared_storage/**")
-        else:
-            st.markdown(f"📁 **shared_storage/{rel}/**")
-
-        # Folder tree display
-        if current_path != LAB_NGS_BASE:
-            tree_lines = _build_dir_tree(current_path)
-            if tree_lines:
-                rel_name = os.path.basename(current_path)
-                tree_text = f"{rel_name}/\n" + "\n".join(tree_lines)
-                with st.expander("📂 Folder structure", expanded=True):
-                    st.code(tree_text, language="text")
-            else:
-                st.caption("(no subdirectories)")
-
-        try:
-            subdirs = sorted([
-                d for d in os.listdir(current_path)
-                if os.path.isdir(os.path.join(current_path, d)) and not d.startswith(".")
-            ])
-        except Exception:
-            subdirs = []
-
-        col_nav1, col_nav2, col_nav3 = st.columns([4, 1, 1])
-        with col_nav1:
-            if subdirs:
-                selected_sub = st.selectbox(
-                    "Folder", subdirs,
-                    key=f"{key_prefix}_subdir_sel",
-                )
-            else:
-                selected_sub = None
-                st.caption("(empty)")
-        with col_nav2:
-            if selected_sub and st.button("📂 Open", key=f"{key_prefix}_open_dir"):
-                st.session_state[browse_key] = os.path.join(current_path, selected_sub)
-                st.rerun()
-        with col_nav3:
-            if current_path != LAB_NGS_BASE:
-                if st.button("⬆ Back", key=f"{key_prefix}_up_dir"):
-                    st.session_state[browse_key] = os.path.dirname(current_path)
-                    st.rerun()
-
-        # Create new folder
-        col_new1, col_new2 = st.columns([4, 1])
-        with col_new1:
-            new_folder_name = st.text_input(
-                "New folder",
-                key=f"{key_prefix}_new_folder_name",
-                placeholder="e.g. 2026-02_RNA-seq",
-                label_visibility="collapsed",
-            )
-        with col_new2:
-            if st.button("📁+ Create", key=f"{key_prefix}_create_folder"):
-                if new_folder_name:
-                    new_path = os.path.join(current_path, new_folder_name)
-                    os.makedirs(new_path, exist_ok=True)
-                    st.session_state[browse_key] = new_path
-                    st.rerun()
-
-        local_dir = current_path
-        st.success(f"Save to: `{local_dir}`")
+        # --- Pick the save directory from a folder tree (new subfolders are
+        #     created when the job actually runs) ---
+        local_dir = server_folder_tree_saver(
+            label="Save directory (shared storage)",
+            root_dir=LAB_NGS_BASE,
+            key_prefix=f"{key_prefix}_lab",
+            last_dir_key="last_lab_ngs",
+        ) or ""
     else:
         local_dir = st.text_input(
             "Local directory",
@@ -479,7 +481,7 @@ def pipeline_config_ui(key_prefix, default_save_to_lab=False):
         key=f"{key_prefix}_cleanup",
     )
 
-    return genome, count_tool, annotation, strandedness, convert_bam, make_bigwig, local_dir, save_to_lab, cleanup
+    return genome, count_tool, annotation, strandedness, homer_pc, convert_bam, make_bigwig, local_dir, save_to_lab, cleanup
 
 
 # =============================================================================
@@ -516,11 +518,85 @@ def get_all_jobs():
     return jobs
 
 
-def submit_job(config):
+def _job_fingerprint(config):
+    """Stable hash identifying an equivalent run (excludes volatile fields/passwords)."""
+    import hashlib
+    ignore = {"job_id", "created_at", "fingerprint", "pid"}
+    relevant = {k: v for k, v in config.items()
+                if k not in ignore and "password" not in k.lower()}
+    blob = json.dumps(relevant, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _job_is_active(job_dir, cfg):
+    """Return True (active) if the status is non-terminal and the worker is alive."""
+    status = ""
+    sp = os.path.join(job_dir, "status.json")
+    if os.path.exists(sp):
+        try:
+            with open(sp) as f:
+                status = (json.load(f).get("status") or "").lower()
+        except Exception:
+            pass
+    if status in {"done", "completed", "error", "cancelled", "canceled"}:
+        return False
+    pid = cfg.get("pid")
+    if pid:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except Exception:
+            return False
+    return True
+
+
+def _find_active_duplicate(fingerprint):
+    """Return the job ID of an active job with the same fingerprint (None if none)."""
+    if not os.path.isdir(JOBS_DIR):
+        return None
+    for jid in sorted(os.listdir(JOBS_DIR), reverse=True):
+        jd = os.path.join(JOBS_DIR, jid)
+        cp = os.path.join(jd, "config.json")
+        if not os.path.isfile(cp):
+            continue
+        try:
+            with open(cp) as f:
+                cfg = json.load(f)
+        except Exception:
+            continue
+        fp = cfg.get("fingerprint") or _job_fingerprint(cfg)
+        if fp == fingerprint and _job_is_active(jd, cfg):
+            return jid
+    return None
+
+
+def submit_job(config, force=False):
+    fingerprint = _job_fingerprint(config)
+    if not force:
+        dup = _find_active_duplicate(fingerprint)
+        if dup:
+            st.error(
+                f"⚠️ A job with the same configuration (`{dup}`) is already running, "
+                "so this duplicate submission was blocked. "
+                "Please wait for that job to finish or stop it before resubmitting."
+            )
+            return None
+
+    # Prevent saving directly under the shared storage root / to an invalid path
+    # (the UI leaves local_dir="" in that case).
+    if config.get("save_to_lab"):
+        _ld = config.get("local_dir") or ""
+        if (not _ld or not os.path.isabs(_ld)
+                or os.path.realpath(_ld.rstrip("/")) == os.path.realpath(LAB_NGS_BASE)):
+            st.error("The save directory is not set. Please select or create a "
+                      "subfolder rather than the shared storage root.")
+            return None
+
     job_id = str(int(time.time()))
     job_dir = os.path.join(JOBS_DIR, job_id)
     os.makedirs(job_dir, exist_ok=True)
 
+    config["fingerprint"] = fingerprint
     config["job_id"] = job_id
     config["created_at"] = datetime.now().isoformat(timespec='seconds')
     with open(os.path.join(job_dir, "config.json"), "w") as f:
@@ -534,12 +610,149 @@ def submit_job(config):
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     env = os.environ.copy()
-    subprocess.Popen(
+    # Add ~/bin, Programs/NGStools, homer/bin, scripts to PATH (so they're
+    # reliably found even under nohup).
+    _home = str(Path.home())
+    extra_paths = [
+        os.path.join(_home, "bin"),
+        os.path.join(_home, "Programs", "NGStools"),
+        os.path.join(_home, "Programs", "homer", "bin"),
+        os.path.join(_home, "Programs", "scripts"),
+    ]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
+    proc = subprocess.Popen(
         [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )
+    try:
+        config["pid"] = proc.pid
+        with open(os.path.join(job_dir, "config.json"), "w") as f:
+            json.dump(config, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
     return job_id
+
+
+def _job_sample_names(config):
+    names = []
+    for key in ("sftp_samples", "oss_samples", "samples", "upload_samples"):
+        for s in (config.get(key) or []):
+            n = s.get("name") if isinstance(s, dict) else (s if isinstance(s, str) else None)
+            if n:
+                names.append(n)
+    return names
+
+
+def _delete_job_files(job_dir, config):
+    """Delete the outputs of an aborted RNA job (sample-name scoped when shared)."""
+    import shutil
+    import glob as _glob
+    removed = []
+    local_dir = config.get("local_dir")
+    save_to_lab = config.get("save_to_lab", False)
+
+    def _rm(path):
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            removed.append(path)
+        except Exception:
+            pass
+
+    if local_dir and os.path.isdir(local_dir):
+        if not save_to_lab:
+            # Guard against deleting a mount root or an otherwise too-shallow path.
+            _real = os.path.realpath(local_dir)
+            if (not os.path.ismount(_real) and _real.count(os.sep) >= 3
+                    and _real != os.path.realpath(str(Path.home()))):
+                _rm(local_dir)
+        else:
+            so = os.path.join(local_dir, "trimmed", "STAR_out")
+            for n in _job_sample_names(config):
+                patterns = [
+                    os.path.join(local_dir, f"{n}_R1.fastq.gz"),
+                    os.path.join(local_dir, f"{n}_R2.fastq.gz"),
+                    os.path.join(local_dir, "trimmed", f"{n}_*.fastq.gz"),
+                    os.path.join(local_dir, "fastp_reports", f"{n}.*"),
+                    os.path.join(so, f"{n}.sam"),
+                    os.path.join(so, f"{n}_*.out"),
+                    os.path.join(so, "bam", f"{n}.*"),
+                    os.path.join(so, "bigwig", f"{n}.bw"),
+                ]
+                for pat in patterns:
+                    for f in _glob.glob(pat):
+                        _rm(f)
+                for sub in ("Homer", "salmon"):
+                    d = os.path.join(so, sub, n)
+                    if os.path.isdir(d):
+                        _rm(d)
+
+    _rm(job_dir)
+    return removed
+
+
+def abort_job(job_dir, delete_files=True):
+    """Stop an RNA job: kill the worker's process group and set status=cancelled.
+    If delete_files=True, also delete the job's outputs (sample-scoped) and job_dir."""
+    import signal
+    from datetime import datetime as _dt
+
+    config = {}
+    pid = None
+    try:
+        with open(os.path.join(job_dir, "config.json")) as f:
+            config = json.load(f)
+            pid = config.get("pid")
+    except Exception:
+        pass
+
+    killed = False
+    msg = ""
+    if pid:
+        try:
+            os.killpg(int(pid), signal.SIGTERM)
+            os.killpg(int(pid), signal.SIGKILL)
+            killed = True
+            msg = f"Stopped worker (pgid {pid})."
+            # Reap the zombie (the worker is a child of streamlit). Wait up to ~0.5s.
+            import time as _time
+            for _ in range(5):
+                try:
+                    reaped = os.waitpid(int(pid), os.WNOHANG)[0]
+                except Exception:
+                    break
+                if reaped:
+                    break
+                _time.sleep(0.1)
+        except ProcessLookupError:
+            msg = "Worker had already exited."
+        except Exception as e:
+            msg = f"kill failed: {e}"
+    else:
+        msg = "No worker PID recorded (legacy job)."
+
+    if not delete_files:
+        sp = os.path.join(job_dir, "status.json")
+        try:
+            with open(sp) as f:
+                stt = json.load(f)
+        except Exception:
+            stt = {}
+        stt.update({"status": "cancelled", "step": "Aborted by user",
+                    "finished_at": _dt.now().isoformat(timespec="seconds")})
+        try:
+            with open(sp, "w") as f:
+                json.dump(stt, f, indent=2)
+        except Exception:
+            pass
+        return killed, msg
+
+    removed = _delete_job_files(job_dir, config)
+    msg += f" Removed {len(removed)} generated file(s)."
+    return killed, msg
 
 
 # =============================================================================
@@ -548,7 +761,8 @@ def submit_job(config):
 
 st.title("FASTQ to RNA-seq Count Table")
 
-tab_sftp, tab_oss, tab_upload, tab_monitor = st.tabs(["SFTP", "Azenta OSS", "Upload", "Job Monitor"])
+tab_sftp, tab_oss, tab_upload, tab_geo, tab_monitor = st.tabs(
+    ["SFTP", "Azenta OSS", "Upload", "GEO / SRA", "Job Monitor"])
 
 # =============================================================================
 #  Tab 1: SFTP
@@ -557,7 +771,7 @@ tab_sftp, tab_oss, tab_upload, tab_monitor = st.tabs(["SFTP", "Azenta OSS", "Upl
 with tab_sftp:
     st.subheader("1. Select FASTQ files from SFTP server")
     st.caption("Navigate: Nova-seq → {run} → SampleSheet → **{project}** → Scan")
-    st.caption("Each project within SampleSheet (e.g. Aoki_RNA-seq, Kim_RNA-seq) should be submitted as a separate job.")
+    st.caption("Each project under SampleSheet (e.g. Aoki_RNA-seq, Kim_RNA-seq) should be run as a separate job.")
 
     # SFTP browser
     remote_dir = st.text_input(
@@ -576,7 +790,7 @@ with tab_sftp:
             st.caption(f"Current: `{current_dir}`")
             dirs, files = list_remote_dir(sftp, current_dir)
 
-            # Subdirectory listing (run selection)
+            # Subdirectory list (run selection)
             if dirs:
                 selected_run = st.selectbox(
                     "Run directory",
@@ -584,7 +798,7 @@ with tab_sftp:
                     key="subdir_nav",
                 )
 
-                # Auto-scan tree when selection changes
+                # Scan the tree automatically when the selection changes
                 if selected_run != "-- select --":
                     prev = st.session_state.get("_prev_subdir_nav")
                     if prev != selected_run:
@@ -598,7 +812,7 @@ with tab_sftp:
                 if "sftp_dir_tree" in st.session_state and len(st.session_state.sftp_dir_tree) == 3:
                     tree_name, tree_base, tree_projects = st.session_state.sftp_dir_tree
                     if tree_projects:
-                        with st.expander(f"**{tree_name}/ project structure**", expanded=True):
+                        with st.expander(f"**Project structure under {tree_name}/**", expanded=True):
                             st.code(format_project_tree(tree_projects), language="text")
 
                         # Project selection below the tree
@@ -609,14 +823,24 @@ with tab_sftp:
                             key="proj_nav",
                         )
                         if selected_proj != "-- select --":
-                            # Build path via SampleSheet/
-                            proj_path = f"{tree_base}/SampleSheet/{selected_proj}"
-                            try:
-                                sftp.stat(proj_path)
-                            except Exception:
+                            # Build the path via SampleSheet/.
+                            # Candidates: analysis/SampleSheet/, SampleSheet/, directly under
+                            proj_path = None
+                            for candidate in [
+                                f"{tree_base}/analysis/SampleSheet/{selected_proj}",
+                                f"{tree_base}/SampleSheet/{selected_proj}",
+                                f"{tree_base}/{selected_proj}",
+                            ]:
+                                try:
+                                    sftp.stat(candidate)
+                                    proj_path = candidate
+                                    break
+                                except Exception:
+                                    continue
+                            if proj_path is None:
                                 proj_path = f"{tree_base}/{selected_proj}"
 
-                            # Auto-scan when project is selected
+                            # Scan automatically when the project selection changes
                             prev_proj = st.session_state.get("_prev_proj_nav")
                             if prev_proj != selected_proj:
                                 st.session_state._prev_proj_nav = selected_proj
@@ -638,13 +862,13 @@ with tab_sftp:
                                 st.warning("No FASTQ samples found in this project.")
 
                     elif tree_name:
-                        st.warning(f"No FASTQ samples found in {tree_name}/.")
+                        st.warning(f"No FASTQ samples found under {tree_name}/.")
 
     st.markdown("---")
 
     # Pipeline configuration
     st.subheader("2. Pipeline Configuration")
-    sftp_genome, sftp_count_tool, sftp_annotation, sftp_strandedness, sftp_convert_bam, sftp_make_bigwig, sftp_local_dir, sftp_save_to_lab, sftp_cleanup = pipeline_config_ui("sftp", default_save_to_lab=True)
+    sftp_genome, sftp_count_tool, sftp_annotation, sftp_strandedness, sftp_homer_pc, sftp_convert_bam, sftp_make_bigwig, sftp_local_dir, sftp_save_to_lab, sftp_cleanup = pipeline_config_ui("sftp", default_save_to_lab=True)
 
     st.markdown("---")
 
@@ -685,13 +909,15 @@ with tab_sftp:
                 "count_tool": sftp_count_tool,
                 "annotation": sftp_annotation,
                 "strandedness": sftp_strandedness,
+                "homer_pc": sftp_homer_pc,
                 "convert_bam": sftp_convert_bam,
                 "make_bigwig": sftp_make_bigwig,
                 "cleanup": sftp_cleanup,
             }
             job_id = submit_job(config)
-            st.success(f"Job submitted! ID: {job_id}")
-            st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+            if job_id:
+                st.success(f"Job submitted! ID: {job_id}")
+                st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
     else:
         st.warning("First connect to the SFTP server and scan for FASTQ files.")
 
@@ -702,7 +928,7 @@ with tab_sftp:
 
 with tab_oss:
     st.subheader("1. Azenta/GENEWIZ OSS Settings")
-    st.caption("Enter the OSS information provided in the GENEWIZ email.")
+    st.caption("Enter the OSS information from the GENEWIZ email.")
 
     oss_path = st.text_input(
         "OSS Path (Add to OSS)",
@@ -731,7 +957,7 @@ with tab_oss:
             st.error("Please enter AccessKeyId and AccessKeySecret.")
         else:
             with st.spinner("Listing OSS files..."):
-                # Append / to the end of the path
+                # Append a trailing /
                 path = oss_path.rstrip("/") + "/"
                 files, err = list_oss_files(path, oss_key_id, oss_key_secret, oss_endpoint)
                 if err:
@@ -766,7 +992,7 @@ with tab_oss:
             )
             st.info(f"Total download size: **{format_size(total_size)}**")
         else:
-            st.warning("Could not pair FASTQ files.")
+            st.warning("Could not pair the FASTQ files.")
 
         # Other files
         if other_files:
@@ -778,7 +1004,7 @@ with tab_oss:
 
     # Pipeline configuration
     st.subheader("2. Pipeline Configuration")
-    oss_genome, oss_count_tool, oss_annotation, oss_strandedness, oss_convert_bam, oss_make_bigwig, oss_local_dir, oss_save_to_lab, oss_cleanup = pipeline_config_ui("oss")
+    oss_genome, oss_count_tool, oss_annotation, oss_strandedness, oss_homer_pc, oss_convert_bam, oss_make_bigwig, oss_local_dir, oss_save_to_lab, oss_cleanup = pipeline_config_ui("oss")
 
     st.markdown("---")
 
@@ -790,7 +1016,7 @@ with tab_oss:
     if has_oss_samples:
         samples = st.session_state.oss_samples
         paired_samples = [s for s in samples if s["r1"] and s["r2"]]
-        # Infer project name from OSS path
+        # Infer the project name from the OSS path
         oss_project = os.path.basename(st.session_state.get("oss_path", "").rstrip("/"))
         st.markdown(f"**Project: {oss_project}** — {len(paired_samples)} paired-end samples / {oss_count_tool} / {oss_genome}")
 
@@ -799,7 +1025,7 @@ with tab_oss:
         elif not oss_key_id or not oss_key_secret:
             st.error("Please enter AccessKeyId and AccessKeySecret.")
         elif st.button("Submit Job", type="primary", key="oss_submit"):
-            # OSS sample information
+            # OSS sample info
             oss_samples_config = []
             for s in paired_samples:
                 oss_samples_config.append({
@@ -823,15 +1049,17 @@ with tab_oss:
                 "count_tool": oss_count_tool,
                 "annotation": oss_annotation,
                 "strandedness": oss_strandedness,
+                "homer_pc": oss_homer_pc,
                 "convert_bam": oss_convert_bam,
                 "make_bigwig": oss_make_bigwig,
                 "cleanup": oss_cleanup,
             }
             job_id = submit_job(config)
-            st.success(f"Job submitted! ID: {job_id}")
-            st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+            if job_id:
+                st.success(f"Job submitted! ID: {job_id}")
+                st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
     else:
-        st.warning("First retrieve the OSS file list.")
+        st.warning("First list the OSS files.")
 
 
 # =============================================================================
@@ -850,7 +1078,7 @@ with tab_upload:
     )
 
     if uploaded_files:
-        # Pairing detection
+        # Detect pairing
         fastq_files = [f for f in uploaded_files if f.name.endswith((".fastq.gz", ".fq.gz"))]
         other_files = [f for f in uploaded_files if not f.name.endswith((".fastq.gz", ".fq.gz"))]
 
@@ -913,7 +1141,7 @@ with tab_upload:
 
     # Pipeline configuration
     st.subheader("2. Pipeline Configuration")
-    up_genome, up_count_tool, up_annotation, up_strandedness, up_convert_bam, up_make_bigwig, up_local_dir, up_save_to_lab, up_cleanup = pipeline_config_ui("upload")
+    up_genome, up_count_tool, up_annotation, up_strandedness, up_homer_pc, up_convert_bam, up_make_bigwig, up_local_dir, up_save_to_lab, up_cleanup = pipeline_config_ui("upload")
 
     st.markdown("---")
 
@@ -927,7 +1155,7 @@ with tab_upload:
         st.markdown(f"**{len(paired_samples)} paired-end samples** / {up_count_tool} / {up_genome}")
 
         if st.button("Submit Job", type="primary", key="upload_submit"):
-            # Save files locally
+            # Save the files locally
             save_dir = up_local_dir
             os.makedirs(save_dir, exist_ok=True)
 
@@ -946,19 +1174,77 @@ with tab_upload:
                 "count_tool": up_count_tool,
                 "annotation": up_annotation,
                 "strandedness": up_strandedness,
+                "homer_pc": up_homer_pc,
                 "convert_bam": up_convert_bam,
                 "make_bigwig": up_make_bigwig,
                 "cleanup": up_cleanup,
             }
             job_id = submit_job(config)
-            st.success(f"Job submitted! ID: {job_id}")
-            st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+            if job_id:
+                st.success(f"Job submitted! ID: {job_id}")
+                st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
     else:
         st.warning("First upload FASTQ files.")
 
 
 # =============================================================================
-#  Tab 4: Job Monitor
+#  Tab 4: GEO / SRA
+# =============================================================================
+
+with tab_geo:
+    from geo_ui import geo_source_ui
+
+    st.subheader("1. Fetch FASTQ from GEO / SRA")
+    _geo_default_dir = "/path/to/data" if os.path.isdir("/path/to/data") else "/path/to/data"
+    geo_runs_cfg, geo_accession, geo_taxon = geo_source_ui(
+        "rnageo", _geo_default_dir, assay_label="bulk RNA-seq")
+
+    # Pre-select the Genome from the taxon (user can still change it)
+    if geo_taxon and not st.session_state.get("rnageo_genome_defaulted"):
+        if geo_taxon.startswith("Homo"):
+            st.session_state["rnageo_genome"] = "hg38"
+        elif geo_taxon.startswith("Mus"):
+            st.session_state["rnageo_genome"] = "mm10"
+        st.session_state["rnageo_genome_defaulted"] = True
+
+    st.markdown("---")
+    st.subheader("2. Pipeline Configuration")
+    geo_genome, geo_count_tool, geo_annotation, geo_strandedness, geo_homer_pc, \
+        geo_convert_bam, geo_make_bigwig, geo_local_dir, geo_save_to_lab, geo_cleanup = \
+        pipeline_config_ui("rnageo")
+
+    st.markdown("---")
+    st.subheader("3. Submit")
+
+    if geo_runs_cfg:
+        n_samples = len(geo_runs_cfg["samples"])
+        st.markdown(f"**{geo_accession}: {n_samples} samples** / {geo_count_tool} / {geo_genome}")
+        if st.button("Submit Job", type="primary", key="rnageo_submit"):
+            config = {
+                "data_source": "geo",
+                "project_name": geo_accession,
+                "local_dir": os.path.join(geo_local_dir, geo_accession),
+                "geo_runs": geo_runs_cfg,
+                "save_to_lab": geo_save_to_lab,
+                "genome": geo_genome,
+                "count_tool": geo_count_tool,
+                "annotation": geo_annotation,
+                "strandedness": geo_strandedness,
+                "homer_pc": geo_homer_pc,
+                "convert_bam": geo_convert_bam,
+                "make_bigwig": geo_make_bigwig,
+                "cleanup": geo_cleanup,
+            }
+            job_id = submit_job(config)
+            if job_id:
+                st.success(f"Job submitted! ID: {job_id}")
+                st.info("Processing continues even if you close the browser. Check progress in the Job Monitor tab.")
+    else:
+        st.warning("First search and select samples from GEO / SRA.")
+
+
+# =============================================================================
+#  Tab 5: Job Monitor
 # =============================================================================
 
 with tab_monitor:
@@ -1019,11 +1305,48 @@ with tab_monitor:
                                 tail = lines[-50:] if len(lines) > 50 else lines
                                 st.code("".join(tail), language="text")
 
+                    if status_str not in ("done", "completed", "error",
+                                           "cancelled", "canceled"):
+                        confirm_key = f"rna_confirm_stop_{job['name']}"
+                        if st.session_state.get(confirm_key):
+                            st.warning("Are you sure you want to stop this job and delete its "
+                                       "generated files? This cannot be undone.")
+                            col_yes, col_no = st.columns(2)
+                            with col_yes:
+                                if st.button("Yes, stop and delete",
+                                             key=f"rna_stop_yes_{job['name']}",
+                                             type="primary"):
+                                    st.session_state.pop(confirm_key, None)
+                                    killed, m = abort_job(job["dir"], delete_files=True)
+                                    st.warning(f"Job {job['name']}: {m}")
+                                    st.rerun()
+                            with col_no:
+                                if st.button("Cancel",
+                                             key=f"rna_stop_no_{job['name']}"):
+                                    st.session_state.pop(confirm_key, None)
+                                    st.rerun()
+                        else:
+                            if st.button("⛔ Stop & delete files",
+                                         key=f"rna_stop_{job['name']}",
+                                         help="Stop the worker and delete this job's "
+                                              "generated files (per sample) and management data."):
+                                st.session_state[confirm_key] = True
+                                st.rerun()
+
                     if status_str == "done":
                         import zipfile
                         import io
 
                         save_to_lab = s.get("save_to_lab", False)
+                        # Narrow the collected files down to the count_tool / options
+                        # actually used by this job. Prevents leftovers from a
+                        # previous run with a different tool in the same local_dir
+                        # (e.g. a Homer Raw.txt or STAR_out/Log.final.out left behind
+                        # after a Salmon job) from showing up in this job's Results.
+                        count_tool_used = c.get("count_tool", "salmon")
+                        is_star_based = count_tool_used in ("featurecounts", "homer")
+                        convert_bam_used = c.get("convert_bam", False)
+                        make_bigwig_used = c.get("make_bigwig", False)
 
                         # Resolve file paths: filename -> full_path
                         file_map = {}
@@ -1037,29 +1360,40 @@ with tab_monitor:
                                 star_out_dir = os.path.join(trimmed_dir, "STAR_out")
                                 salmon_out_dir = os.path.join(trimmed_dir, "salmon_out")
                                 fastp_dir = os.path.join(base_dir, "fastp_reports")
-                                # Count table
-                                for ct_dir, ct_name in [
-                                    (salmon_out_dir, "counts_salmon.tsv"),
-                                    (star_out_dir, "counts.txt"),
-                                    (os.path.join(star_out_dir, "Homer"), "Raw.txt"),
-                                ]:
+                                # Count table -- only the output of the count_tool this job used
+                                if count_tool_used == "salmon":
+                                    ct_candidates = [
+                                        (salmon_out_dir, "counts_salmon.tsv"),
+                                        (salmon_out_dir, "tpm_salmon.tsv"),
+                                    ]
+                                elif count_tool_used == "featurecounts":
+                                    ct_candidates = [(star_out_dir, "counts.txt")]
+                                elif count_tool_used == "homer":
+                                    ct_candidates = [
+                                        (os.path.join(star_out_dir, "Homer"), "Raw.txt"),
+                                    ]
+                                else:
+                                    ct_candidates = []
+                                for ct_dir, ct_name in ct_candidates:
                                     ct_path = os.path.join(ct_dir, ct_name)
                                     if os.path.isfile(ct_path):
                                         file_map[ct_name] = ct_path
-                                # BAM
-                                bam_dir = os.path.join(star_out_dir, "bam")
-                                if os.path.isdir(bam_dir):
-                                    for f in os.listdir(bam_dir):
-                                        if f.endswith((".sorted.bam", ".sorted.bam.bai")):
-                                            file_map[f] = os.path.join(bam_dir, f)
-                                # bigWig
-                                bigwig_dir = os.path.join(star_out_dir, "bigwig")
-                                if os.path.isdir(bigwig_dir):
-                                    for f in os.listdir(bigwig_dir):
-                                        if f.endswith(".bw"):
-                                            file_map[f] = os.path.join(bigwig_dir, f)
-                                # STAR logs
-                                if os.path.isdir(star_out_dir):
+                                # BAM -- only when STAR-based and convert_bam=True
+                                if is_star_based and convert_bam_used:
+                                    bam_dir = os.path.join(star_out_dir, "bam")
+                                    if os.path.isdir(bam_dir):
+                                        for f in os.listdir(bam_dir):
+                                            if f.endswith((".sorted.bam", ".sorted.bam.bai")):
+                                                file_map[f] = os.path.join(bam_dir, f)
+                                # bigWig -- only when STAR-based and make_bigwig=True
+                                if is_star_based and make_bigwig_used:
+                                    bigwig_dir = os.path.join(star_out_dir, "bigwig")
+                                    if os.path.isdir(bigwig_dir):
+                                        for f in os.listdir(bigwig_dir):
+                                            if f.endswith(".bw"):
+                                                file_map[f] = os.path.join(bigwig_dir, f)
+                                # STAR logs -- only when STAR-based (Salmon jobs never run STAR)
+                                if is_star_based and os.path.isdir(star_out_dir):
                                     for f in os.listdir(star_out_dir):
                                         if f.endswith("Log.final.out"):
                                             file_map[f] = os.path.join(star_out_dir, f)
@@ -1074,9 +1408,10 @@ with tab_monitor:
 
                         if file_map:
                             st.markdown("**Results:**")
-                            # Count table (small - direct download)
+                            # Count table / TPM (small - direct download)
                             count_files = [f for f in sorted(file_map)
-                                           if f in ("counts_salmon.tsv", "counts.txt", "Raw.txt")]
+                                           if f in ("counts_salmon.tsv", "tpm_salmon.tsv",
+                                                    "counts.txt", "Raw.txt")]
                             for fname in count_files:
                                 with open(file_map[fname], "rb") as fh:
                                     st.download_button(
@@ -1084,6 +1419,56 @@ with tab_monitor:
                                         data=fh.read(),
                                         file_name=fname,
                                         key=f"dl_{job['name']}_{fname}",
+                                    )
+
+                            # Salmon quant.sf files (zipped) -- only when this job used salmon
+                            # (avoid surfacing a salmon_out left over from a prior Salmon run
+                            # in the Results of a Homer/featurecounts job)
+                            _salmon_out = None
+                            if count_tool_used == "salmon":
+                                if save_to_lab:
+                                    _base = s.get("results_dir", c.get("local_dir", ""))
+                                    _candidate = os.path.join(_base, "trimmed", "salmon_out")
+                                    if os.path.isdir(_candidate):
+                                        _salmon_out = _candidate
+                                else:
+                                    _candidate = os.path.join(job["dir"], "results")
+                                    # non-save_to_lab: salmon_out is in local_dir
+                                    _local = c.get("local_dir", "")
+                                    if _local:
+                                        _candidate2 = os.path.join(_local, "trimmed", "salmon_out")
+                                        if os.path.isdir(_candidate2):
+                                            _salmon_out = _candidate2
+                            if _salmon_out and os.path.isdir(_salmon_out):
+                                # Collect quant.sf and lib_format_counts.json per sample
+                                salmon_zip_files = []
+                                for sample in sorted(os.listdir(_salmon_out)):
+                                    sample_dir = os.path.join(_salmon_out, sample)
+                                    if not os.path.isdir(sample_dir):
+                                        continue
+                                    qsf = os.path.join(sample_dir, "quant.sf")
+                                    if os.path.isfile(qsf):
+                                        salmon_zip_files.append(
+                                            (qsf, f"{sample}/quant.sf"))
+                                    lib_json = os.path.join(
+                                        sample_dir, "lib_format_counts.json")
+                                    if os.path.isfile(lib_json):
+                                        salmon_zip_files.append(
+                                            (lib_json, f"{sample}/lib_format_counts.json"))
+                                if salmon_zip_files:
+                                    n_samples = len([f for _, f in salmon_zip_files
+                                                     if f.endswith("quant.sf")])
+                                    st.markdown(
+                                        f"**Salmon quant.sf** ({n_samples} samples)")
+                                    buf = io.BytesIO()
+                                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                                        for fpath, arcname in salmon_zip_files:
+                                            zf.write(fpath, arcname)
+                                    st.download_button(
+                                        f"salmon_quant.zip ({format_size(buf.tell())})",
+                                        data=buf.getvalue(),
+                                        file_name="salmon_quant.zip",
+                                        key=f"dl_{job['name']}_salmon_zip",
                                     )
 
                             # BAM files

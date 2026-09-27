@@ -112,77 +112,10 @@ def _assemble_anndata(export_dir):
 
 
 def _server_seurat_selector(prefix=""):
-    """Server-side Seurat file selector (RDS/qs/qs2)."""
-    base_key = f'{prefix}_srv'
-
-    available_dirs = {k: v for k, v in H5AD_DIRECTORIES.items()
-                      if os.path.isdir(v)}
-    if not available_dirs:
-        st.warning("No available server directories.")
-        return None
-
-    base_name = st.selectbox("Directory", list(available_dirs.keys()),
-                             key=f'{base_key}_base')
-    base_path = available_dirs[base_name]
-
-    # Subdirectory navigation
-    cur_key = f'{base_key}_cur'
-    if cur_key not in st.session_state or \
-       not st.session_state[cur_key].startswith(base_path):
-        st.session_state[cur_key] = base_path
-    cur_path = st.session_state[cur_key]
-
-    if not os.path.isdir(cur_path):
-        st.session_state[cur_key] = base_path
-        cur_path = base_path
-
-    try:
-        subdirs = sorted([d for d in os.listdir(cur_path)
-                          if os.path.isdir(os.path.join(cur_path, d))
-                          and not d.startswith('.')])
-    except PermissionError:
-        st.warning("Permission denied.")
-        return None
-
-    choices = ["(Current folder)"]
-    if cur_path != base_path:
-        choices.append("..")
-    choices.extend(subdirs)
-
-    nav = st.selectbox("Folder", choices, key=f'{base_key}_nav')
-    if nav == ".." and cur_path != base_path:
-        st.session_state[cur_key] = os.path.dirname(cur_path)
-        st.rerun()
-    elif nav not in ("(Current folder)", ".."):
-        st.session_state[cur_key] = os.path.join(cur_path, nav)
-        st.rerun()
-
-    rel = cur_path.replace(base_path, "") or "/"
-    st.caption(f"📂 {base_name}{rel}")
-
-    # Seurat file listing (rds, qs, qs2)
-    SEURAT_EXTS = ('.rds', '.qs', '.qs2')
-    try:
-        seurat_files = sorted([f for f in os.listdir(cur_path)
-                               if f.lower().endswith(SEURAT_EXTS)])
-    except PermissionError:
-        st.warning("Cannot list files.")
-        return None
-
-    if not seurat_files:
-        st.info("No RDS/qs/qs2 files in this folder.")
-        return None
-
-    file_labels = []
-    for f in seurat_files:
-        fp = os.path.join(cur_path, f)
-        size_mb = os.path.getsize(fp) / (1024 * 1024)
-        file_labels.append(f"{f}  ({size_mb:.0f} MB)")
-
-    sel_idx = st.selectbox("Seurat file", range(len(seurat_files)),
-                           format_func=lambda i: file_labels[i],
-                           key=f'{base_key}_file')
-    return os.path.join(cur_path, seurat_files[sel_idx])
+    """Server-side Seurat file selector (RDS/qs/qs2) — tree view."""
+    return server_h5ad_selector(prefix,
+                                file_extensions=('.rds', '.qs', '.qs2'),
+                                file_label="Seurat file")
 
 
 # ============================================================

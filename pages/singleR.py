@@ -9,10 +9,12 @@ import hashlib
 import tempfile
 import matplotlib.pyplot as plt
 
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
+
 st.set_page_config(page_title="SingleR", page_icon="🔬")
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_DIR = os.path.dirname(SCRIPT_DIR)
+BASE_DIR = os.path.dirname(SCRIPT_DIR)  # app root directory
 
 st.markdown("## SingleR - Reference-Based Cell Type Annotation")
 st.markdown("""
@@ -179,6 +181,14 @@ uploaded_file = st.file_uploader(
     help="Upload a single-cell RNA-seq dataset in h5ad format. "
          "SingleR ranks genes within each cell, so raw or log-normalized counts both work."
 )
+
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="sr_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 
 if uploaded_file is not None:
     with st.spinner("Loading data..."):
@@ -487,6 +497,12 @@ Guidelines:
                 data=h5ad_data,
                 file_name="singler_annotated.h5ad",
                 mime="application/octet-stream"
+            )
+            server_save_file(
+                default_name="singler_annotated.h5ad",
+                key_prefix="sr_save",
+                write_fn=lambda p: open(p, "wb").write(h5ad_data),
+                last_dir_key="last_scrna_save",
             )
 
 else:

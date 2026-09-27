@@ -15,7 +15,9 @@ import io
 import time
 import tempfile
 from scipy.sparse import issparse
-from helper_func import clear_old_directories, clear_old_files
+from helper_func import (clear_old_directories, clear_old_files,
+                         server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 # ========================================
 # Cached functions
@@ -241,14 +243,25 @@ uploaded_h5ad = st.file_uploader(
     help="h5ad file analyzed with scVelo (velocity layer required)"
 )
 
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="vvz_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
+
 if uploaded_h5ad is not None:
     # Check if new file uploaded
     if st.session_state.veloviz_uploaded_file != uploaded_h5ad.name:
         with st.spinner("Loading data..."):
-            # Save and load file
-            temp_h5ad_path = os.path.join(st.session_state.veloviz_temp_dir, "input.h5ad")
-            with open(temp_h5ad_path, "wb") as f:
-                f.write(uploaded_h5ad.read())
+            # Save and load file (server files are read in place)
+            if isinstance(uploaded_h5ad, ServerUploadedFile):
+                temp_h5ad_path = uploaded_h5ad.path
+            else:
+                temp_h5ad_path = os.path.join(st.session_state.veloviz_temp_dir, "input.h5ad")
+                with open(temp_h5ad_path, "wb") as f:
+                    f.write(uploaded_h5ad.read())
 
             try:
                 adata = sc.read_h5ad(temp_h5ad_path)

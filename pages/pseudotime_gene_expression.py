@@ -15,7 +15,9 @@ import time
 import re
 from scipy.interpolate import UnivariateSpline
 from scipy.ndimage import zoom
-from helper_func import clear_old_directories, clear_old_files
+from helper_func import (clear_old_directories, clear_old_files,
+                         server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 from streamlit_sortables import sort_items
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
@@ -174,6 +176,14 @@ uploaded_h5ad = st.file_uploader(
     help="h5ad file with scVelo/CellRank analysis completed"
 )
 
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select a h5ad file from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="ptge_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
+
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
 
@@ -182,10 +192,13 @@ if uploaded_h5ad is not None:
         st.session_state.get("pseudotime_vis_uploaded_file") != uploaded_h5ad.name):
 
         with st.spinner("Loading data..."):
-            # Save uploaded file temporarily
-            temp_h5ad_path = os.path.join(pseudotime_vis_temp_dir, "input.h5ad")
-            with open(temp_h5ad_path, "wb") as f:
-                f.write(uploaded_h5ad.read())
+            # Save uploaded file temporarily (server files are read in place)
+            if isinstance(uploaded_h5ad, ServerUploadedFile):
+                temp_h5ad_path = uploaded_h5ad.path
+            else:
+                temp_h5ad_path = os.path.join(pseudotime_vis_temp_dir, "input.h5ad")
+                with open(temp_h5ad_path, "wb") as f:
+                    f.write(uploaded_h5ad.read())
 
             # Read data
             try:

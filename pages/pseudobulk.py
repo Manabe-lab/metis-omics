@@ -6,6 +6,7 @@ import re
 import os
 from helper_func import clear_old_directories
 from helper_func import clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 import matplotlib.pyplot as plt
 import io
 import seaborn as sns
@@ -33,22 +34,22 @@ def clean_counts_layer(adata):
             # Count NaN and inf values before cleaning
             nan_count = np.sum(np.isnan(counts_data))
             inf_count = np.sum(np.isinf(counts_data))
-            
+
             # Replace NaN and inf with 0
             counts_data[np.isnan(counts_data)] = 0
             counts_data[np.isinf(counts_data)] = 0
             adata.layers['counts'].data = counts_data
-            
+
             return nan_count, inf_count
         else:
             # Count NaN and inf values before cleaning
             nan_count = np.sum(np.isnan(adata.layers['counts']))
             inf_count = np.sum(np.isinf(adata.layers['counts']))
-            
+
             adata.layers['counts'] = np.nan_to_num(adata.layers['counts'], nan=0.0, posinf=0.0, neginf=0.0)
-            
+
             return nan_count, inf_count
-    
+
     return 0, 0
 
 @st.cache_data
@@ -60,7 +61,7 @@ def convert_df(df):
 def read_h5ad(file):
     adata = sc.read_h5ad(file)
     if adata.raw.X is not None:
-        adata.layers['counts'] = adata.raw.X # Copy to layers
+        adata.layers['counts'] = adata.raw.X # copy to layers
     else:
         st.markdown("### No adata.raw.X data. Use adata.X?")
     return adata
@@ -68,7 +69,7 @@ def read_h5ad(file):
 @st.cache_data
 def calc_pseudobulk1(_adata, groups_col, sample_col, min_cells, min_counts, mode="sum", cache_key=None, skip_checks=False):
     if mode == "mean_then_logit":
-        # First calculate mean
+        # First compute the mean
         pdata = dc.get_pseudobulk(
             _adata,
             groups_col=groups_col,
@@ -80,7 +81,7 @@ def calc_pseudobulk1(_adata, groups_col, sample_col, min_cells, min_counts, mode
             skip_checks=skip_checks
         )
         # Apply logit transformation
-        # Adjust values between 0 and 1
+        # Clamp values away from 0 and 1
         eps = 1e-6
         X = pdata.X.copy()
         X = np.clip(X, eps, 1-eps)
@@ -100,19 +101,19 @@ def calc_pseudobulk1(_adata, groups_col, sample_col, min_cells, min_counts, mode
 
 @st.cache_data
 def calc_pseudobulk2(_adata, groups_col, sample_col, min_cells, min_counts, mode="sum", cache_key=None, skip_checks=False):
-    # First calculate normal pseudobulk
+    # First compute the regular pseudobulk
     if mode == "mean_then_logit":
         pdata = dc.get_pseudobulk(
             _adata,
             groups_col=groups_col,
             sample_col=sample_col,
             layer='counts',
-            mode='mean',  # First calculate mean
+            mode='mean',  # first compute the mean
             min_cells=min_cells,
             min_counts=min_counts,
             skip_checks=skip_checks
         )
-        # Apply logit transformation afterwards
+        # Apply logit transformation afterward
         eps = 1e-6
         X = pdata.X.copy()
         X = np.clip(X, eps, 1-eps)
@@ -156,19 +157,19 @@ def download_h5ad():
 def reshape_and_save_pseudobulk_data(pdata, sample_col, groups_col, save_dir):
     # Ensure the save directory exists
     os.makedirs(save_dir, exist_ok=True)
-    
+
     # Extract data from pdata.X
     data = pdata.X.toarray() if scipy.sparse.issparse(pdata.X) else pdata.X
-    
+
     # Get gene names
     gene_names = pdata.var_names
-    
+
     # Create a dictionary to store DataFrames for each cell type (group)
     df_dict = {}
-    
+
     # Get unique group values (cell types)
     unique_groups = pdata.obs[groups_col].unique()
-    
+
     for group in unique_groups:
         # Clean group name
         cleaned_group = str(group).replace(' ', '_')
@@ -176,35 +177,35 @@ def reshape_and_save_pseudobulk_data(pdata, sample_col, groups_col, save_dir):
         group_mask = pdata.obs[groups_col] == group
         group_data = data[group_mask]
         group_samples = pdata.obs.loc[group_mask, sample_col]
-        
+
         # Create DataFrame for the current group
         df = pd.DataFrame(group_data, columns=gene_names, index=group_samples)
-        
+
         # Group by sample_col and sum the values
         df = df.groupby(sample_col).sum().T
 
         # Clean column names by replacing spaces with underscores
         df.columns = [f"{cleaned_group}_{str(col).replace(' ', '_')}" for col in df.columns]
-        
+
         # Store the DataFrame in the dictionary
         df_dict[group] = df
-        
+
         # Save the DataFrame as TSV
         file_name = f"{group}_pseudobulk.tsv"
         file_path = os.path.join(save_dir, file_name)
         df.to_csv(file_path, sep='\t', index=True)
-        
+
     return df_dict
 
 def clean_column_names(adata: ad.AnnData) -> (ad.AnnData, dict, bool):
     """
     Clean column names in adata.obs to ensure they are valid, preserving dots and case.
-    
+
     Parameters:
     -----------
     adata : anndata.AnnData
         The AnnData object whose obs column names need to be cleaned.
-    
+
     Returns:
     --------
     anndata.AnnData
@@ -219,16 +220,16 @@ def clean_column_names(adata: ad.AnnData) -> (ad.AnnData, dict, bool):
         # and replace spaces with underscores
         cleaned = re.sub(r'[^\w\s.]', '', name)
         cleaned = re.sub(r'\s+', '_', cleaned)
-        
+
         # Ensure the name starts with a letter or underscore
         if not cleaned[0].isalpha() and cleaned[0] != '_':
             cleaned = '_' + cleaned
-        
+
         return cleaned
 
     # Create a mapping of original to cleaned names
     name_mapping = {col: clean_name(col) for col in adata.obs.columns}
-    
+
     # Check for duplicate cleaned names and modify if necessary
     seen_names = {}
     for original, cleaned in name_mapping.items():
@@ -248,7 +249,7 @@ def clean_column_names(adata: ad.AnnData) -> (ad.AnnData, dict, bool):
     # Rename the columns in adata.obs only if changes were made
     if changes_made:
         adata.obs.rename(columns=name_mapping, inplace=True)
-    
+
     return adata, changed_mapping, changes_made
 
 if "pseudobulk_temp_dir" not in st.session_state or type(st.session_state.pseudobulk_temp_dir) == bool:
@@ -274,24 +275,34 @@ if "mete_edited" not in st.session_state:
 
 
 uploaded_file = st.file_uploader("Upload a h5ad file", type=['h5ad'])
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select h5ad from server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="pb_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 use_X = st.checkbox('Use adata.X instead of adata.raw.X? [Counts are usually in adata.raw.X.]', value =False)
-st.markdown("##### __Normally use adata.raw.X with summarize method sum.__")
-st.write("To calculate mean values using normalized data, use adata.X with summarize method mean.")
+st.markdown("##### __Normally use adata.raw.X, with summarize method = sum.__")
+st.write("To compute a mean value from normalized data, use adata.X with summarize method = mean.")
 
 
 #---------------
 
 if uploaded_file is not None:
-    adata = read_h5ad(uploaded_file)
-    # Copy adata.raw.X data to adata.X
+    if isinstance(uploaded_file, ServerUploadedFile):
+        adata = read_h5ad(uploaded_file.path)
+    else:
+        adata = read_h5ad(uploaded_file)
+    # Copy adata.raw.X data into adata.X
     if not use_X:
         adata.X = adata.raw.X
-    else:  # When use_X = True
+    else:  # when use_X = True
         adata.layers['counts'] = adata.X
 
     nan_count, inf_count = clean_counts_layer(adata)
     if nan_count > 0 or inf_count > 0:
-        st.info(f"📊 Replaced {nan_count} NaN values and {inf_count} infinite values with 0 in counts layer.")
+        st.info(f"📊 Replaced {nan_count} NaN value(s) and {inf_count} infinite value(s) with 0 in the counts layer.")
 
     st.markdown("__Uploaded data__")
     temp_df = pd.DataFrame(
@@ -299,8 +310,8 @@ if uploaded_file is not None:
     index=adata.obs_names[:5],
     columns=adata.var_names[:8]
     )
-    st.dataframe(temp_df) 
-    st.write("Counts should be integers; check data structure if not")
+    st.dataframe(temp_df)
+    st.write("Counts should generally be integers. If they are not, check the data structure carefully.")
  #   st.write(adata.X[:5,:5])
     st.markdown("__adata.obs (metadata)__")
     st.write(adata.obs.head())
@@ -331,7 +342,7 @@ if uploaded_file is not None:
         if not one_cell:
             groups_col = st.selectbox("Cell type:", meta_data)
 
-        
+
         edit_sample = st.checkbox("Edit sample names?", value=False)
         edit_cell = st.checkbox("Edit cell names?", value=False)
 
@@ -344,7 +355,7 @@ if uploaded_file is not None:
         min_counts= st.number_input('Minimum total counts in a subgroup:', min_value =0,  value=100)
 
         method = st.radio(
-            "Summarzie method:",
+            "Summarize method:",
             ["sum", "mean", "median", "mean_then_logit"],
             index=0,
         )
@@ -359,7 +370,7 @@ if uploaded_file is not None:
     if edit_sample or edit_cell:
         edit_meta = True
         with st.form("Edit metadata"):
-            
+
             meta_df_sample = pd.DataFrame(meta_df[sample_col].cat.categories.tolist(), index = meta_df[sample_col].cat.categories.tolist(), columns = ['new sample name']).copy()
             meta_df_cell = pd.DataFrame(meta_df[groups_col].cat.categories.tolist(), index = meta_df[groups_col].cat.categories.tolist(), columns = ['new cell name']).copy()
 
@@ -396,34 +407,34 @@ if uploaded_file is not None:
         try:
             pdata =  calc_pseudobulk1(adata, groups_col, sample_col, min_cells, min_counts, mode=method, cache_key=cache_key)
         except ValueError:
-            st.warning("Counts contain decimals. Please verify data correctness. Calculating with decimals.")
+            st.warning("Counts contain non-integer (decimal) values. Please verify the data is correct. Proceeding with the calculation using the decimal values as-is.")
             pdata = calc_pseudobulk1(adata, groups_col, sample_col, min_cells, min_counts, mode=method, cache_key=cache_key, skip_checks=True)
             skip_checks_flag = True
 
         if one_cell:
-            pdata.obs['One_cell'] = 'one_cell_type' # Also add to pdata
+            pdata.obs['One_cell'] = 'one_cell_type' # also add to pdata
         st.write(pdata.obs.head(3))
 
         st.markdown("#### All data without QC")
 
         dc.plot_psbulk_samples(pdata, groupby=[sample_col, groups_col], figsize=(12, 4))
-        fig = plt.gcf() 
-        st.pyplot(fig)  # Pass fig to st.pyplot() instead of show
-        plt.close(fig)  # Close fig to free memory
+        fig = plt.gcf()
+        st.pyplot(fig)  # explicitly pass the figure to st.pyplot()
+        plt.close(fig)  # close the figure to free memory
 
 
 
         # Get pseudo-bulk profile
         pdata =  calc_pseudobulk2(adata, groups_col, sample_col, min_cells, min_counts, mode=method, cache_key=cache_key,  skip_checks=skip_checks_flag)
         if one_cell:
-            pdata.obs['One_cell'] = 'one_cell_type' # Also add to pdata
+            pdata.obs['One_cell'] = 'one_cell_type' # also add to pdata
 
         st.markdown('#### After QC')
 
         dc.plot_psbulk_samples(pdata, groupby=[sample_col, groups_col], figsize=(12, 4))
-        fig = plt.gcf() 
+        fig = plt.gcf()
         st.pyplot(fig)
-        plt.close(fig) 
+        plt.close(fig)
 
         pdata.raw = ad.AnnData(
                 X=pdata.X.copy(),
@@ -450,9 +461,9 @@ if uploaded_file is not None:
 
             reshaped_df_dict = reshape_and_save_pseudobulk_data(pdata, sample_col, groups_col, pseudobulk_temp_dir + "/df")
 
-            
+
             st.success("Data reshaping complete!")
-            
+
             # Display preview for each sample
             for sample, df in reshaped_df_dict.items():
                 st.subheader(f"Sample: {sample}")
@@ -472,15 +483,15 @@ if uploaded_file is not None:
             if assemble_all:
                 dict_keys = list(reshaped_df_dict.keys())
                 df_all = reshaped_df_dict[dict_keys[0]]
-                # Keep original column names
+                # Preserve the original column names
                 df_all.columns = [col for col in df_all.columns]
-                
+
                 for x in range(len(dict_keys)-1):
                     df_temp = reshaped_df_dict[dict_keys[x+1]]
-                    # Keep original column names
+                    # Preserve the original column names
                     df_temp.columns = [col for col in df_temp.columns]
                     df_all = pd.concat([df_all, df_temp], axis=1)
-            
+
                 df_all.to_csv(pseudobulk_temp_dir + "/df/" + file_name_head + ".all.tsv", sep='\t', index=True)
 
 
@@ -493,3 +504,12 @@ if uploaded_file is not None:
                 file_name=file_name_head + ".zip",
                 mime = "zip"
                 )
+
+        _pb_h5ad_path = pseudobulk_temp_dir + "/df/" + file_name_head + ".h5ad"
+        if save_h5ad and os.path.exists(_pb_h5ad_path):
+            server_save_file(
+                default_name=f"{file_name_head}.h5ad",
+                key_prefix="pb_save",
+                write_fn=lambda p: shutil.copy2(_pb_h5ad_path, p),
+                last_dir_key="last_scrna_save",
+            )
