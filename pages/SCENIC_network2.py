@@ -16,9 +16,230 @@ from statsmodels.stats.multitest import multipletests
 import base64
 import requests
 import time
-from io import StringIO
+from io import StringIO, BytesIO
 import hashlib
+import re as _re
+import pyvis as _pyvis
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
+
+
+def _render_pyvis_inline(html_content: str, height: int = 600):
+    """Render pyvis HTML inline in Streamlit.
+
+    `st.components.v1.html` is scheduled for deprecation on 2026-06-01, so we
+    fall back in this order: `st.iframe` (file path) -> `st.html` (inline) ->
+    `components.html`.
+    """
+    # 1) st.iframe with temp file (Streamlit's recommended replacement)
+    try:
+        if hasattr(st, 'iframe'):
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.html', mode='w', encoding='utf-8') as f:
+                f.write(html_content)
+                tmp_path = f.name
+            st.iframe(tmp_path, height=height)
+            return
+    except Exception:
+        pass
+    # 2) st.html (inline, requires JS)
+    try:
+        if hasattr(st, 'html'):
+            st.html(html_content, unsafe_allow_javascript=True)
+            return
+    except Exception:
+        pass
+    # 3) Legacy fallback
+    components.html(html_content, height=height, scrolling=True)
+
+
+def _fig_download_buttons(fig, filename_base: str, key_prefix: str, dpi: int = 300):
+    """Show a two-column PDF/PNG download button pair for a matplotlib Figure.
+
+    Args:
+        fig: matplotlib Figure
+        filename_base: filename without extension
+        key_prefix: prefix to avoid streamlit key collisions between buttons
+        dpi: PNG resolution
+    """
+    try:
+        pdf_buf = BytesIO()
+        fig.savefig(pdf_buf, format='pdf', bbox_inches='tight')
+        pdf_buf.seek(0)
+        png_buf = BytesIO()
+        fig.savefig(png_buf, format='png', bbox_inches='tight', dpi=dpi)
+        png_buf.seek(0)
+    except Exception as _e:
+        st.caption(f"⚠ Figure save error: {_e}")
+        return
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button(
+            "📥 PDF", data=pdf_buf.getvalue(),
+            file_name=f"{filename_base}.pdf", mime="application/pdf",
+            key=f"{key_prefix}_pdf",
+        )
+    with c2:
+        st.download_button(
+            "📥 PNG", data=png_buf.getvalue(),
+            file_name=f"{filename_base}.png", mime="image/png",
+            key=f"{key_prefix}_png",
+        )
+
+
+def _inline_pyvis_utils_js(html_content: str) -> str:
+    """
+    Inline the <script src="lib/bindings/utils.js"> tag found in pyvis 0.3+
+    HTML output. Needed because Streamlit cannot resolve local relative paths.
+    """
+    try:
+        utils_path = os.path.join(
+            os.path.dirname(_pyvis.__file__),
+            'lib', 'bindings', 'utils.js'
+        )
+        if not os.path.exists(utils_path):
+            alt_path = os.path.join(
+                os.path.dirname(_pyvis.__file__),
+                'templates', 'lib', 'bindings', 'utils.js'
+            )
+            if os.path.exists(alt_path):
+                utils_path = alt_path
+            else:
+                return html_content
+
+        with open(utils_path, 'r', encoding='utf-8') as f:
+            utils_js = f.read()
+
+        pattern = r'<script\s+src=["\']lib/bindings/utils\.js["\']\s*></script>'
+        replacement = f'<script type="text/javascript">\n{utils_js}\n</script>'
+        return _re.sub(pattern, replacement, html_content)
+    except Exception:
+        return html_content
 import itertools
+from collections import deque as _deque
+
+
+# ============================================================
+# Color refactor helpers (accurate node classification for network_mode)
+# ============================================================
+
+def _bfs_distance(target: str, regulon_data: Dict[str, Set[str]],
+                  all_tfs: Set[str], max_depth: int, direction: str) -> Dict[str, int]:
+    """Single-direction BFS from target, returning the shortest distance to each TF node.
+
+    direction='upstream'  : regulator -> ... -> target direction (search for regulators)
+    direction='downstream': target -> ... -> regulated direction (search for targets)
+    Returns: dict {node: distance} (target itself is 0)
+    """
+    distance = {target: 0}
+    queue = _deque([(target, 0)])
+    while queue:
+        node, d = queue.popleft()
+        if d >= max_depth:
+            continue
+        if direction == 'upstream':
+            for tf, genes in regulon_data.items():
+                if node in genes and tf in all_tfs and tf not in distance:
+                    distance[tf] = d + 1
+                    queue.append((tf, d + 1))
+        else:
+            if node in regulon_data:
+                for tgt in regulon_data[node]:
+                    if tgt in all_tfs and tgt not in distance:
+                        distance[tgt] = d + 1
+                        queue.append((tgt, d + 1))
+    return distance
+
+
+def _classify_node(node: str, target: str,
+                   up_dist: Dict[str, int],
+                   down_dist: Dict[str, int]) -> Tuple[str, int, Optional[int], Optional[int]]:
+    """Classify a node into one of 6 categories.
+
+    Returns: (category, primary_level, up_level, down_level)
+        - 'target'           : node == target (level=0)
+        - 'feedback'         : reachable both ways, up_level == down_level (true symmetric mutual regulation)
+        - 'upstream'         : reachable both ways, up_level < down_level (upstream path is closer)
+        - 'downstream'       : reachable both ways, down_level < up_level
+        - 'upstream_only'    : reachable only from upstream
+        - 'downstream_only'  : reachable only from downstream
+        - 'cross_chain'      : not included in either BFS (rare; cross-chain only)
+    """
+    if node == target:
+        return ('target', 0, 0, 0)
+    u = up_dist.get(node)
+    d = down_dist.get(node)
+    if u is not None and d is None:
+        return ('upstream_only', u, u, None)
+    if u is None and d is not None:
+        return ('downstream_only', d, None, d)
+    if u is None and d is None:
+        return ('cross_chain', 99, None, None)
+    if u == d:
+        return ('feedback', u, u, d)
+    elif u < d:
+        return ('upstream', u, u, d)
+    else:
+        return ('downstream', d, u, d)
+
+
+# Color palette: pastel tones (target=mint, upstream=sky blue, downstream=coral, feedback=lavender)
+# L1 (close) is medium intensity, L2 medium, L3+ pale — hierarchy preserved within each category
+COLOR_MAP_V2 = {
+    ('target', 0):           '#6EE7B7',  # mint green
+    # upstream chain (closer via regulator path) - sky blue tones
+    ('upstream', 1):         '#60A5FA',  # pastel blue (medium)
+    ('upstream', 2):         '#93C5FD',
+    ('upstream', 3):         '#DBEAFE',  # very light blue
+    ('upstream_only', 1):    '#60A5FA',
+    ('upstream_only', 2):    '#93C5FD',
+    ('upstream_only', 3):    '#DBEAFE',
+    # downstream chain (closer via target path) - coral / pink tones
+    ('downstream', 1):       '#F87171',  # pastel coral
+    ('downstream', 2):       '#FCA5A5',
+    ('downstream', 3):       '#FECACA',  # very light pink
+    ('downstream_only', 1):  '#F87171',
+    ('downstream_only', 2):  '#FCA5A5',
+    ('downstream_only', 3):  '#FECACA',
+    # feedback (mutual via both chains, equidistant) - lavender tones
+    ('feedback', 1):         '#C084FC',  # pastel lavender
+    ('feedback', 2):         '#D8B4FE',
+    ('feedback', 3):         '#EDE9FE',  # very light lavender
+    # cross-chain only
+    ('cross_chain', 99):     '#D1D5DB',  # soft gray
+}
+
+CATEGORY_LABEL = {
+    'target': 'Target',
+    'feedback': 'Feedback (mutual via both chains)',
+    'upstream': 'Upstream (closer via regulator path)',
+    'upstream_only': 'Upstream only',
+    'downstream': 'Downstream (closer via target path)',
+    'downstream_only': 'Downstream only',
+    'cross_chain': 'Cross-chain only',
+}
+
+
+def _get_node_color_v2(category: str, level: int) -> str:
+    """Get the color for a level, clamped to 1-3. Level 4+ uses the same pale color as 3."""
+    if category == 'target':
+        return COLOR_MAP_V2[('target', 0)]
+    if category == 'cross_chain':
+        return COLOR_MAP_V2[('cross_chain', 99)]
+    eff_level = min(max(level, 1), 3)
+    return COLOR_MAP_V2.get((category, eff_level), '#9CA3AF')
+
+
+def _format_node_tooltip(node: str, classification: Tuple, target: str) -> str:
+    """HTML string for the pyvis tooltip."""
+    cat, lvl, u, d = classification
+    label = CATEGORY_LABEL.get(cat, cat)
+    u_str = u if u is not None else '∞'
+    d_str = d if d is not None else '∞'
+    return (
+        f"<b>{node}</b><br>"
+        f"Category: {label}<br>"
+        f"Distance up: {u_str}, down: {d_str}<br>"
+        f"Target: {target}"
+    )
 
 
 def visualize_single_distribution(data: Dict[str, Dict[str, float]], 
@@ -1395,6 +1616,217 @@ def show_chip_atlas_stats(st, original_network, filtered_network, removed_edges,
             )
 
 
+
+
+# ===========================================================================
+# UniBind integration (parallel to ChIP-Atlas; high-confidence direct TF-DNA)
+# ---------------------------------------------------------------------------
+# UniBind TF->target tables were precomputed (scripts/build_unibind_target_db.py)
+# by mapping robust/permissive TFBS BEDs to genes via promoter overlap (TSS +/-
+# N kb), the same proximal scheme as ChIP-Atlas. Layout:
+#   db/UniBind{,_permissive}/{mm10,hg38}/{1,5,10}kb/{TF}.{kb}.tsv  (Target_genes, score)
+# score = number of supporting UniBind experiments (a support count, so it uses
+# its OWN threshold, NOT the ChIP-Atlas MACS2 scale).
+#
+# mouse and human are independent sub-sources; cross-species use is enabled by
+# ortholog conversion (data/{mouse2human,human2mouse}.dic). Enabled sub-sources
+# are combined with AND (intersection) / OR (union); the whole UniBind block is
+# applied sequentially after ChIP-Atlas (= independent of it).
+# ===========================================================================
+
+_UNIBIND_GENOME = {"mouse": "mm10", "human": "hg38"}
+_UNIBIND_COLLECTION_DIR = {"robust": "db/UniBind", "permissive": "db/UniBind_permissive"}
+
+
+@st.cache_data
+def load_ortholog_map(direction: str) -> dict:
+    """Load a pickled ortholog map. direction: 'mouse2human' or 'human2mouse'.
+
+    Returns {symbol: [orthologs...]} (values normalised to lists)."""
+    import pickle
+    path = f"data/{direction}.dic"
+    if not os.path.exists(path):
+        return {}
+    with open(path, "rb") as f:
+        raw = pickle.load(f)
+    return {k: list(v) for k, v in raw.items()}
+
+
+def _convert_symbols(names, src_species: str, dst_species: str):
+    """Convert a list of gene symbols between mouse/human via ortholog maps.
+
+    Returns a list (possibly empty / many-to-many expanded). Identity if same."""
+    if src_species == dst_species:
+        return list(names)
+    direction = "mouse2human" if src_species == "mouse" else "human2mouse"
+    omap = load_ortholog_map(direction)
+    out = []
+    for n in names:
+        out.extend(omap.get(n, []))
+    return out
+
+
+@st.cache_data
+def get_unibind_tf_table(tf: str, collection: str, genome: str, window_kb: int) -> set:
+    """Return the set of target genes (score >= 1) for one TF from a UniBind
+    source as a dict mapping target -> score. Empty dict if absent."""
+    base = _UNIBIND_COLLECTION_DIR.get(collection)
+    if not base:
+        return {}
+    path = f"{base}/{genome}/{window_kb}kb/{tf.upper()}.{window_kb}.tsv"
+    if not os.path.exists(path):
+        return {}
+    try:
+        df = pd.read_csv(path, sep="\t")
+        if df.empty or "Target_genes" not in df.columns:
+            return {}
+        return dict(zip(df["Target_genes"].astype(str), df["score"].astype(float)))
+    except Exception:
+        return {}
+
+
+def _unibind_edge_supported(source_tf, target, sub_source, species, min_support) -> bool:
+    """Is edge (source_tf -> target) supported by one UniBind sub-source?
+
+    sub_source = (collection, genome). Handles cross-species ortholog mapping."""
+    collection, genome = sub_source
+    src_species = "mouse" if genome == "mm10" else "human"
+
+    # Convert TF + target names from network species to the sub-source species
+    tf_candidates = _convert_symbols([source_tf], species, src_species)
+    target_candidates = set(_convert_symbols([target], species, src_species))
+    if not tf_candidates or not target_candidates:
+        return False
+
+    for tf_name in tf_candidates:
+        table = get_unibind_tf_table(tf_name, collection, genome, _unibind_edge_supported.window_kb)
+        if not table:
+            continue
+        for tgt in target_candidates:
+            if table.get(tgt, 0) >= min_support:
+                return True
+    return False
+
+
+def filter_network_by_unibind(tf_network, regulon_data, species, sub_sources,
+                              combine, window_kb, min_support):
+    """Filter network edges by UniBind support across enabled sub-sources.
+
+    sub_sources: list of (collection, genome) tuples.
+    combine: 'AND' (all sub-sources must support) or 'OR' (any supports).
+    Returns (filtered_network, removed_edges)."""
+    _unibind_edge_supported.window_kb = window_kb
+    filtered_network = tf_network.copy()
+    removed_edges = []
+
+    for source, target in list(tf_network.edges()):
+        # Skip PPI edges (same convention as ChIP-Atlas filter)
+        if tf_network[source][target].get('type') == 'ppi':
+            continue
+        # Only filter edges whose source is a regulon TF
+        if source not in regulon_data:
+            continue
+
+        votes = [_unibind_edge_supported(source, target, ss, species, min_support)
+                 for ss in sub_sources]
+        keep = all(votes) if combine == "AND" else any(votes)
+        if not keep:
+            filtered_network.remove_edge(source, target)
+            removed_edges.append((source, target))
+
+    isolated_nodes = list(nx.isolates(filtered_network))
+    filtered_network.remove_nodes_from(isolated_nodes)
+    return filtered_network, removed_edges
+
+
+def add_unibind_options(st, species="human"):
+    """UI for UniBind filtering. Returns an options dict."""
+    st.subheader("UniBind Integration")
+    with st.expander("UniBind Settings", expanded=False):
+        st.caption("High-confidence **direct** TF-DNA interactions (ChIP-seq + "
+                   "motif). Independent of ChIP-Atlas; applied sequentially.")
+        enable = st.checkbox(
+            "Enable UniBind Filtering",
+            help="Filter edges by UniBind TF binding near target promoters."
+        )
+
+        col1, col2 = st.columns(2)
+        with col1:
+            collections = st.multiselect(
+                "Collection(s)", ["robust", "permissive"], default=["robust"],
+                help="robust = strictest/high-confidence; permissive = broader "
+                     "coverage (more experiments, lower stringency)."
+            )
+            genomes_label = st.multiselect(
+                "Species source(s)", ["mouse (mm10)", "human (hg38)"],
+                default=[f"{species} ({_UNIBIND_GENOME[species]})"],
+                help="Each species is an independent source. Cross-species uses "
+                     "ortholog conversion. Network species = "
+                     f"**{species}**."
+            )
+        with col2:
+            window_kb = st.selectbox(
+                "Distance from TSS", [1, 5, 10], index=1,
+                format_func=lambda x: f"± {x} kb"
+            )
+            min_support = st.number_input(
+                "Min supporting experiments", min_value=1, max_value=200, value=3,
+                help="Keep an edge only if >= this many UniBind experiments place "
+                     "the TF near the target promoter. (UniBind score = experiment "
+                     "count; NOT comparable to the ChIP-Atlas MACS2 score.)"
+            )
+
+        combine = st.radio(
+            "Combine enabled sources", ["AND", "OR"], horizontal=True,
+            help="AND = edge kept only if supported by ALL enabled sources "
+                 "(strict). OR = kept if supported by ANY source (high recall). "
+                 "With a single source the two are equivalent."
+        )
+
+        # Resolve sub-sources = collection x genome
+        genome_map = {"mouse (mm10)": "mm10", "human (hg38)": "hg38"}
+        genomes = [genome_map[g] for g in genomes_label]
+        sub_sources = [(c, g) for c in collections for g in genomes]
+
+        return {
+            "enable": enable,
+            "sub_sources": sub_sources,
+            "combine": combine,
+            "window_kb": int(window_kb),
+            "min_support": int(min_support),
+        }
+
+    return {"enable": False, "sub_sources": [], "combine": "AND",
+            "window_kb": 5, "min_support": 3}
+
+
+def show_unibind_stats(st, original_network, filtered_network, removed_edges, options):
+    """Display UniBind filtering statistics."""
+    st.subheader("UniBind Filtering Results")
+    src_desc = ", ".join(f"{c}/{g}" for c, g in options["sub_sources"]) or "(none)"
+    st.caption(f"Sources: {src_desc} | combine: {options['combine']} | "
+               f"TSS ± {options['window_kb']} kb | min support: {options['min_support']}")
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("Original Edges", original_network.number_of_edges())
+    with col2:
+        st.metric("Filtered Edges", filtered_network.number_of_edges())
+    with col3:
+        st.metric("Removed Edges", len(removed_edges))
+
+    if removed_edges:
+        with st.expander("View Removed Edges (UniBind)", expanded=False):
+            removed_df = pd.DataFrame(removed_edges, columns=['Source', 'Target'])
+            st.dataframe(removed_df)
+            st.download_button(
+                "Download removed edges as CSV",
+                removed_df.to_csv(index=False),
+                "unibind_removed_edges.csv", "text/csv",
+                key='download-unibind-removed-edges'
+            )
+
+
 @st.cache_data
 def load_tfs_list(file) -> Set[str]:
     """
@@ -1434,92 +1866,111 @@ def load_tfs_list(file) -> Set[str]:
         return set()
 
 @st.cache_data
-def load_regulon_data(file) -> Tuple[Dict[str, Set[str]], Set[str]]:
+
+
+def load_regulon_data(file) -> Tuple[Dict[str, Set[str]], Set[str], bool]:
     """
     Load regulon data (supports TSV or JSON format)
+
+    pySCENIC --all_modules generates (+)/(-) regulons; this merges (union) their
+    targets under the same TF name, so hub identification reflects the TF's
+    overall regulator activity across both activator and repressor function.
+
     Returns:
-        Tuple[Dict[str, Set[str]], Set[str]]: (regulon_data, all_genes)
-        - regulon_data: Dictionary of TFs and their regulated genes
-        - all_genes: Set of all genes (TFs and target genes)
+        Tuple[Dict[str, Set[str]], Set[str], bool]:
+            (regulon_data, all_genes, has_repressor)
     """
     regulon_data = defaultdict(set)
     all_genes = set()
-    
+    has_repressor = False
+
     content = file.getvalue().decode('utf-8')
-    
-    # Check if JSON format
+
     if content.strip().startswith('[') or content.strip().startswith('{'):
         try:
             import json
             data = json.loads(content)
-            
-            # Process pySCENIC JSON format
+
             if isinstance(data, list):
-                # List format: [{"TF": "TF1", "TargetGenes": [...]}, ...]
                 for regulon in data:
                     if isinstance(regulon, dict):
-                        # Support various key names
-                        tf = regulon.get('TF') or regulon.get('tf') or regulon.get('transcription_factor') or ''
+                        tf_raw = regulon.get('TF') or regulon.get('tf') or regulon.get('transcription_factor') or ''
                         if 'Regulon' in regulon:
-                            tf = regulon['Regulon'].split('(')[0].strip()
-                        
-                        # Get target genes (support various key names)
+                            tf_raw = regulon['Regulon']
+                        if '(-)' in str(tf_raw):
+                            has_repressor = True
+
                         targets = regulon.get('TargetGenes') or regulon.get('targetGenes') or \
                                  regulon.get('targets') or regulon.get('genes') or []
-                        
-                        if tf:
-                            tf = tf.split('(')[0].strip()  # Remove (+) etc.
-                            regulon_data[tf] = set(targets)
+
+                        if tf_raw:
+                            tf = str(tf_raw).split('(')[0].strip()
+                            regulon_data[tf].update(targets)         # MERGE
                             all_genes.add(tf)
                             all_genes.update(targets)
-            
+
             elif isinstance(data, dict):
-                # Dictionary format: {"TF1": ["gene1", "gene2"], ...}
-                for tf, targets in data.items():
-                    tf = tf.split('(')[0].strip()
+                for tf_raw, targets in data.items():
+                    if '(-)' in str(tf_raw):
+                        has_repressor = True
+                    tf = str(tf_raw).split('(')[0].strip()
                     if isinstance(targets, list):
-                        regulon_data[tf] = set(targets)
+                        regulon_data[tf].update(targets)             # MERGE
                         all_genes.add(tf)
                         all_genes.update(targets)
-            
-            # Return here if JSON processing succeeded
+
             if regulon_data:
-                return regulon_data, all_genes
-                
+                return regulon_data, all_genes, has_repressor
+
         except (json.JSONDecodeError, Exception) as e:
-            # If JSON parsing fails, continue processing as TSV format
             pass
-    
-    # TSV format processing (existing code)
+
+    # TSV format processing
     lines = content.splitlines()
-    for line in lines[1:]:  # Skip header
+    for line in lines[1:]:
         row = line.split('\t')
         if len(row) >= 2:
-            tf = row[0].split('(')[0].strip()
+            tf_raw = row[0]
+            if '(-)' in tf_raw:
+                has_repressor = True
+            tf = tf_raw.split('(')[0].strip()
             genes = {gene.strip() for gene in row[1].split(',')}
-            regulon_data[tf] = genes
+            regulon_data[tf].update(genes)                           # MERGE
             all_genes.add(tf)
             all_genes.update(genes)
-    
-    return regulon_data, all_genes
+
+    return regulon_data, all_genes, has_repressor
 
 @st.cache_data
-def load_csi_data(file) -> Dict[str, Dict[str, float]]:
-    """Load CSI data"""
+def load_csi_data(file) -> Tuple[Dict[str, Dict[str, float]], bool]:
+    """
+    Load CSI data
+
+    For pySCENIC --all_modules (+)/(-) regulons, the CSI of the same TF pair is
+    merged by taking the max (the strongest relationship is used).
+
+    Returns:
+        Tuple[Dict[str, Dict[str, float]], bool]: (csi_data, has_repressor)
+    """
     csi_data = defaultdict(dict)
+    has_repressor = False
     content = file.getvalue().decode('utf-8').splitlines()
-    for line in content[1:]:  # Skip header
+    for line in content[1:]:
         row = line.split(',')
         if len(row) >= 3:
-            # Extract transcription factor names from columns 1 and 2 (remove trailing numbers)
-            tf1 = row[0].split('(')[0].split()[0].strip()
-            tf2 = row[1].split('(')[0].split()[0].strip()
+            raw1 = row[0]
+            raw2 = row[1]
+            if '(-)' in raw1 or '(-)' in raw2:
+                has_repressor = True
+            tf1 = raw1.split('(')[0].split()[0].strip()
+            tf2 = raw2.split('(')[0].split()[0].strip()
             try:
                 csi = float(row[2])
-                csi_data[tf1][tf2] = csi
+                existing = csi_data[tf1].get(tf2, 0.0)
+                csi_data[tf1][tf2] = max(existing, csi)              # MAX MERGE
             except ValueError:
                 continue
-    return csi_data
+    return csi_data, has_repressor
 
 
 def get_connected_tfs(regulon_data: Dict[str, Set[str]], 
@@ -1563,10 +2014,12 @@ def get_connected_tfs(regulon_data: Dict[str, Set[str]],
     return connected_tfs
 
     
+
+
 def build_expanded_tf_network(
     regulon_data: Dict[str, Set[str]],
     csi_data: Dict[str, Dict[str, float]],
-    all_tfs: Set[str],  # Set of all TFs
+    all_tfs: Set[str],  # List of all TFs
     target_gene: str,
     max_upstream: int,
     max_downstream: int,
@@ -1574,8 +2027,9 @@ def build_expanded_tf_network(
     use_equal_weights: bool = False,  # New parameter
     csi_threshold: float = None,
     max_tfs_per_level: int = None,
-    show_direct_targets: bool = False  # Show non-TF targets
-) -> Tuple[nx.DiGraph, Dict[str, Set[str]]]:
+    show_direct_targets: bool = False,  # Show non-TF targets
+    show_all_relationships: bool = False,  # True: induced subgraph (all relationships)
+) -> Tuple[nx.DiGraph, Dict[str, Set[str]], Dict[str, Tuple]]:
     """Build an expanded bidirectional TF network"""
     tf_network = nx.DiGraph()
 
@@ -1585,11 +2039,11 @@ def build_expanded_tf_network(
         'additional_tfs': set(),
         'direct_targets': set()  # For direct non-TF targets
     }
-    
+
     def get_connected_tfs_for_level(current_tf: str, direction: str) -> List[Tuple[str, float, str]]:
         """Get connected TFs in a specific direction"""
         connected_tfs = []
-        
+
         for tf, genes in regulon_data.items():
             # Search upstream and downstream
             if direction in ['upstream', 'both']:
@@ -1598,7 +2052,7 @@ def build_expanded_tf_network(
                     weight = 1.0 if use_equal_weights else csi_data[tf].get(current_tf, 0.0)
                     if csi_threshold is None or weight >= csi_threshold:
                         connected_tfs.append((tf, weight, 'upstream'))
-            
+
             # Search downstream
             if direction in ['downstream', 'both']:
                 if current_tf in regulon_data and tf in regulon_data[current_tf] and tf in all_tfs:
@@ -1606,12 +2060,12 @@ def build_expanded_tf_network(
                     weight = 1.0 if use_equal_weights else csi_data[current_tf].get(tf, 0.0)
                     if csi_threshold is None or weight >= csi_threshold:
                         connected_tfs.append((tf, weight, 'downstream'))
-        
+
         # Sort by CSI value (random order when using equal weights)
         connected_tfs.sort(key=lambda x: x[1], reverse=True)
         if max_tfs_per_level is not None:
             connected_tfs = connected_tfs[:max_tfs_per_level]
-        
+
         return connected_tfs
 
     # Upstream exploration
@@ -1619,26 +2073,26 @@ def build_expanded_tf_network(
     for level in range(1, max_upstream + 1):
         next_level_tfs = set()
         level_key = f'upstream_{level}'
-        
+
         for current_tf in current_level_tfs:
             direction = 'upstream' if not network_mode else 'both'
             connected_tfs = get_connected_tfs_for_level(current_tf, direction)
-            
+
             for tf, weight, conn_direction in connected_tfs:
                 # TF classification and connection addition
                 if tf not in all_tfs:
                     regulators_by_level['additional_tfs'].add(tf)
                 else:
                     regulators_by_level[level_key].add(tf)
-                
+
                 # Add edge direction based on connection direction
                 if conn_direction == 'upstream':
                     tf_network.add_edge(tf, current_tf, weight=weight)
                 else:
                     tf_network.add_edge(current_tf, tf, weight=weight)
-                
+
                 next_level_tfs.add(tf)
-        
+
         current_level_tfs = next_level_tfs
 
     # Downstream exploration
@@ -1694,8 +2148,33 @@ def build_expanded_tf_network(
                         tf_network.add_edge(current_tf, target, weight=weight)
 
             current_level_tfs = next_level_tfs
-    
-    return tf_network, regulators_by_level
+
+    # ============================================================
+    # New: classification + optional show_all_relationships
+    # ============================================================
+    # Step A: separate BFS (matches expansion depth -> visual consistency)
+    # If deeper, feedback detection would use a deeper path, and edges within the
+    # displayed network would only appear one-directional, so this is matched to
+    # the user-specified max_up / max_down.
+    up_dist = _bfs_distance(target_gene, regulon_data, all_tfs, max_upstream, 'upstream')
+    down_dist = _bfs_distance(target_gene, regulon_data, all_tfs, max_downstream, 'downstream')
+
+    # Step B (optional): add intermediate edges via induced subgraph
+    if show_all_relationships:
+        nodes_in_network = set(tf_network.nodes())
+        for u in nodes_in_network:
+            if u in regulon_data:
+                for v in regulon_data[u]:
+                    if v in nodes_in_network and not tf_network.has_edge(u, v):
+                        weight = 1.0 if use_equal_weights else csi_data.get(u, {}).get(v, 1.0)
+                        tf_network.add_edge(u, v, weight=weight)
+
+    # Step C: classification
+    classification = {}
+    for node in tf_network.nodes():
+        classification[node] = _classify_node(node, target_gene, up_dist, down_dist)
+
+    return tf_network, regulators_by_level, classification
 
 
 def calculate_weighted_centrality(tf_network: nx.DiGraph,
@@ -2006,7 +2485,154 @@ def adjust_node_positions(pos: Dict[str, np.ndarray], min_dist: float = 0.2) -> 
     
     return adjusted_pos
 
-def get_network_layout(tf_network: nx.DiGraph, 
+
+
+
+# =============================================================================
+# Advanced layout helpers (sfdp / forceatlas2 / netgraph_community)
+# Same implementation as multinetwork.py
+# =============================================================================
+
+def _layout_sfdp(G: nx.Graph, scale: float = 3.0) -> Optional[Dict]:
+    """graphviz sfdp layout — explicitly separates disconnected components."""
+    try:
+        pos = nx.nx_agraph.graphviz_layout(G, prog='sfdp')
+    except Exception:
+        try:
+            from networkx.drawing.nx_pydot import graphviz_layout as _pydot_gv
+            pos = _pydot_gv(G, prog='sfdp')
+        except Exception:
+            return None
+    if not pos:
+        return None
+    xs = [p[0] for p in pos.values()]
+    ys = [p[1] for p in pos.values()]
+    x_range = max(xs) - min(xs) or 1.0
+    y_range = max(ys) - min(ys) or 1.0
+    cx = (max(xs) + min(xs)) / 2
+    cy = (max(ys) + min(ys)) / 2
+    norm = max(x_range, y_range) / 2
+    return {n: np.array([(p[0] - cx) / norm * scale, (p[1] - cy) / norm * scale])
+            for n, p in pos.items()}
+
+
+def _layout_forceatlas2(G: nx.Graph, iterations: int = 2000, scale: float = 3.0,
+                         gravity: float = 1.0, scaling_ratio: float = 2.0) -> Optional[Dict]:
+    """ForceAtlas2 layout (equivalent to Gephi). Prefers fa2_modified."""
+    ForceAtlas2 = None
+    try:
+        from fa2_modified import ForceAtlas2 as _FA2
+        ForceAtlas2 = _FA2
+    except ImportError:
+        try:
+            from fa2 import ForceAtlas2 as _FA2
+            ForceAtlas2 = _FA2
+        except ImportError:
+            return None
+    try:
+        fa = ForceAtlas2(
+            outboundAttractionDistribution=False, linLogMode=False, adjustSizes=False,
+            edgeWeightInfluence=1.0, jitterTolerance=1.0, barnesHutOptimize=True,
+            barnesHutTheta=1.2, scalingRatio=scaling_ratio,
+            strongGravityMode=False, gravity=gravity, verbose=False,
+        )
+        G_und = G.to_undirected() if G.is_directed() else G
+        pos = fa.forceatlas2_networkx_layout(G_und, pos=None, iterations=iterations)
+        if not pos:
+            return None
+        xs = [p[0] for p in pos.values()]
+        ys = [p[1] for p in pos.values()]
+        x_range = max(xs) - min(xs) or 1.0
+        y_range = max(ys) - min(ys) or 1.0
+        cx = (max(xs) + min(xs)) / 2
+        cy = (max(ys) + min(ys)) / 2
+        norm = max(x_range, y_range) / 2
+        return {n: np.array([(p[0] - cx) / norm * scale, (p[1] - cy) / norm * scale])
+                for n, p in pos.items()}
+    except Exception:
+        return None
+
+
+def _layout_netgraph_community(G: nx.Graph, scale: float = 3.0, seed: int = 42) -> Optional[Dict]:
+    """netgraph community layout — avoids the disconnected-graph bug via a dummy edge + keyword arg."""
+    try:
+        from netgraph._node_layout import get_community_layout
+    except ImportError:
+        try:
+            from netgraph import get_community_layout
+        except ImportError:
+            return None
+    G_und = G.to_undirected() if G.is_directed() else G
+    try:
+        import community as community_louvain
+        partition = community_louvain.best_partition(G_und, random_state=seed)
+    except ImportError:
+        try:
+            from networkx.algorithms.community import greedy_modularity_communities
+            communities = list(greedy_modularity_communities(G_und))
+            partition = {n: i for i, comm in enumerate(communities) for n in comm}
+        except Exception:
+            return None
+    if not partition:
+        return None
+    try:
+        components = list(nx.connected_components(G_und))
+        edges = list(G_und.edges())
+        if len(components) > 1:
+            comp_list = [list(c) for c in components]
+            anchors = [c[0] for c in comp_list]
+            for a, b in zip(anchors, anchors[1:]):
+                edges.append((a, b))
+        # netgraph 4.13.2: pass as keyword arg (positional would be mis-absorbed by the decorator as `nodes`)
+        pos = get_community_layout(edges, node_to_community=partition,
+                                    origin=(0, 0), scale=(1, 1))
+        if not pos:
+            return None
+        xs = [p[0] for p in pos.values()]
+        ys = [p[1] for p in pos.values()]
+        x_range = max(xs) - min(xs) or 1.0
+        y_range = max(ys) - min(ys) or 1.0
+        cx = (max(xs) + min(xs)) / 2
+        cy = (max(ys) + min(ys)) / 2
+        norm = max(x_range, y_range) / 2
+        return {n: np.array([(p[0] - cx) / norm * scale, (p[1] - cy) / norm * scale])
+                for n, p in pos.items()}
+    except Exception:
+        return None
+
+
+def _compute_advanced_layout(G: nx.Graph, layout_type: str, scale: float = 3.0,
+                              fallback: str = 'spring', seed: int = 42,
+                              **layout_kwargs) -> Tuple[Dict, str]:
+    """Compute sfdp / forceatlas2 / netgraph_community; falls back on failure."""
+    pos = None
+    if layout_type == 'sfdp':
+        pos = _layout_sfdp(G, scale=scale)
+    elif layout_type == 'forceatlas2':
+        pos = _layout_forceatlas2(
+            G, scale=scale,
+            iterations=layout_kwargs.get('iterations', 2000),
+            gravity=layout_kwargs.get('gravity', 1.0),
+            scaling_ratio=layout_kwargs.get('scaling_ratio', 2.0),
+        )
+    elif layout_type == 'netgraph_community':
+        pos = _layout_netgraph_community(
+            G, scale=scale,
+            seed=layout_kwargs.get('seed', seed),
+        )
+    if pos is None:
+        if fallback == 'kamada_kawai':
+            try:
+                pos = nx.kamada_kawai_layout(G, scale=scale)
+                return pos, 'kamada_kawai (fallback)'
+            except Exception:
+                pass
+        pos = nx.spring_layout(G, k=2.0, scale=scale, seed=seed)
+        return pos, 'spring (fallback)'
+    return pos, layout_type
+
+
+def get_network_layout(tf_network: nx.DiGraph,
                       layout_type: str,
                       hub_centric: bool = False,
                       hubs: Optional[Set[str]] = None,
@@ -2030,7 +2656,7 @@ def get_network_layout(tf_network: nx.DiGraph,
         min_dist: Minimum inter-node distance
         iterations: Number of layout algorithm iterations
     """
-    
+
     # Generate base layout
     if layout_type == "spring":
         pos = nx.spring_layout(tf_network, k=k, scale=scale, iterations=iterations)
@@ -2057,6 +2683,18 @@ def get_network_layout(tf_network: nx.DiGraph,
     elif layout_type == "hierarchical_topological":
         # Custom hierarchical layout (topological hierarchy)
         pos = create_hierarchical_layout(tf_network, target_gene, scale=scale)
+    elif layout_type in ("sfdp", "forceatlas2", "netgraph_community"):
+        _layout_kwargs = st.session_state.get('layout_kwargs', {}) if hasattr(st, 'session_state') else {}
+        pos, used = _compute_advanced_layout(
+            tf_network, layout_type, scale=scale, fallback='kamada_kawai',
+            **_layout_kwargs,
+        )
+        if used != layout_type:
+            try:
+                st.caption(f"⚠ {layout_type} unavailable, using {used} (requires install: pygraphviz / fa2_modified / netgraph)")
+            except Exception:
+                pass
+        pos = adjust_node_positions(pos, min_dist=min_dist)
     else:
         pos = nx.spring_layout(tf_network, k=k, scale=scale)
 
@@ -2065,11 +2703,11 @@ def get_network_layout(tf_network: nx.DiGraph,
         # Calculate center point
         center_x = sum(pos[node][0] for node in tf_network.nodes()) / len(tf_network.nodes())
         center_y = sum(pos[node][1] for node in tf_network.nodes()) / len(tf_network.nodes())
-        
+
         # Place hub nodes and target gene at center
         hub_nodes = set(hubs) | {target_gene}
         n_hubs = len(hub_nodes)
-        
+
         # Arrange in circular pattern near center
         for i, hub in enumerate(hub_nodes):
             angle = 2 * np.pi * i / n_hubs
@@ -2078,7 +2716,7 @@ def get_network_layout(tf_network: nx.DiGraph,
                 center_x + r * np.cos(angle),
                 center_y + r * np.sin(angle)
             ])
-        
+
         # Place other nodes on the outer side
         for node in tf_network.nodes():
             if node not in hub_nodes:
@@ -2087,61 +2725,160 @@ def get_network_layout(tf_network: nx.DiGraph,
                 if np.linalg.norm(direction) > 0:
                     direction = direction / np.linalg.norm(direction)
                     pos[node] = np.array([center_x, center_y]) + direction * scale
-        
+
         # Final position adjustment
         pos = adjust_node_positions(pos, min_dist=min_dist)
-    
+
     return pos
+
 
 
 def add_visualization_settings(st):
     """
     Adds visualization settings UI elements to the Streamlit app
-    
+
     Returns:
-        tuple: (static_layout, interactive_layout, layout_scale, min_node_dist, hub_centric, color_hubs)
+        tuple: (static_layout, interactive_layout, layout_scale, min_node_dist,
+                hub_centric, color_hubs, enable_cleanup, layout_kwargs)
+            layout_kwargs: dict of layout-specific extras (iterations, gravity, etc.)
     """
     st.subheader("Visualization Settings")
-    
-    # Layout settings
+
+    USES_MIN_DIST = {"spring", "kamada_kawai", "spectral",
+                      "sfdp", "forceatlas2", "netgraph_community"}
+    PYTHON_SIDE_LAYOUTS = {"sfdp", "forceatlas2", "netgraph_community"}
+
+    static_options = ["spring", "kamada_kawai", "fruchterman_reingold", "spectral",
+                      "shell", "hierarchical_topological",
+                      "sfdp", "forceatlas2", "netgraph_community"]
+    interactive_options = ["static_spring", "barnes_hut", "hierarchical",
+                            "hierarchical_sugiyama", "force_atlas2", "repulsion",
+                            "sfdp", "forceatlas2", "netgraph_community"]
+
     col1, col2 = st.columns(2)
     with col1:
         static_layout = st.selectbox(
             "Static network layout type",
-            ["spring", "kamada_kawai", "fruchterman_reingold", "spectral", "shell", "hierarchical_topological"],
-            help="Choose the layout algorithm for static visualization"
+            static_options,
+            index=static_options.index("spring"),  # default = spring
+            help=("sfdp/forceatlas2/netgraph_community are useful when you need to "
+                  "separate disconnected components (layout for multi-target use).")
         )
-    with col2:    
+    with col2:
         interactive_layout = st.selectbox(
             "Interactive network layout type",
-            ["static_spring", "barnes_hut", "hierarchical", "hierarchical_sugiyama", "force_atlas2", "repulsion"],
-            help="Choose the layout algorithm for interactive visualization"
+            interactive_options,
+            index=interactive_options.index("static_spring"),  # default = static_spring
+            help=("sfdp/forceatlas2/netgraph_community compute coordinates on the Python side (physics off).")
         )
-    
+
+    layout_kwargs = {}
     with st.expander("Static Layout Options", expanded=False):
-        col1, col2 = st.columns(2)
-        with col1:
-            layout_scale = st.slider(
-                "Layout scale",
-                min_value=1.0,
-                max_value=5.0,
-                value=3.0,
-                help="Adjust the overall scale of the network layout"
-            )
-        with col2:    
+        layout_scale = st.slider(
+            "Layout scale", 1.0, 5.0, 3.0,
+            help="Overall scale of the network layout (applies to all layouts)"
+        )
+        if static_layout in USES_MIN_DIST:
             min_node_dist = st.slider(
-                "Minimum node distance",
-                min_value=0.1,
-                max_value=1.0,
-                value=0.2,
-                help="Minimum distance between nodes to prevent overlap"
+                "Minimum node distance", 0.1, 1.0, 0.2,
+                help=f"Post-process: nudge nodes apart when closer than this. Applied for {static_layout}."
             )
+        else:
+            min_node_dist = 0.2
+            st.caption(f"ℹ {static_layout} does not use post-process node spacing")
+
+        if static_layout == "forceatlas2":
+            st.markdown("**ForceAtlas2 specific**")
+            cols = st.columns(3)
+            with cols[0]:
+                layout_kwargs['iterations'] = st.slider(
+                    "Iterations", 100, 5000, 2000, 100,
+                    help="More = refined layout but slower"
+                )
+            with cols[1]:
+                layout_kwargs['gravity'] = st.slider(
+                    "Gravity", 0.1, 5.0, 1.0, 0.1,
+                    help="Pull toward center; lower = more spread"
+                )
+            with cols[2]:
+                layout_kwargs['scaling_ratio'] = st.slider(
+                    "Scaling ratio", 0.5, 10.0, 2.0, 0.5,
+                    help="Edge length; higher = longer edges"
+                )
+        elif static_layout == "netgraph_community":
+            st.markdown("**Community detection**")
+            layout_kwargs['seed'] = st.number_input(
+                "Random seed (Louvain)", min_value=0, max_value=10000, value=42,
+                help="Seed for reproducible community detection"
+            )
+        elif static_layout == "sfdp":
+            st.caption("ℹ For sfdp, the graphviz binary controls all parameters internally (nothing to tune)")
+        elif static_layout in ("spring", "fruchterman_reingold", "kamada_kawai", "spectral", "shell", "hierarchical_topological"):
+            st.caption("ℹ No additional parameters (fixed values)")
+
+    # Interactive-specific options
+    with st.expander("Interactive Layout Options", expanded=False):
+        if interactive_layout == "static_spring":
+            st.caption("ℹ Pre-computed spring layout (physics off). No additional tuning.")
+        elif interactive_layout in PYTHON_SIDE_LAYOUTS:
+            if interactive_layout == static_layout:
+                st.caption(f"ℹ {interactive_layout} uses the same Python-side computation as the static layout. Static Layout Options apply here too.")
+            else:
+                st.caption(f"ℹ {interactive_layout} is computed on the Python side (physics off). Shared with Static if the same layout is set there.")
+        elif interactive_layout == "barnes_hut":
+            st.markdown("**Barnes-Hut (pyvis built-in physics)**")
+            cols = st.columns(3)
+            with cols[0]:
+                layout_kwargs['bh_gravitational_constant'] = st.slider(
+                    "Gravitational constant", -2000, -50, -500, 50)
+            with cols[1]:
+                layout_kwargs['bh_spring_length'] = st.slider(
+                    "Spring length", 20, 300, 80, 10)
+            with cols[2]:
+                layout_kwargs['bh_damping'] = st.slider(
+                    "Damping", 0.0, 1.0, 0.5, 0.05)
+        elif interactive_layout == "hierarchical":
+            st.markdown("**Hierarchical (pyvis built-in)**")
+            cols = st.columns(3)
+            with cols[0]:
+                layout_kwargs['h_direction'] = st.selectbox(
+                    "Direction", ["UD", "DU", "LR", "RL"], index=0)
+            with cols[1]:
+                layout_kwargs['h_level_separation'] = st.slider(
+                    "Level separation", 30, 300, 120, 5)
+            with cols[2]:
+                layout_kwargs['h_node_spacing'] = st.slider(
+                    "Node spacing", 30, 300, 150, 5)
+        elif interactive_layout == "force_atlas2":
+            st.markdown("**ForceAtlas2 (pyvis built-in JS)**")
+            cols = st.columns(3)
+            with cols[0]:
+                layout_kwargs['fa_gravitational_constant'] = st.slider(
+                    "Gravitational constant", -200, -10, -50, 5)
+            with cols[1]:
+                layout_kwargs['fa_central_gravity'] = st.slider(
+                    "Central gravity", 0.0, 1.0, 0.01, 0.01)
+            with cols[2]:
+                layout_kwargs['fa_spring_length'] = st.slider(
+                    "Spring length", 30, 300, 100, 5)
+        elif interactive_layout == "repulsion":
+            st.markdown("**Repulsion (pyvis built-in)**")
+            cols = st.columns(3)
+            with cols[0]:
+                layout_kwargs['rp_node_distance'] = st.slider(
+                    "Node distance", 50, 500, 200, 10)
+            with cols[1]:
+                layout_kwargs['rp_central_gravity'] = st.slider(
+                    "Central gravity", 0.0, 1.0, 0.2, 0.05)
+            with cols[2]:
+                layout_kwargs['rp_spring_length'] = st.slider(
+                    "Spring length", 50, 500, 200, 10)
 
     # Hub visualization options
     col1, col2 = st.columns(2)
     with col1:
         hub_centric = st.checkbox(
-            "Center hub nodes in visualization?", 
+            "Center hub nodes in visualization?",
             value=False,
             help="If enabled, hub nodes will be placed at the center of the network"
         )
@@ -2152,16 +2889,18 @@ def add_visualization_settings(st):
             help="If enabled, hub nodes will be colored differently regardless of layout"
         )
 
-    # Add cleanup network options
+    # Network cleanup options
     with st.expander("Network Cleanup Options", expanded=False):
         enable_cleanup = st.checkbox(
             "Enable network cleanup",
             value=True,
             help="Remove nodes and edges that are not connected to the target gene"
         )
-    
-    return static_layout, interactive_layout, layout_scale, min_node_dist, hub_centric, color_hubs, enable_cleanup
-    
+
+    return (static_layout, interactive_layout, layout_scale, min_node_dist,
+            hub_centric, color_hubs, enable_cleanup, layout_kwargs)
+
+
 
 def visualize_static_network(tf_network: nx.DiGraph,
                            regulators_by_level: Dict[str, Set[str]],
@@ -2177,7 +2916,8 @@ def visualize_static_network(tf_network: nx.DiGraph,
                            edge_alpha=0.6,
                            layout_type: str = "spring",
                            layout_scale: float = 3.0,
-                           min_node_dist: float = 0.2) -> None:
+                           min_node_dist: float = 0.2,
+                           node_classification: Optional[Dict[str, Tuple]] = None) -> None:
     plt.clf()  # Clear only here
     # Add this before both visualization functions
     color_map = {
@@ -2188,14 +2928,14 @@ def visualize_static_network(tf_network: nx.DiGraph,
         'downstream_2': '#ffc0cb', # Pink
         'target_genes': '#d3d3d3', # Light gray
         'direct_targets': '#c0c0c0', # Silver (for non-TF direct targets)
-        'hub_node': '#FFA500',    # Orange
+        'hub_node': '#FBBF24',    # Amber gold (distinct from coral downstream)
         'ppi_node': '#800080',    # Purple
         'ppi_edge': '#8B4513',    # Saddle Brown
         'regular_edge': '#add8e6'  # Light blue
     }
 
     fig = plt.figure(figsize=(15, 12))
-    
+
     # Get layout
     pos = get_network_layout(
         tf_network=tf_network,
@@ -2206,18 +2946,19 @@ def visualize_static_network(tf_network: nx.DiGraph,
         scale=layout_scale,
         min_dist=min_node_dist
     )
-    
+
     # Handle case when ppi_tfs is None
     ppi_tfs = ppi_tfs or []
-    
+
     # Set node colors and sizes
     node_colors = []
     node_sizes = []
-    
+
     for node in tf_network.nodes():
         size = 1000 * node_size_factor
         color = color_map['target_genes']
 
+        # Priority: target > PPI > hub > classification (new logic) > legacy fallback
         if node == target_gene:
             color = color_map['target']
             size *= 2
@@ -2227,7 +2968,16 @@ def visualize_static_network(tf_network: nx.DiGraph,
         elif hubs and node in hubs and (hub_centric or color_hubs):
             color = color_map['hub_node']
             size *= 2
+        elif node_classification and node in node_classification:
+            # New classification logic (feedback / upstream / downstream / *_only)
+            cls = node_classification[node]
+            cat, lvl = cls[0], cls[1]
+            color = _get_node_color_v2(cat, lvl)
+            # Level 1 is drawn larger
+            if lvl == 1:
+                size *= 1.5
         elif node in regulators_by_level['upstream_1']:
+            # legacy fallback (when no classification is available)
             color = color_map['upstream_1']
             size *= 1.5
         elif node in regulators_by_level['upstream_2']:
@@ -2243,18 +2993,18 @@ def visualize_static_network(tf_network: nx.DiGraph,
 
         node_colors.append(color)
         node_sizes.append(size)
-     
+
     # Draw nodes
-    nx.draw_networkx_nodes(tf_network, pos, 
+    nx.draw_networkx_nodes(tf_network, pos,
                           node_color=node_colors,
                           node_size=node_sizes,
                           alpha=node_alpha)
-    
+
     # Classify edges
     regular_edges = []
     ppi_edges = []
     regulation_edges = []
-    
+
     for u, v, data in tf_network.edges(data=True):
         edge_type = data.get('type', 'normal')
         if edge_type == 'ppi':
@@ -2266,10 +3016,10 @@ def visualize_static_network(tf_network: nx.DiGraph,
 
     # Set edge colors
     edge_colors = [
-        get_edge_color(source, regulators_by_level, color_map, target_gene, ppi_tfs, hubs) 
+        get_edge_color(source, regulators_by_level, color_map, target_gene, ppi_tfs, hubs)
         for source, _ in tf_network.edges()
     ]
-    
+
     # Draw regular edges
     if regular_edges:
         nx.draw_networkx_edges(tf_network, pos,
@@ -2281,7 +3031,7 @@ def visualize_static_network(tf_network: nx.DiGraph,
                              alpha=edge_alpha,
                              min_source_margin=15,
                              min_target_margin=20)
-    
+
     # Draw PPI edges (undirected)
     if ppi_edges:
         nx.draw_networkx_edges(tf_network, pos,
@@ -2293,7 +3043,7 @@ def visualize_static_network(tf_network: nx.DiGraph,
                              style='dashed',
                              min_source_margin=15,
                              min_target_margin=15)
-    
+
     # Draw regulation edges (directed)
     if regulation_edges:
         nx.draw_networkx_edges(tf_network, pos,
@@ -2306,64 +3056,110 @@ def visualize_static_network(tf_network: nx.DiGraph,
                              style='solid',
                              min_source_margin=15,
                              min_target_margin=20)
-    
+
     # Draw labels
-    nx.draw_networkx_labels(tf_network, pos, font_size=font_size, 
+    nx.draw_networkx_labels(tf_network, pos, font_size=font_size,
                           font_weight='bold')
-    
+
     # Create legend
     legend_elements = [
-        plt.Line2D([0], [0], marker='o', color='w', 
-                  label=f'Target ({target_gene})', 
+        plt.Line2D([0], [0], marker='o', color='w',
+                  label=f'Target ({target_gene})',
                   markerfacecolor=color_map['target'], markersize=15),
     ]
-    
-    if hub_centric and hubs:
+
+    # Hub: shown in legend when colored (hub_centric or color_hubs) and hubs is specified
+    if hubs and (hub_centric or color_hubs):
         legend_elements.append(
-            plt.Line2D([0], [0], marker='o', color='w', 
-                      label='Hub Nodes', 
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label=f'Hub Nodes ({len(hubs)})',
                       markerfacecolor=color_map['hub_node'], markersize=15)
         )
 
     if ppi_tfs:
         legend_elements.extend([
-            plt.Line2D([0], [0], marker='o', color='w', 
-                      label='PPI Transcription Factors', 
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='PPI Transcription Factors',
                       markerfacecolor=color_map['ppi_node'], markersize=15),
-            plt.Line2D([0], [0], color=color_map['ppi_edge'], 
-                      label='PPI Interactions', 
+            plt.Line2D([0], [0], color=color_map['ppi_edge'],
+                      label='PPI Interactions',
                       linewidth=3),
             plt.Line2D([0], [0], color=color_map['ppi_edge'],
                       label='PPI TF Regulations',
                       linewidth=3, marker='>', markersize=10)
         ])
-    
-    legend_elements.extend([
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Upstream (1st)',
-                  markerfacecolor=color_map['upstream_1'], markersize=15),
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Upstream (2nd)',
-                  markerfacecolor=color_map['upstream_2'], markersize=15),
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Downstream (1st)',
-                  markerfacecolor=color_map['downstream_1'], markersize=15),
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Downstream (2nd)',
-                  markerfacecolor=color_map['downstream_2'], markersize=15),
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Direct Targets (non-TF)',
-                  markerfacecolor=color_map['direct_targets'], markersize=15),
-        plt.Line2D([0], [0], marker='o', color='w',
-                  label='Target Genes',
-                  markerfacecolor=color_map['target_genes'], markersize=15)
-    ])
 
-    plt.legend(handles=legend_elements, loc='center left', 
+    if node_classification:
+        # Only show (category, level) combinations that actually occur in the legend
+        present = set()
+        for cls in node_classification.values():
+            if cls is None:
+                continue
+            cat = cls[0]
+            lvl = cls[1] if cls[1] is not None else 99
+            if cat == 'target':
+                continue
+            # _only variants share the same color as normal, so merge them for display
+            base_cat = cat.replace('_only', '')
+            present.add((base_cat, min(lvl, 3)))
+
+        legend_specs = [
+            # (category, level, label, marker_size)
+            ('upstream',   1, 'Upstream L1 (closer via regulator path)', 15),
+            ('upstream',   2, 'Upstream L2', 12),
+            ('upstream',   3, 'Upstream L3+', 10),
+            ('downstream', 1, 'Downstream L1 (closer via target path)', 15),
+            ('downstream', 2, 'Downstream L2', 12),
+            ('downstream', 3, 'Downstream L3+', 10),
+            ('feedback',   1, 'Feedback L1 (true mutual)', 15),
+            ('feedback',   2, 'Feedback L2', 12),
+            ('feedback',   3, 'Feedback L3+', 10),
+            ('cross_chain', 99, 'Cross-chain only', 12),
+        ]
+        for cat, lvl, label, size in legend_specs:
+            if (cat, lvl) in present:
+                color = _get_node_color_v2(cat, lvl)
+                legend_elements.append(
+                    plt.Line2D([0], [0], marker='o', color='w', label=label,
+                              markerfacecolor=color, markersize=size)
+                )
+
+        # Direct targets (non-TF) are outside classification, so shown separately
+        if regulators_by_level.get('direct_targets'):
+            legend_elements.append(
+                plt.Line2D([0], [0], marker='o', color='w', label='Direct Targets (non-TF)',
+                          markerfacecolor=color_map['direct_targets'], markersize=15)
+            )
+    else:
+        # legacy legend
+        legend_elements.extend([
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Upstream (1st)',
+                      markerfacecolor=color_map['upstream_1'], markersize=15),
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Upstream (2nd)',
+                      markerfacecolor=color_map['upstream_2'], markersize=15),
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Downstream (1st)',
+                      markerfacecolor=color_map['downstream_1'], markersize=15),
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Downstream (2nd)',
+                      markerfacecolor=color_map['downstream_2'], markersize=15),
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Direct Targets (non-TF)',
+                      markerfacecolor=color_map['direct_targets'], markersize=15),
+            plt.Line2D([0], [0], marker='o', color='w',
+                      label='Target Genes',
+                      markerfacecolor=color_map['target_genes'], markersize=15)
+        ])
+
+    plt.legend(handles=legend_elements, loc='center left',
               bbox_to_anchor=(1, 0.5))
     plt.title(f"Gene Regulatory Network Centered on {target_gene}")
     plt.axis('off')
     st.pyplot(fig)
+
+
 
 def create_interactive_network(tf_network: nx.DiGraph,
                              regulators_by_level: Dict[str, Set[str]],
@@ -2377,12 +3173,13 @@ def create_interactive_network(tf_network: nx.DiGraph,
                              layout_seed: int = 42,
                              hub_centric: bool = False,
                              color_hubs: bool = True,
-                             hubs: Optional[Set[str]] = None) -> None:
- 
+                             hubs: Optional[Set[str]] = None,
+                             node_classification: Optional[Dict[str, Tuple]] = None) -> None:
+
     height_px = f"{height}px"
-    net = Network(height=height_px, width="100%", bgcolor="#ffffff", 
+    net = Network(height=height_px, width="100%", bgcolor="#ffffff",
                  font_color="black", directed=True)
-                 
+
     # Handle case when ppi_tfs is None
     ppi_tfs = ppi_tfs or []
 
@@ -2395,24 +3192,25 @@ def create_interactive_network(tf_network: nx.DiGraph,
         'downstream_2': '#ffc0cb', # Pink
         'target_genes': '#d3d3d3', # Light gray
         'direct_targets': '#c0c0c0', # Silver (for non-TF direct targets)
-        'hub_node': '#FFA500',    # Orange
+        'hub_node': '#FBBF24',    # Amber gold (distinct from coral downstream)
         'ppi_node': '#800080',    # Purple
         'ppi_edge': '#8B4513',    # Saddle Brown
         'regular_edge': '#add8e6'  # Light blue
     }
-    
+
     # Define layout options
+    _ui_kwargs = st.session_state.get('layout_kwargs', {}) if hasattr(st, 'session_state') else {}
     layout_options = {
     "static_spring": {"physics": {"enabled": False}},
     "barnes_hut": {
         "physics": {
             "enabled": True,
             "barnesHut": {
-                "gravitationalConstant": -500,
+                "gravitationalConstant": _ui_kwargs.get('bh_gravitational_constant', -500),
                 "centralGravity": 0.8,
-                "springLength": 80,
+                "springLength": _ui_kwargs.get('bh_spring_length', 80),
                 "springConstant": 0.01,
-                "damping": 0.5,
+                "damping": _ui_kwargs.get('bh_damping', 0.5),
                 "avoidOverlap": 1
             },
             "maxVelocity": 15,
@@ -2431,29 +3229,29 @@ def create_interactive_network(tf_network: nx.DiGraph,
     "layout": {
         "hierarchical": {
             "enabled": True,
-            "direction": "UD",
-            "sortMethod": "directed",   # Directed graph optimization
-            "levelSeparation": 120,     # Increased level separation
-            "nodeSpacing": 150,         # Increased horizontal spacing
-            "treeSpacing": 200,         # Increased tree spacing
+            "direction": _ui_kwargs.get('h_direction', "UD"),
+            "sortMethod": "directed",
+            "levelSeparation": _ui_kwargs.get('h_level_separation', 120),
+            "nodeSpacing": _ui_kwargs.get('h_node_spacing', 150),
+            "treeSpacing": 200,
             "blockShifting": True,
             "edgeMinimization": True,
             "parentCentralization": True,
             "improvedLayout": True,
-            "levelBias": 0.0,           # Remove bias
+            "levelBias": 0.0,
         }
     },
     "edges": {
         "smooth": {
             "enabled": True,
-            "type": "cubicBezier",      # Change edge rendering method
+            "type": "cubicBezier",
             "roundness": 0.5
         }
     },
     "physics": {
         "enabled": True,
         "hierarchicalRepulsion": {
-            "centralGravity": 0.0,      # Disable central gravity
+            "centralGravity": 0.0,
             "springLength": 100,
             "springConstant": 0.01,
             "nodeDistance": 80,
@@ -2462,7 +3260,7 @@ def create_interactive_network(tf_network: nx.DiGraph,
         "solver": "hierarchicalRepulsion",
         "stabilization": {
             "enabled": True,
-            "iterations": 1000,         # Increase iteration count
+            "iterations": 1000,
             "updateInterval": 10,
             "fit": True
         }
@@ -2471,9 +3269,9 @@ def create_interactive_network(tf_network: nx.DiGraph,
     "force_atlas2": {
         "physics": {
             "forceAtlas2Based": {
-                "gravitationalConstant": -50,
-                "centralGravity": 0.01,
-                "springLength": 100,
+                "gravitationalConstant": _ui_kwargs.get('fa_gravitational_constant', -50),
+                "centralGravity": _ui_kwargs.get('fa_central_gravity', 0.01),
+                "springLength": _ui_kwargs.get('fa_spring_length', 100),
                 "springConstant": 0.08
             }
         }
@@ -2481,9 +3279,9 @@ def create_interactive_network(tf_network: nx.DiGraph,
     "repulsion": {
         "physics": {
             "repulsion": {
-                "nodeDistance": 200,
-                "centralGravity": 0.2,
-                "springLength": 200,
+                "nodeDistance": _ui_kwargs.get('rp_node_distance', 200),
+                "centralGravity": _ui_kwargs.get('rp_central_gravity', 0.2),
+                "springLength": _ui_kwargs.get('rp_spring_length', 200),
                 "springConstant": 0.05
             }
         }
@@ -2520,16 +3318,19 @@ def create_interactive_network(tf_network: nx.DiGraph,
     }
     }
 
+    # Advanced layouts (sfdp/fa2/netgraph) are placed at static coordinates, physics off
+    _STATIC_POS_LAYOUTS = {"static_spring", "sfdp", "forceatlas2", "netgraph_community"}
+
     # Calculate hub-centric layout
     if hub_centric and hubs:
         pos = nx.spring_layout(tf_network, k=2, iterations=50)
         center_x = sum(pos[node][0] for node in tf_network.nodes()) / len(tf_network.nodes())
         center_y = sum(pos[node][1] for node in tf_network.nodes()) / len(tf_network.nodes())
-        
+
         # Place hub genes and target gene at center
         hub_nodes = set(hubs) | {target_gene}
         n_hubs = len(hub_nodes)
-        
+
         # Arrange in circular pattern near center
         for i, hub in enumerate(hub_nodes):
             angle = 2 * np.pi * i / n_hubs
@@ -2538,21 +3339,29 @@ def create_interactive_network(tf_network: nx.DiGraph,
                 center_x + r * np.cos(angle),
                 center_y + r * np.sin(angle)
             ])
-        
+
         # Place other nodes on the outer side
         for node in tf_network.nodes():
             if node not in hub_nodes:
                 current_pos = pos[node]
-                # Calculate direction vector from center
                 direction = current_pos - np.array([center_x, center_y])
-                # Normalize and place at fixed distance
                 if np.linalg.norm(direction) > 0:
                     direction = direction / np.linalg.norm(direction)
                     pos[node] = np.array([center_x, center_y]) + direction * 1.0
+    elif layout_type in ("sfdp", "forceatlas2", "netgraph_community"):
+        pos, used = _compute_advanced_layout(
+            tf_network, layout_type, scale=1.0, fallback='kamada_kawai',
+            **_ui_kwargs,
+        )
+        if used != layout_type:
+            try:
+                st.caption(f"⚠ {layout_type} unavailable, using {used}")
+            except Exception:
+                pass
     else:
         pos = nx.spring_layout(tf_network, k=2, iterations=50)
 
-    # Select and apply layout
+    # Select and apply layout (pyvis physics settings; advanced layouts are treated as static, so skip)
     if layout_type in layout_options:
         net.options = layout_options[layout_type]
 
@@ -2561,16 +3370,25 @@ def create_interactive_network(tf_network: nx.DiGraph,
     for node in tf_network.nodes():
         size = 20 * node_size_factor
         color = color_map['target_genes']
+        node_title = node  # default tooltip
 
         if node == target_gene:
             color = color_map['target']
             size *= 2
+            node_title = f"<b>{node}</b><br>Target gene"
         elif node in ppi_tfs:
             color = color_map['ppi_node']
             size *= 1.5
         elif hubs and node in hubs and (hub_centric or color_hubs):
             color = color_map['hub_node']
             size *= 2
+        elif node_classification and node in node_classification:
+            cls = node_classification[node]
+            cat, lvl = cls[0], cls[1]
+            color = _get_node_color_v2(cat, lvl)
+            if lvl == 1:
+                size *= 1.5
+            node_title = _format_node_tooltip(node, cls, target_gene)
         elif node in regulators_by_level['upstream_1']:
             color = color_map['upstream_1']
             size *= 1.5
@@ -2585,21 +3403,21 @@ def create_interactive_network(tf_network: nx.DiGraph,
             color = color_map['direct_targets']
             size *= 1.0  # Normal size
 
-        if layout_type == "static_spring":
+        if layout_type in _STATIC_POS_LAYOUTS:
             x, y = pos[node]
             x = x * 500
             y = y * 500
-            net.add_node(node, label=node, color=color, size=size,
+            net.add_node(node, label=node, color=color, size=size, title=node_title,
                         font={'size': font_size}, x=x, y=y, physics=False)
         else:
-            net.add_node(node, label=node, color=color, size=size,
+            net.add_node(node, label=node, color=color, size=size, title=node_title,
                         font={'size': font_size})
 
     # Classify edges
     regular_edges = []
     ppi_edges = []
     regulation_edges = []
-    
+
     for u, v, data in tf_network.edges(data=True):
         edge_type = data.get('type', 'normal')
         if edge_type == 'ppi':
@@ -2723,11 +3541,29 @@ window.addEventListener('load', function() {
             ''')
 
     # Save and display network
-    # generate the full HTML and write it directly
-    html_content = net.generate_html()
+    # pyvis API version compatibility: newer versions have generate_html(), older only write_html()
+    try:
+        html_content = net.generate_html()
+    except AttributeError:
+        import tempfile
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.html', delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            net.write_html(tmp_path, notebook=False)
+            with open(tmp_path, 'r', encoding='utf-8') as f:
+                html_content = f.read()
+        finally:
+            import os as _os
+            try:
+                _os.unlink(tmp_path)
+            except OSError:
+                pass
 
-    # show it in‑page
-    components.html(html_content, height=height, scrolling=True)
+    # Inline the pyvis 0.3+ <script src="lib/bindings/utils.js">
+    html_content = _inline_pyvis_utils_js(html_content)
+
+    _render_pyvis_inline(html_content, height=height)
+
 
 
 def save_static_network(tf_network: nx.DiGraph,
@@ -2746,18 +3582,19 @@ def save_static_network(tf_network: nx.DiGraph,
                        edge_alpha: float = 0.6,
                        layout_type: str = "spring",
                        layout_scale: float = 3.0,
-                       min_node_dist: float = 0.2) -> None:
+                       min_node_dist: float = 0.2,
+                       node_classification: Optional[Dict[str, Tuple]] = None) -> None:
 
     if format.lower() not in ['png', 'pdf']:
         raise ValueError("Format must be either 'png' or 'pdf'")
-    
+
     if not output_path.lower().endswith(f'.{format}'):
         output_path = f"{output_path}.{format}"
-    
+
     plt.clf()
     fig = plt.figure(figsize=(15, 12))
-    
-    # Pass other parameters excluding format parameter
+
+    # Pass through all parameters except format
     visualize_static_network(
         tf_network=tf_network,
         regulators_by_level=regulators_by_level,
@@ -2773,11 +3610,12 @@ def save_static_network(tf_network: nx.DiGraph,
         edge_alpha=edge_alpha,
         layout_type=layout_type,
         layout_scale=layout_scale,
-        min_node_dist=min_node_dist
+        min_node_dist=min_node_dist,
+        node_classification=node_classification,
     )
-    
+
     plt.tight_layout()
-    plt.savefig(output_path, bbox_inches='tight', 
+    plt.savefig(output_path, bbox_inches='tight',
                 dpi=300 if format == 'png' else 600)
     plt.close(fig)
 
@@ -2797,15 +3635,16 @@ def save_interactive_network(tf_network: nx.DiGraph,
                             layout_seed: int = 42,
                             hub_centric: bool = False,
                             hubs: Optional[Set[str]] = None,
-                            color_hubs: bool = True) -> None:
+                            color_hubs: bool = True,
+                            node_classification: Optional[Dict[str, Tuple]] = None) -> None:
     height_px = f"{height}px"
-    
-    net = Network(height=height_px, width="100%", bgcolor="#ffffff", 
+
+    net = Network(height=height_px, width="100%", bgcolor="#ffffff",
                  font_color="black", directed=True)
 
     # Handle case when ppi_tfs is None
     ppi_tfs = ppi_tfs or []
-    
+
     # Add this before both visualization functions
     color_map = {
         'target': '#ff0000',      # Red
@@ -2815,12 +3654,12 @@ def save_interactive_network(tf_network: nx.DiGraph,
         'downstream_2': '#ffc0cb', # Pink
         'target_genes': '#d3d3d3', # Light gray
         'direct_targets': '#c0c0c0', # Silver (for non-TF direct targets)
-        'hub_node': '#FFA500',    # Orange
+        'hub_node': '#FBBF24',    # Amber gold (distinct from coral downstream)
         'ppi_node': '#800080',    # Purple
         'ppi_edge': '#8B4513',    # Saddle Brown
         'regular_edge': '#add8e6'  # Light blue
     }
-            
+
     # Define layout options
     layout_options = {
     "static_spring": {"physics": {"enabled": False}},
@@ -2909,16 +3748,19 @@ def save_interactive_network(tf_network: nx.DiGraph,
         }
     }
     }
+    # Advanced layouts (sfdp/fa2/netgraph) are placed at static coordinates, physics off
+    _STATIC_POS_LAYOUTS = {"static_spring", "sfdp", "forceatlas2", "netgraph_community"}
+
     # Calculate hub-centric layout
     if hub_centric and hubs:
         pos = nx.spring_layout(tf_network, k=2, iterations=50)
         center_x = sum(pos[node][0] for node in tf_network.nodes()) / len(tf_network.nodes())
         center_y = sum(pos[node][1] for node in tf_network.nodes()) / len(tf_network.nodes())
-        
+
         # Place hub genes and target gene at center
         hub_nodes = set(hubs) | {target_gene}
         n_hubs = len(hub_nodes)
-        
+
         # Arrange in circular pattern near center
         for i, hub in enumerate(hub_nodes):
             angle = 2 * np.pi * i / n_hubs
@@ -2927,38 +3769,55 @@ def save_interactive_network(tf_network: nx.DiGraph,
                 center_x + r * np.cos(angle),
                 center_y + r * np.sin(angle)
             ])
-        
+
         # Place other nodes on the outer side
         for node in tf_network.nodes():
             if node not in hub_nodes:
                 current_pos = pos[node]
-                # Calculate direction vector from center
                 direction = current_pos - np.array([center_x, center_y])
-                # Normalize and place at fixed distance
                 if np.linalg.norm(direction) > 0:
                     direction = direction / np.linalg.norm(direction)
                     pos[node] = np.array([center_x, center_y]) + direction * 1.0
+    elif layout_type in ("sfdp", "forceatlas2", "netgraph_community"):
+        pos, used = _compute_advanced_layout(
+            tf_network, layout_type, scale=1.0, fallback='kamada_kawai',
+            **_ui_kwargs,
+        )
+        if used != layout_type:
+            try:
+                st.caption(f"⚠ {layout_type} unavailable, using {used}")
+            except Exception:
+                pass
     else:
         pos = nx.spring_layout(tf_network, k=2, iterations=50)
 
-    # Select and apply layout
+    # Select and apply layout (pyvis physics settings; advanced layouts are treated as static, so skip)
     if layout_type in layout_options:
         net.options = layout_options[layout_type]
-    
+
     # Add nodes
     for node in tf_network.nodes():
         size = 20 * node_size_factor
         color = color_map['target_genes']
-        
+        node_title = node
+
         if node == target_gene:
             color = color_map['target']
             size *= 2
+            node_title = f"<b>{node}</b><br>Target gene"
         elif node in ppi_tfs:
             color = color_map['ppi_node']
             size *= 1.5
         elif hubs and node in hubs and (hub_centric or color_hubs):
             color = color_map['hub_node']
             size *= 2
+        elif node_classification and node in node_classification:
+            cls = node_classification[node]
+            cat, lvl = cls[0], cls[1]
+            color = _get_node_color_v2(cat, lvl)
+            if lvl == 1:
+                size *= 1.5
+            node_title = _format_node_tooltip(node, cls, target_gene)
         elif node in regulators_by_level['upstream_1']:
             color = color_map['upstream_1']
             size *= 1.5
@@ -2969,22 +3828,22 @@ def save_interactive_network(tf_network: nx.DiGraph,
             size *= 1.5
         elif node in regulators_by_level['downstream_2']:
             color = color_map['downstream_2']
-        
-        if layout_type == "static_spring":
+
+        if layout_type in _STATIC_POS_LAYOUTS:
             x, y = pos[node]
             x = x * 500
             y = y * 500
-            net.add_node(node, label=node, color=color, size=size,
+            net.add_node(node, label=node, color=color, size=size, title=node_title,
                         font={'size': font_size}, x=x, y=y, physics=False)
         else:
-            net.add_node(node, label=node, color=color, size=size,
+            net.add_node(node, label=node, color=color, size=size, title=node_title,
                         font={'size': font_size})
 
     # Classify edges
     regular_edges = []
     ppi_edges = []
     regulation_edges = []
-    
+
     for u, v, data in tf_network.edges(data=True):
         edge_type = data.get('type', 'normal')
         if edge_type == 'ppi':
@@ -3108,18 +3967,23 @@ window.addEventListener('load', function() {
             ''')
 
     # Save network to file
-    #net.save_graph(output_path)
-    # write the pyvis HTML straight to your chosen path
-    html_content = net.generate_html()
-    with open(output_path, 'w', encoding='utf-8') as out:
-        out.write(html_content)
+    # pyvis API version compatibility
+    try:
+        html_content = net.generate_html()
+        # Also inline utils.js on file save (reduces environment dependency)
+        html_content = _inline_pyvis_utils_js(html_content)
+        with open(output_path, 'w', encoding='utf-8') as out:
+            out.write(html_content)
+    except AttributeError:
+        net.write_html(output_path, notebook=False)
 
 
-def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_gene, 
-                             font_size, node_size, edge_width, viz_height, 
-                             interactive_layout, static_layout, static_format, 
-                             ppi_tfs=None, hub_centric=False, color_hubs=True, hubs=None, 
-                             node_alpha=0.7, edge_alpha=0.6):
+def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_gene,
+                             font_size, node_size, edge_width, viz_height,
+                             interactive_layout, static_layout, static_format,
+                             ppi_tfs=None, hub_centric=False, color_hubs=True, hubs=None,
+                             node_alpha=0.7, edge_alpha=0.6,
+                             node_classification=None):
 
     """Save buttons for network visualizations"""
     import os
@@ -3127,10 +3991,10 @@ def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_g
 
     st.subheader("Save Visualizations")
     col1, col2 = st.columns(2)
-    
+
     with col1:
         st.write("**Static Network**")
-        
+
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{static_format}') as tmp_file:
                 save_static_network(
@@ -3147,24 +4011,25 @@ def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_g
                     format=static_format,
                     node_alpha=node_alpha,
                     edge_alpha=edge_alpha,
-                    layout_type=static_layout
+                    layout_type=static_layout,
+                    node_classification=node_classification,
                 )
                 tmp_file_path = tmp_file.name
-            
+
             with open(tmp_file_path, "rb") as file:
                 base64_file = base64.b64encode(file.read()).decode('utf-8')
-            
+
             href = f'<a href="data:application/octet-stream;base64,{base64_file}" download="{target_gene}_network.{static_format}">Download Static Network ({static_format.upper()})</a>'
             st.markdown(href, unsafe_allow_html=True)
-        
+
         except Exception as e:
             st.error(f"Error creating static network file: {e}")
         finally:
             if 'tmp_file_path' in locals() and os.path.exists(tmp_file_path):
                 os.unlink(tmp_file_path)
-    
+
     with col2:
-        st.write("**Interactive Network**")       
+        st.write("**Interactive Network**")
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix='.html') as tmp_file:
                 save_interactive_network(
@@ -3180,16 +4045,17 @@ def add_save_buttons_to_main(st, filtered_network, regulators_by_level, target_g
                     layout_type=interactive_layout,
                     hub_centric=hub_centric,
                     color_hubs=color_hubs,
-                    hubs=hubs
+                    hubs=hubs,
+                    node_classification=node_classification,
                 )
                 tmp_file_path = tmp_file.name
-            
+
             with open(tmp_file_path, "rb") as file:
                 base64_file = base64.b64encode(file.read()).decode('utf-8')
-            
+
             href = f'<a href="data:text/html;base64,{base64_file}" download="{target_gene}_network.html">Download Interactive Network (HTML)</a>'
             st.markdown(href, unsafe_allow_html=True)
-        
+
         except Exception as e:
             st.error(f"Error creating interactive network file: {e}")
         finally:
@@ -3453,12 +4319,114 @@ def summarize_ffls(ffls: List[dict], top_n: int = 20,
 # Feature 3: AUCell Score Integration
 # ============================================================
 
+
+def derive_metadata_from_barcodes(cell_ids: List[str], strategy: str = 'auto',
+                                   separator: str = '_', n_parts: int = 1,
+                                   custom_regex: str = '') -> pd.DataFrame:
+    """Build a metadata DataFrame by extracting a group label from cell barcodes.
+
+    strategy:
+      - 'auto': strip the barcode pattern (_[ACGT]+(-[0-9]+)?$) -> sample prefix
+      - 'first_n': split on separator and join the first n_parts pieces
+      - 'last_n_strip': drop the barcode (last segment) and join the rest
+      - 'regex': extract with custom_regex (group(1))
+    """
+    import re as _re_local
+    sample = []
+    if strategy == 'auto':
+        pattern = _re_local.compile(r'[_-][ACGTNacgtn]+(?:-\d+)?$')
+        for c in cell_ids:
+            stripped = pattern.sub('', str(c))
+            sample.append(stripped if stripped != str(c) else str(c))
+    elif strategy == 'first_n':
+        for c in cell_ids:
+            parts = str(c).split(separator)
+            sample.append(separator.join(parts[:max(1, n_parts)]))
+    elif strategy == 'last_n_strip':
+        for c in cell_ids:
+            parts = str(c).split(separator)
+            sample.append(separator.join(parts[:-max(1, n_parts)]) if len(parts) > n_parts else str(c))
+    elif strategy == 'regex':
+        try:
+            r = _re_local.compile(custom_regex)
+            for c in cell_ids:
+                m = r.search(str(c))
+                sample.append(m.group(1) if m and m.groups() else (m.group(0) if m else str(c)))
+        except Exception:
+            sample = list(cell_ids)
+    else:
+        sample = list(cell_ids)
+    df = pd.DataFrame({'sample': sample}, index=cell_ids)
+    return df
+
+
+def load_aucell_from_loom(loom_file) -> Tuple[pd.DataFrame, Optional[pd.DataFrame]]:
+    """Extract the AUCell matrix and cell metadata simultaneously from a pySCENIC .loom file.
+
+    Returns:
+        (auc_mtx [cells x regulons], cell_meta [cells x annotations] or None)
+    """
+    try:
+        import loompy
+    except ImportError:
+        raise ImportError("loompy is required to read loom files: pip install loompy")
+    import tempfile, os as _os
+    loom_file.seek(0)
+    loom_bytes = loom_file.read()
+    with tempfile.NamedTemporaryFile(suffix='.loom', delete=False) as tmp:
+        tmp.write(loom_bytes)
+        tmp_path = tmp.name
+    try:
+        # validate=False: pySCENIC's compound dtypes (Regulons, RegulonsAUC) violate
+        # loom spec 3.0.0 but work fine in practice -> disable strict validation
+        with loompy.connect(tmp_path, mode='r', validate=False) as lf:
+            ca_keys = list(lf.ca.keys())
+            if 'CellID' not in ca_keys:
+                raise ValueError("loom must have a CellID column attribute")
+            cell_ids = list(lf.ca['CellID'])
+            if 'RegulonsAUC' in ca_keys:
+                auc_struct = lf.ca['RegulonsAUC']
+                regulon_names = list(auc_struct.dtype.names)
+                auc_mtx = pd.DataFrame(
+                    {r: auc_struct[r] for r in regulon_names},
+                    index=cell_ids,
+                )
+            else:
+                raise ValueError(f"RegulonsAUC ca not found in loom. Available ca: {ca_keys}")
+            EXCLUDE = {'CellID', 'RegulonsAUC', 'Regulons', 'RegulonsCellAUC',
+                       'embedding', 'Embeddings_X', 'Embeddings_Y'}
+            meta_cols = {}
+            for k in ca_keys:
+                if k in EXCLUDE:
+                    continue
+                v = lf.ca[k]
+                try:
+                    if hasattr(v, 'dtype') and v.dtype.names is not None:
+                        continue
+                    if hasattr(v, 'ndim') and v.ndim > 1:
+                        continue
+                    if len(v) == len(cell_ids):
+                        meta_cols[k] = v
+                except Exception:
+                    continue
+            cell_meta = pd.DataFrame(meta_cols, index=cell_ids) if meta_cols else None
+    finally:
+        _os.unlink(tmp_path)
+    return auc_mtx, cell_meta
+
+
 def load_aucell_data(auc_file) -> pd.DataFrame:
     """
     Load AUCell matrix (regulons × cells or cells × regulons).
-    Auto-detect orientation.
+    Auto-detect orientation. Supports TSV/CSV and pySCENIC .loom files.
     """
     auc_file.seek(0)
+    fname = getattr(auc_file, 'name', '')
+    head = auc_file.read(8); auc_file.seek(0)
+    is_loom = fname.lower().endswith('.loom') or head == b'\x89HDF\r\n\x1a\n'
+    if is_loom:
+        df, _ = load_aucell_from_loom(auc_file)
+        return df
     df = pd.read_csv(auc_file, sep='\t', index_col=0)
 
     # Heuristic: if rows >> cols, it's likely cells × regulons
@@ -3557,13 +4525,21 @@ def run_aucell_differential(auc_mtx: pd.DataFrame, cell_meta: pd.DataFrame,
 
 def extract_tf_from_regulon(regulon_name: str) -> str:
     """Extract TF name from regulon name.
-    Handles formats: 'Stat1(+)', 'Klf6(+) 361', 'Stat1(+)_extended'
+
+    Handles formats:
+    - pySCENIC: 'Stat1(+)', 'Klf6(+) 361', 'Stat1(+)_extended'
+    - SCENIC R: 'Foxo1 (100g)', 'Foxo1_extended (100g)'
+    - Other variants with trailing numbers/parens
     """
     import re
-    name = str(regulon_name)
-    # Remove trailing number (e.g., 'Klf6(+) 361' -> 'Klf6(+)')
-    name = re.sub(r'\s+\d+$', '', name)
-    for suffix in ['(+)', '(-)', '_extended', '_direct']:
+    name = str(regulon_name).strip()
+    # 1) Remove trailing number with optional letter FIRST (e.g., ' 100', ' 100g')
+    #    This handles 'Foxo1(+) 100' → 'Foxo1(+)' BEFORE removing parens
+    name = re.sub(r'\s+\d+[a-zA-Z]*\s*$', '', name)
+    # 2) Remove parenthesized suffix anywhere (handles '(+)', '(-)', '(100g)', '(123)')
+    name = re.sub(r'\s*\([^)]*\)\s*', '', name)
+    # 3) Remove text suffixes
+    for suffix in ['_extended', '_direct', '_score', '_positive', '_negative']:
         name = name.replace(suffix, '')
     return name.strip()
 
@@ -3813,6 +4789,7 @@ def get_tf_family_colors() -> Dict[str, str]:
 # Feature 6: Causal Network Inference (Partial Correlation + PC)
 # ============================================================
 
+
 def compute_partial_correlation_network(auc_mtx: pd.DataFrame,
                                         network_tfs: list,
                                         alpha: float = 0.01,
@@ -4059,7 +5036,7 @@ def validate_network_edges(network: nx.DiGraph,
 
 def main():
     st.title("SCENIC TF Network Analysis 2")
-    
+
     # Initialize session state if needed
     if 'network_analyzed' not in st.session_state:
         st.session_state.network_analyzed = False
@@ -4080,60 +5057,117 @@ def main():
                     del st.session_state[key]
             st.rerun()
 
-    st.markdown("##### Select edge weight data source:") # Space needed so next selection works correctly!
+    st.markdown("##### Select edge weight data source:") # Do not remove this space, or the next selection won't work correctly!!!!!!!!!!!!!!!!!!!!!!!!
 
-    # Select data for edge weights
+    with st.expander("📖 CSI vs Adjacency Detailed Guide", expanded=False):
+        st.markdown("""
+### 1. What each metric measures
+
+|  | **CSI** (Connection Specificity Index) | **Adjacency** (Importance score) |
+|---|---|---|
+| What it measures | Co-activation specificity between regulons | Expression dependency of TF→target |
+| Directionality | Undirected (symmetric) | Directed (TF→target) |
+| Sign | Positive co-activation only | Both activation and repression |
+| Cellular context | Co-activity observed within cells | Expression correlation across all cells |
+| Biological meaning | **Functional coordination** | **Direct regulation** |
+
+### 2. Choosing an edge filter (threshold)
+
+| Purpose | Recommended | Reason |
+|------|------|------|
+| Finding master regulators / lineage modules | **CSI** | Captures functional modules |
+| Comprehensive regulatory inference | **Adjacency** | Also includes repressive regulation |
+| Analyses that include repressors | **Adjacency** | CSI excludes repression |
+| Sparse network visualization | CSI > 0.7 (Suo 2018) | Literature standard |
+
+⚠ **Note**: because the CSI threshold represents co-activation specificity, edges involving repression tend to be excluded. For comprehensive regulatory inference, use the Adjacency threshold instead.
+
+### 3. Choosing a hub-identification approach
+
+| Hub type | Recommended metric | Biological concept | Example (hematopoiesis) |
+|-----------|---------|-----------|----------|
+| **Master regulator (orchestrator)** | **CSI** | Center of a lineage program | Spi1, Gata1, Ikzf1 |
+| **Transcriptional driver** | **Adjacency** | Mechanistic driver | Hlf, Mecom, Klf6 |
+| **Bottleneck (commitment switch)** | Either + betweenness | TF that determines a lineage transition | (Yu 2007 PLoS CB) |
+
+🟢 **Best practice**: compute **both** CSI hubs and Adjacency hubs and **compare**
+- Common to both: strong master regulator
+- CSI only: functional orchestrator
+- Adjacency only: general driver
+
+### 4. How to choose a CSI threshold
+
+| Approach | Value | Source |
+|----------|-----|------|
+| **Literature standard** | CSI > 0.7 | Suo 2018 (Cell Reports) |
+| **Data-driven** | 90-95th percentile | Recommended |
+| **Exploratory** | CSI > 0.5 | Looser |
+
+🟡 In the **high-threshold range (CSI > 0.5)**, the literature value (0.7) is practically reasonable. At lower thresholds, values differ somewhat by implementation.
+
+### 5. Notes on this CSI implementation
+
+- This implementation is a Python port of [FloWuenne/scFunctions](https://github.com/FloWuenne/scFunctions) (R)
+- De facto standard in the SCENIC community
+- There is a slight difference from the formula in the Suo 2018 paper text in how mixed cases are handled (essentially identical in the high-CSI range)
+
+### 6. Standard usage of CSI
+
+🟢 **The originally intended use is "module discovery via clustering"** (Bass 2013, Suo 2018, FloWuenne):
+```
+CSI matrix → hierarchical clustering (Euclidean) → regulon modules (M1-Mn)
+```
+Threshold-based edge filtering is **a secondary, visualization-oriented** use.
+
+### 7. Recommended workflow (example: HSC-MPP-myeloid analysis)
+
+```
+1. SCENICcsi.py for the CSI matrix + module clustering
+2. In SCENIC_network.py:
+   - TF network centered on the target gene
+   - Edge filter: CSI primary (master regulator focus)
+   - Hub: identified by CSI weight
+   - Bottleneck: search for lineage switches via betweenness
+3. Also validate important hubs using Adjacency
+4. Check consistency against literature markers (Spi1, Gata1, Ikzf1, etc.)
+```
+
+### Summary table
+
+| Question | Answer |
+|------|------|
+| Which represents direct regulation, CSI or Adjacency? | **Adjacency** |
+| Which should I look at for master regulators (lineage orchestrators)? | **CSI** |
+| Which should I use if I want to include repressive regulation? | **Adjacency** |
+| What is the literature-standard threshold value? | **CSI > 0.7** (Suo 2018) |
+| What is the original intended use of CSI? | **Module discovery via clustering** |
+| Should I use both for hub identification? | 🟢 **YES** (they capture different kinds of hubs) |
+""")
+
+    # Select the data used for edges
     edge_weight_source = st.radio(
         "Data type:",
-        ["CSI Data", "Adjacencies Data", "Equal Weights (No edge weight data)"],
+        ["Adjacencies Data", "CSI Data", "Equal Weights (No edge weight data)"],
+        index=0,
         key="edge_data_source_radio",
-        help="""CSI: Measures how specifically two regulons share similar activity patterns. Regulons with high CSI are likely to co-regulate downstream genes.
-        Adjacencies: Indicates the strength of the regulatory relationship between a TF and its targets. Higher values suggest stronger regulatory relationships where TF expression changes are more likely to affect target gene expression, representing more reliable gene regulatory relationships.
+        help="""CSI: how specific the similarity in activity pattern is between two regulons. Regulons sharing a high CSI are likely to jointly control downstream genes.
+        　　Adjacencies: strength of the regulatory relationship between a TF and its target. Higher values suggest a stronger regulatory relationship, where a change in TF expression is more likely to have a large effect on target gene expression — representing a more reliable gene-regulatory relationship.
+
+⚠ Note: because the CSI threshold represents co-activation specificity, edges involving repression tend to be excluded. For comprehensive regulatory inference, use the Adjacencies threshold instead.
+CSI is well suited to finding master regulators / lineage-specific modules.
         """
     )
 
 
     st.markdown("##### Upload Regulon Data")
     regulon_file = st.file_uploader(
-        "regulons.json (pySCENIC) or regulons.seurat_object.filtered_by_pySCENIC.txt or regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt or regulons.seurat_object.txt", 
+        "regulons.json (pySCENIC) or regulons.seurat_object.filtered_by_pySCENIC.txt or regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt or regulons.seurat_object.txt",
         type=['txt', 'tsv', 'json'],
-        help ='regulons.seurat_object.filtered_by_pySCENIC.txt is filtered by pySCENIC; regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt excludes regulons deemed active in 10 or fewer cells'
+        help ='regulons.seurat_object.filtered_by_pySCENIC.txt is filtered by pySCENIC; regulons.seurat_object.filtered_by_AUCell_exploreThresholds.txt additionally excludes regulons active in 10 or fewer cells'
     )
 
-    # Additional data upload for Advanced Analysis
-    st.markdown("##### Upload Additional Data (Optional - for Advanced Analysis)")
-    adv_col1, adv_col2, adv_col3 = st.columns(3)
-    with adv_col1:
-        aucell_file = st.file_uploader(
-            "AUC_per_cell.txt (regulons × cells)",
-            type=['tsv', 'csv', 'txt'],
-            help='AUCell score matrix from SCENIC output. scenic_*/AUC_per_cell.txt. Rows=regulon (e.g., Klf6(+) 361), Columns=cell barcode. Orientation is auto-detected.',
-            key="aucell_file_upload"
-        )
-    with adv_col2:
-        cell_meta_file = st.file_uploader(
-            "cell_metadata.tsv (cell barcodes + group)",
-            type=['tsv', 'csv', 'txt'],
-            help='Cell metadata. First column (index)=cell barcode, with group information columns (e.g., condition, cell_type). Can be obtained from SCALA data manipulation -> Download metadata.',
-            key="cell_meta_file_upload"
-        )
-    with adv_col3:
-        # Only show if Adjacencies is not already uploaded as edge weight
-        if edge_weight_source != "Adjacencies Data":
-            ffl_adj_file = st.file_uploader(
-                "adjacencies.tsv (TF→target importance)",
-                type=['tsv'],
-                help='adjacencies.tsv from SCENIC output. Used to sort Top Targets by importance score in FFL detection.',
-                key="ffl_adj_file_upload"
-            )
-            if ffl_adj_file:
-                if 'raw_adjacencies_data' not in st.session_state:
-                    with st.spinner("Loading adjacencies data..."):
-                        st.session_state.raw_adjacencies_data = load_adjacencies_data(ffl_adj_file)
-        else:
-            st.info("adjacencies.tsv: already loaded from edge weight")
-
-    # File upload based on selection
+    # File upload according to selection (Edge weights — placed before Additional Data)
+    st.markdown("##### Upload Edge Weights Data")
     edge_weights_data = None
     csi_data = None
     adjacencies_data = None
@@ -4143,88 +5177,130 @@ def main():
 
     if edge_weight_source == "CSI Data":
         csi_file = st.file_uploader(
-            "**Upload CSI Data (e.g., csi_results.csv)**", 
+            "**Upload CSI Data (e.g., csi_results.csv)**",
             type=['csv']
         )
         if csi_file:
-            csi_data = load_csi_data(csi_file)
+            csi_data, csi_has_repressor = load_csi_data(csi_file)
             edge_weights_data = csi_data
             st.write("CSI: connection specificity index. Please calculate using SCENIC CSI app.")
-
+            if csi_has_repressor:
+                st.warning(
+                    "⚠ **Detected repressor regulon (-)**: TF_(+) and TF_(-) were merged as the same TF by taking the **max** CSI "
+                    "(the strongest activator/repressor relationship is used). Hub analysis reflects the TF's overall regulator activity. "
+                    "To view activator/repressor separately, use SCENICcsi.py / SCENICviewer.py."
+                )
 
     elif edge_weight_source == "Adjacencies Data":
         adjacencies_file = st.file_uploader(
-            "**Upload Adjacencies Data (e.g., adjacencies.tsv)**", 
+            "**Upload Adjacencies Data (e.g., adjacencies.tsv)**",
             type=['tsv']
         )
 
         if adjacencies_file:
-            # Check if file has changed
             file_content = adjacencies_file.getvalue()
             content_hash = hashlib.md5(file_content).hexdigest()
-            
+
             if 'adjacencies_hash' not in st.session_state or st.session_state.adjacencies_hash != content_hash:
                 with st.spinner('Processing adjacencies file (this may take a while)...'):
-                    # Save both loaded and normalized data to session state
                     raw_adjacencies_data = load_adjacencies_data(adjacencies_file)
-                    
-                    # Additional spinner for normalization processing
                     with st.spinner('Normalizing adjacencies importance scores...'):
                         st.session_state.normalized_adjacencies_data = normalize_adjacency_importance(raw_adjacencies_data)
-                    
-                    # Also save original data if needed
                     st.session_state.raw_adjacencies_data = raw_adjacencies_data
                     st.session_state.adjacencies_hash = content_hash
                     st.info(f"Processed and normalized adjacencies data with hash: {content_hash[:8]}")
-            
-            # Use cached data
+
             adjacencies_data = st.session_state.normalized_adjacencies_data
             edge_weights_data = adjacencies_data
             st.info("Adjacencies importance scores have been log10-normalized and scaled to 0-1 range.")
-
 
     else:  # Equal Weights
         use_equal_weights = True
         edge_weights_data = defaultdict(dict)
         st.info("Using equal weights for all edges (no weight data needed).")
 
+    # Additional data upload for Advanced Analysis
+    st.markdown("##### Upload Additional Data (Optional - for Advanced Analysis)")
+    adv_col1, adv_col2, adv_col3 = st.columns(3)
+    with adv_col1:
+        aucell_file = st.file_uploader(
+            "AUC_per_cell.txt or scenic.loom",
+            type=['tsv', 'csv', 'txt', 'loom'],
+            help=("Supported formats: TSV/CSV (rows=regulon e.g., Klf6(+), columns=cellbarcode, orientation auto-detected) "
+                  "or .loom (pySCENIC output; extracts the AUCell matrix and cell metadata together)"),
+            key="aucell_file_upload"
+        )
+        if aucell_file is None:
+            _server_loom = server_file_tree_browser(
+                label="Or select a loom from the server (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".loom",),
+                key_prefix="sn2_loom", multiple=False)
+            if _server_loom:
+                aucell_file = ServerUploadedFile(_server_loom)
+    with adv_col2:
+        cell_meta_file = st.file_uploader(
+            "cell_metadata.tsv (optional when using .loom)",
+            type=['tsv', 'csv', 'txt'],
+            help='Cell metadata. Column 1 = cellbarcode, plus a group column. Optional when using .loom, since built-in metadata is auto-extracted in that case.',
+            key="cell_meta_file_upload"
+        )
+    with adv_col3:
+        # If Adjacencies has already been **actually loaded** as the edge weight, show an info message instead of an uploader
+        adj_already_loaded = (
+            edge_weight_source == "Adjacencies Data"
+            and st.session_state.get('raw_adjacencies_data') is not None
+        )
+        if adj_already_loaded:
+            st.info("adjacencies.tsv: already loaded from edge weight data (reused for FFL as well)")
+        else:
+            ffl_adj_file = st.file_uploader(
+                "adjacencies.tsv (TF→target importance)",
+                type=['tsv'],
+                help='SCENIC output adjacencies.tsv. Used to sort Top Targets by importance score in FFL detection.'
+                     ' If Adjacencies Data was chosen as the edge weight, that takes priority and this upload is not needed.',
+                key="ffl_adj_file_upload"
+            )
+            if ffl_adj_file and 'raw_adjacencies_data' not in st.session_state:
+                with st.spinner("Loading adjacencies data..."):
+                    st.session_state.raw_adjacencies_data = load_adjacencies_data(ffl_adj_file)
 
-    # Filtering selection (only shown when data is loaded)
+
+    # Show filtering choices only if data has been loaded
     if (edge_weight_source in ["CSI Data", "Adjacencies Data"] and edge_weights_data is not None) or use_equal_weights:
-        
+
         use_rank_based = st.checkbox(
-            "Use rank-based weighting", 
+            "Use rank-based weighting",
             value=False,
             help="Convert all edge weights to ranks (1=highest, 0=lowest)"
         )
 
         if use_rank_based:
-            # Rank-based conversion sub-options
+            # Sub-options for rank-based conversion
             rank_ties = st.radio(
                 "Rank calculation method:",
                 ["Same score = Same rank", "All ranks unique (continuous)"],
                 help="Choose how to handle identical scores"
             )
-            
+
             use_ties = rank_ties == "Same score = Same rank"
-            
-            # Calculate hash key (based on input data and settings)
+
+            # Compute a hash key (based on input data and settings)
             edge_data_hash = hashlib.md5(str(edge_weights_data).encode()).hexdigest()
             rank_config_hash = f"{edge_data_hash}_{use_ties}"
-            
-            # Check if cache key exists in session state
-            if ('rank_based_data' not in st.session_state or 
+
+            # Check whether a cache key already exists in session state
+            if ('rank_based_data' not in st.session_state or
                 st.session_state.get('rank_config_hash', '') != rank_config_hash):
-                
-                # Execute conversion if no cache exists
+
+                # Run the conversion if not cached
                 with st.spinner('Converting edge weights to rank-based...'):
-                    # Convert using cached function
+                    # Convert using the cached function
                     ranked_data = convert_to_rank_based(edge_weights_data, use_ties=use_ties)
-                    
+
                     # Save to session state
                     st.session_state.rank_based_data = ranked_data
                     st.session_state.rank_config_hash = rank_config_hash
-                    
+
                 if use_ties:
                     st.info("Edge weights converted to rank-based with identical scores getting the same rank.")
                 else:
@@ -4235,24 +5311,24 @@ def main():
                     st.info("Using cached rank-based weights (same scores = same rank).")
                 else:
                     st.info("Using cached continuous rank-based weights.")
-            
-            # Use converted data from session state
+
+            # Use the converted data from session state
             edge_weights_data = st.session_state.rank_based_data
-            
+
             if edge_weight_source == "CSI Data":
                 csi_data = edge_weights_data
             elif edge_weight_source == "Adjacencies Data":
                 adjacencies_data = edge_weights_data
 
         st.subheader("Edge Filtering Options")
-        
+
         # Whether to apply filtering
         apply_filtering = st.checkbox(
-            "Apply filtering to edges", 
+            "Apply filtering to edges",
             value=False,
             help="Filter network edges based on weight or count"
         )
-        
+
         if apply_filtering:
             # Filtering settings
             with st.expander("Filtering Settings", expanded=True):
@@ -4262,10 +5338,10 @@ def main():
                     key="filtering_method_radio",
                     help="Choose how to filter TFs"
                 )
-                
+
                 if filtering_method == "Weight Threshold":
                     weight_threshold = st.slider(
-                        f"{edge_weight_source.split()[0]} Threshold", 
+                        f"{edge_weight_source.split()[0]} Threshold",
                         min_value= 0.0,
                         max_value= 1.0,
                         value = 0.1,
@@ -4273,7 +5349,7 @@ def main():
                     )
 
                     fig, ax = plt.subplots()
-                    ax.hist(edge_weights_data, bins=20, edgecolor='black', alpha=0.7)     
+                    ax.hist(edge_weights_data, bins=20, edgecolor='black', alpha=0.7)
                     if edge_weight_source == "CSI Data":
                         visualize_single_distribution(
                             data=edge_weights_data,
@@ -4289,57 +5365,57 @@ def main():
                 else:
                     max_tfs = st.slider("Max TFs per level", 1, 50, 20)
                     weight_threshold = None
-            
-            # Additional filtering options (sequential filtering)
+
+            # Additional filtering option (sequential filtering)
             apply_secondary_filter = st.checkbox(
-                "Apply secondary filtering", 
+                "Apply secondary filtering",
                 value=False,
                 help="Apply additional filtering using another data source"
             )
-            
+
             if apply_secondary_filter:
                 with st.expander("Secondary Filtering", expanded=True):
-                    # Select the other data source based on current selection
+                    # Choose the other data source based on the current one
                     if edge_weight_source == "CSI Data":
                         secondary_file = st.file_uploader(
-                            "**Upload Adjacencies Data for Secondary Filtering**", 
+                            "**Upload Adjacencies Data for Secondary Filtering**",
                             type=['tsv']
                         )
 
                         if secondary_file:
-                            # Check if file has changed
+                            # Check whether the file has changed
                             secondary_content = secondary_file.getvalue()
                             secondary_hash = hashlib.md5(secondary_content).hexdigest()
-                            
+
                             if 'secondary_hash' not in st.session_state or st.session_state.secondary_hash != secondary_hash:
                                 with st.spinner('Processing secondary adjacencies file...'):
-                                    # Save both loaded and normalized data to session state
+                                    # Store both the loaded and normalized data in session state
                                     raw_secondary_data = load_adjacencies_data(secondary_file)
-                                    
+
                                     with st.spinner('Normalizing secondary importance scores...'):
                                         st.session_state.normalized_secondary_data = normalize_adjacency_importance(raw_secondary_data)
-                                    
-                                    # Also save original data
+
+                                    # Also store the original data
                                     st.session_state.raw_secondary_data = raw_secondary_data
                                     st.session_state.secondary_hash = secondary_hash
                                     st.info("Adjacencies importance scores have been log10-normalized and scaled to 0-1 range.")
-                            
-                            # Use cached data
+
+                            # Use the cached data
                             secondary_data = st.session_state.normalized_secondary_data
-                            
+
                             secondary_threshold = st.slider(
-                                "Adjacencies Threshold", 
+                                "Adjacencies Threshold",
                                 0.0, 1.0, 0.1,
                                 help="Keep only relationships with Adjacencies score above this threshold"
                             )
-                            
+
                             # Filtering order
                             filter_order = st.radio(
                                 "Filtering Order",
                                 ["Filter by CSI, then by Adjacencies", "Filter by Adjacencies, then by CSI"],
                                 key="filter_order_radio"
                             )
-                            
+
                             if secondary_file:
                                 # Visualize score distributions
                                 if filter_order == "Filter by CSI, then by Adjacencies":
@@ -4351,10 +5427,10 @@ def main():
                                         primary_threshold,
                                         secondary_threshold
                                     )
-                                    
+
                                     # Apply sequential filtering
                                     edge_weights_data = filter_sequentially(
-                                        csi_data, 
+                                        csi_data,
                                         secondary_data,
                                         primary_threshold,
                                         secondary_threshold,
@@ -4369,41 +5445,43 @@ def main():
                                         weight_threshold if filtering_method == "Weight Threshold" else 0.0,
                                         secondary_threshold
                                     )
-                                    
+
                                     # Apply sequential filtering
                                     edge_weights_data = filter_sequentially(
-                                        csi_data, 
+                                        csi_data,
                                         secondary_data,
                                         secondary_threshold,
                                         weight_threshold if filtering_method == "Weight Threshold" else 0.0,
                                         primary_is_csi=False
                                     )
-                                
+
                                 st.info(f"Applied sequential filtering according to the selected order.")
-                                
-                    # When primarily using Adjacencies data
+
+                    # When using Adjacencies data as the primary source
                     elif edge_weight_source == "Adjacencies Data":
                         secondary_file = st.file_uploader(
-                            "**Upload CSI Data for Secondary Filtering**", 
+                            "**Upload CSI Data for Secondary Filtering**",
                             type=['csv']
                         )
                         if secondary_file:
-                            secondary_data = load_csi_data(secondary_file)
+                            secondary_data, sec_csi_has_repressor = load_csi_data(secondary_file)
                             st.write("CSI: connection specificity index.")
-                            
+                            if sec_csi_has_repressor:
+                                st.warning("⚠ Detected repressor regulon (-) in secondary CSI. CSI for the TF pair was merged by taking the max.")
+
                             secondary_threshold = st.slider(
-                                "CSI Threshold", 
+                                "CSI Threshold",
                                 0.0, 1.0, 0.3,
                                 help="Keep only relationships with CSI score above this threshold"
                             )
-                            
+
                             # Filtering order
                             filter_order = st.radio(
                                 "Filtering Order",
                                 ["Filter by Adjacencies, then by CSI", "Filter by CSI, then by Adjacencies"],
                                 key="filter_order_radio"
                             )
-                            
+
                             if secondary_file:
                                 # Visualize score distributions
                                 if filter_order == "Filter by Adjacencies, then by CSI":
@@ -4415,10 +5493,10 @@ def main():
                                         secondary_threshold,
                                         primary_threshold
                                     )
-                                    
+
                                     # Apply sequential filtering
                                     edge_weights_data = filter_sequentially(
-                                        secondary_data, 
+                                        secondary_data,
                                         adjacencies_data,
                                         secondary_threshold,
                                         primary_threshold,
@@ -4433,16 +5511,16 @@ def main():
                                         secondary_threshold,
                                         weight_threshold if filtering_method == "Weight Threshold" else 0.0
                                     )
-                                    
+
                                     # Apply sequential filtering
                                     edge_weights_data = filter_sequentially(
-                                        secondary_data, 
+                                        secondary_data,
                                         adjacencies_data,
                                         secondary_threshold,
                                         weight_threshold if filtering_method == "Weight Threshold" else 0.0,
                                         primary_is_csi=False
                                     )
-                                
+
                                 st.info(f"Applied sequential filtering according to the selected order.")
         else:
             # Default values when no filtering is applied
@@ -4450,8 +5528,8 @@ def main():
             max_tfs = None
 
 
-    # 2. Fix data loading conditions
-    # Fix the condition to verify required files have been uploaded
+    # 2. Corrected data-loading condition
+    # Fixed the condition that checks whether required files have been uploaded
     required_files_uploaded = regulon_file and (
         (edge_weight_source == "CSI Data" and csi_file) or
         (edge_weight_source == "Adjacencies Data" and adjacencies_file) or
@@ -4459,18 +5537,28 @@ def main():
         use_equal_weights
     )
 
-    
+
     if required_files_uploaded:
         # Load data
-        regulon_data, all_genes = load_regulon_data(regulon_file)
-        
-        # Automatically load TF list
+        regulon_data, all_genes, reg_has_repressor = load_regulon_data(regulon_file)
+        if reg_has_repressor:
+            st.warning(
+                "⚠ **Detected repressor regulon (-) in regulon data**: TF_(+) and TF_(-) were merged as the same TF, "
+                "with targets **combined by union**. Hub identification reflects the TF's overall regulator activity "
+                "including both activator/repressor function. To analyze activator/repressor separately, use "
+                "SCENICcsi.py / SCENICviewer.py."
+            )
+
+        # Automatically load the TF list
         all_tfs = load_tfs_list(regulon_file)
         # Determine species
         species = determine_species(regulon_file)
 
         # Get visualization settings
-        static_layout, interactive_layout, layout_scale, min_node_dist, hub_centric, color_hubs, enable_cleanup = add_visualization_settings(st)
+        (static_layout, interactive_layout, layout_scale, min_node_dist,
+         hub_centric, color_hubs, enable_cleanup, layout_kwargs) = add_visualization_settings(st)
+        # Store layout_kwargs in session_state (propagated to the visualize functions)
+        st.session_state['layout_kwargs'] = layout_kwargs
 
         # Other visualization parameters
         with st.expander("Additional Visualization Parameters", expanded=False):
@@ -4481,7 +5569,7 @@ def main():
                 node_size = st.slider("Node Size", 0.5, 2.0, 1.0)
             with col3:
                 node_alpha = st.slider("Node Alpha", 0.1, 1.0, 0.7)
-            
+
             col4, col5, col6 = st.columns(3)
             with col4:
                 edge_width = st.slider("Edge Width", 0.2, 2.0, 1.0)
@@ -4489,53 +5577,94 @@ def main():
                 edge_alpha = st.slider("Edge Alpha", 0.1, 1.0, 0.6)
             with col6:
                 viz_height = st.slider("Graph Height", 400, 1000, 800)
-            
+
             static_format = st.selectbox("Static network format to download", ["pdf", 'png'])
 
-        with st.form("input_groups and batch"):     
+        with st.form("input_groups and batch"):
             st.subheader("Basic Settings")
             col1, col2, col3 = st.columns(3)
             with col1:
-                target_gene = st.selectbox("Select TF of Interest/Target Gene", 
+                target_gene = st.selectbox("Select TF of Interest/Target Gene",
                                          sorted(list(all_genes)))
             with col2:
-                max_upstream = st.number_input("Max Upstream Level", 
+                max_upstream = st.number_input("Max Upstream Level",
                                              min_value=0, max_value=4, value=2)
             with col3:
-                max_downstream = st.number_input("Max Downstream Level", 
+                max_downstream = st.number_input("Max Downstream Level",
                                                min_value=0, max_value=4, value=2)
-            
-            # Network mode settings
+
+            # Network mode setting
             network_mode = st.checkbox(
                 "Enable Network Mode",
                 value=False,
                 help="If enabled, search both upstream and downstream connections for each TF"
             )
 
-            # Direct target display options
+            # Option to show direct targets
             show_direct_targets = st.checkbox(
                 "Show non-TF targets (downstream level 1 only)",
                 value=False,
                 help="If enabled, show all target genes (not just TFs) directly regulated by TF of interest"
             )
-            
+
+            # Show all intermediate relationships among discovered nodes (induced subgraph)
+            show_all_relationships = st.checkbox(
+                "Show all relationships among discovered nodes (induced subgraph)",
+                value=False,
+                help="OFF (default): edges traversed during BFS expansion only — matches legacy behavior. "
+                     "ON: also include all regulatory relationships among the discovered TFs (e.g., "
+                     "between two upstream regulators). Useful for comprehensive view but the network "
+                     "becomes denser. Filtering by edge weight threshold is recommended."
+            )
+
             # Filtering settings - Only show if not using sequential filtering
             if edge_weight_source != "Sequential (CSI + Adjacencies)":
                 st.subheader("Filtering Settings")
-                with st.expander("Edge Weight Filtering", expanded=True):
+                _weight_label = "CSI" if edge_weight_source == "CSI Data" else (
+                    "Adjacency" if edge_weight_source == "Adjacencies Data" else "Weight"
+                )
+                with st.expander(f"{_weight_label} Filtering", expanded=True):
                     filtering_method = st.radio(
                         "Filtering Method",
-                        options=["Weight Threshold", "Max TFs"],
+                        options=[f"{_weight_label} Threshold", "Max TFs"],
                         help="Choose how to filter TFs"
                     )
-                    
-                    if filtering_method == "Weight Threshold":
+
+                    if filtering_method == f"{_weight_label} Threshold":
                         weight_threshold = st.slider(
-                            "Weight Threshold", 
-                            0.0, 1.0, 0.0, 
+                            f"{_weight_label} Threshold",
+                            0.0, 1.0, 0.0,
                             help="Higher values keep only stronger connections (0-1 range)"
                         )
                         max_tfs = None
+
+                        # Distribution histogram (only when CSI/Adjacency data is available)
+                        if edge_weight_source in ["CSI Data", "Adjacencies Data"] and edge_weights_data:
+                            scores = []
+                            for tf1, targets in edge_weights_data.items():
+                                for tf2, sc in targets.items():
+                                    if tf1 != tf2 and sc > 0.0:
+                                        scores.append(sc)
+                            if scores:
+                                col_stat, col_plot = st.columns(2)
+                                with col_stat:
+                                    st.metric("Count", f"{len(scores)}")
+                                    st.metric("Mean", f"{np.mean(scores):.4f}")
+                                    st.metric("Median", f"{np.median(scores):.4f}")
+                                    st.metric("Min", f"{np.min(scores):.4f}")
+                                    st.metric("Max", f"{np.max(scores):.4f}")
+                                    st.metric("Std Dev", f"{np.std(scores):.4f}")
+                                with col_plot:
+                                    fig_dist, ax_dist = plt.subplots()
+                                    ax_dist.hist(scores, bins=20, edgecolor='black', alpha=0.7)
+                                    ax_dist.axvline(x=weight_threshold, color='red', linestyle='--',
+                                                    label=f'Threshold: {weight_threshold}')
+                                    ax_dist.set_xlabel(_weight_label)
+                                    ax_dist.set_ylabel("Frequency")
+                                    ax_dist.set_title(f"Distribution of {_weight_label} Scores")
+                                    ax_dist.legend()
+                                    st.pyplot(fig_dist)
+                                    plt.close(fig_dist)
                     else:
                         max_tfs = st.slider("Max TFs per level", 1, 50, 20)
                         weight_threshold = None
@@ -4550,6 +5679,9 @@ def main():
             # ChIP-Atlas settings
             chip_atlas_options = add_chip_atlas_options(st, species)
 
+            # UniBind settings
+            unibind_options = add_unibind_options(st, species)
+
             # STRING-db settings
             string_db_options = add_string_db_options(st, species)
 
@@ -4559,14 +5691,14 @@ def main():
             with st.expander("PPI Extension Settings", expanded=False):
                 ppi_options = {
                     "enable": st.checkbox(
-                        "Extend network with STRING-db PPI data", 
-                        help='Add transcription factors that interact with the target gene and include the target gene\'s target genes in their regulon'
+                        "Extend network with STRING-db PPI data",
+                        help='Adds transcription factors that interact with the target gene and whose regulon (target genes) includes the target gene\'s targets'
                     ),
                     "score_threshold": st.slider(
-                        "PPI Score Threshold", 
-                        min_value=0.0, 
-                        max_value=1.0, 
-                        value=0.4, 
+                        "PPI Score Threshold",
+                        min_value=0.0,
+                        max_value=1.0,
+                        value=0.4,
                         step=0.1
                     )
                 }
@@ -4587,7 +5719,7 @@ def main():
                     "Weighted Bottleneck Nodes": "bottleneck_hub",
                     "Common Weighted Hubs": "common_hub"
                 }
-                
+
                 col1, col2 = st.columns(2)
                 with col1:
                     selected_hub_method = st.selectbox(
@@ -4596,14 +5728,14 @@ def main():
                         index=list(hub_methods.keys()).index("Common Weighted Hubs"),
                         help="Choose method to identify hub nodes for visualization"
                     )
-                    
+
                     top_n = st.number_input(
                         "Number of top nodes (for centrality-based methods)",
                         min_value=1,
                         max_value=20,
                         value=5
                     )
-                
+
                 with col2:
                     percentile_threshold = st.slider(
                         "Percentile threshold (for hub-based methods)",
@@ -4612,9 +5744,9 @@ def main():
                         value=90,
                         help="Nodes above this percentile will be considered as hubs"
                     )
-                    
 
-            # Yellow Submit button style
+
+            # Yellow style for the Submit button
             st.markdown("""
                 <style>
                 div.stFormSubmitButton > button {
@@ -4629,24 +5761,31 @@ def main():
                 }
                 </style>
                 """, unsafe_allow_html=True)
-            
+
             submitted = st.form_submit_button("Submit")
-            
+
             if submitted:
                 st.session_state.network_analyzed = False  # Reset analysis state when form is submitted
-        
+
         st.markdown("#### To change options, you need to press submit everytime.")
-        
-        # Initial visualization settings if not already analyzed
-        if not st.session_state.network_analyzed:
-            static_layout = "spring"
-            interactive_layout = "static_spring"
+
+        # Fallback for initial viz parameters (default only for variables not set within the form)
+        # NOTE: static_layout / interactive_layout / layout_scale / min_node_dist /
+        # hub_centric / color_hubs are already retrieved above via add_visualization_settings(),
+        # so they are not overwritten here (avoids a bug that would clobber the user's choices).
+        if 'font_size' not in locals():
             font_size = 12
+        if 'node_size' not in locals():
             node_size = 1.0
+        if 'node_alpha' not in locals():
             node_alpha = 0.7
+        if 'edge_width' not in locals():
             edge_width = 1.0
+        if 'edge_alpha' not in locals():
             edge_alpha = 0.6
+        if 'viz_height' not in locals():
             viz_height = 800
+        if 'static_format' not in locals():
             static_format = "pdf"
 
         # Analysis and Visualization
@@ -4655,41 +5794,43 @@ def main():
                 # Only perform network analysis if not already done
                 with st.spinner('Analyzing network...'):
                     # Build network
-                    tf_network, regulators_by_level = build_expanded_tf_network(
+                    tf_network, regulators_by_level, node_classification = build_expanded_tf_network(
                         regulon_data, edge_weights_data, all_tfs,
                         target_gene, max_upstream, max_downstream,
                         network_mode, use_equal_weights, weight_threshold, max_tfs,
-                        show_direct_targets
+                        show_direct_targets,
+                        show_all_relationships=show_all_relationships,
                     )
-        
+                    st.session_state.node_classification = node_classification
+
                     # Apply filters - use the renamed function
                     filtered_network = filter_network_by_weights(tf_network, weight_threshold)
 
                     # For sequential filtering, display some statistics
                     if edge_weight_source == "Sequential (CSI + Adjacencies)" and csi_data and adjacencies_data:
                         st.subheader("Sequential Filtering Statistics")
-                        
+
                         # Calculate statistics
                         total_possible_relationships = 0
                         total_csi_relationships = 0
                         total_final_relationships = 0
-                        
+
                         all_tfs = set(list(csi_data.keys()) + list(adjacencies_data.keys()))
                         for tf1 in all_tfs:
                             for tf2 in all_tfs:
                                 if tf1 != tf2:
                                     total_possible_relationships += 1
-                                    
+
                                     # Count relationships passing CSI threshold
                                     csi_score = csi_data.get(tf1, {}).get(tf2, 0.0)
                                     if csi_score >= csi_threshold:
                                         total_csi_relationships += 1
-                                        
+
                                         # Count relationships passing both filters
                                         importance = adjacencies_data.get(tf1, {}).get(tf2, 0.0)
                                         if importance >= importance_threshold:
                                             total_final_relationships += 1
-                        
+
                         # Display statistics
                         col1, col2, col3 = st.columns(3)
                         with col1:
@@ -4700,7 +5841,7 @@ def main():
                         with col3:
                             st.metric("Passed Both Filters", total_final_relationships)
                             st.metric("% Passed Both", f"{total_final_relationships / total_possible_relationships * 100:.1f}%")
-                        
+
                         st.info(f"Sequential filtering reduced relationships by {100 - (total_final_relationships / total_possible_relationships * 100):.1f}%")
 
                     # Initialize ppi_tfs as empty list
@@ -4716,12 +5857,12 @@ def main():
                         if string_data:
                             filtered_network, ppi_edges, ppi_tfs = extend_network_with_ppi(
                                 filtered_network,
-                                target_gene, 
-                                regulon_data, 
+                                target_gene,
+                                regulon_data,
                                 string_data,
                                 ppi_options["score_threshold"]
                             )
-                    
+
                     # Apply additional filters if enabled
                     if trrust_options["enable"]:
                         trrust_data = load_trrust_data(species)
@@ -4731,7 +5872,7 @@ def main():
                             trrust_options["min_pmid_count"]
                         )
                         show_trrust_stats(st, tf_network, filtered_network, removed_edges, trrust_data)
-                    
+
                     if chip_atlas_options["enable"]:
                         network_tfs = [node for node in filtered_network.nodes() if node in regulon_data]
                         chip_data = get_network_chip_data(network_tfs, species, chip_atlas_options["distance"])
@@ -4740,7 +5881,22 @@ def main():
                             chip_atlas_options["min_score"]
                         )
                         show_chip_atlas_stats(st, tf_network, filtered_network, removed_edges, chip_data)
-                    
+
+                    if unibind_options["enable"]:
+                        if not unibind_options["sub_sources"]:
+                            st.warning("UniBind filtering enabled but no collection/"
+                                       "species source selected — skipping.")
+                        else:
+                            filtered_network, removed_edges = filter_network_by_unibind(
+                                filtered_network, regulon_data, species,
+                                unibind_options["sub_sources"],
+                                unibind_options["combine"],
+                                unibind_options["window_kb"],
+                                unibind_options["min_support"],
+                            )
+                            show_unibind_stats(st, tf_network, filtered_network,
+                                               removed_edges, unibind_options)
+
                     if string_db_options["enable"]:
                         string_data = get_string_interactions(
                             list(filtered_network.nodes()),
@@ -4754,15 +5910,15 @@ def main():
                             )
                             show_string_db_stats(st, tf_network, filtered_network, removed_edges, string_data)
 
-                    # Conditionally execute network cleanup
+                    # Run network cleanup conditionally
                     if enable_cleanup:
                         filtered_network, disconnected_edges = cleanup_network(filtered_network, target_gene)
-                                        
+
                     # Network analysis if enough nodes
                     if filtered_network.number_of_nodes() >= 2:
                         st.markdown("---")
                         st.subheader("Network Analysis Results")
-                        
+
                         # Calculate centrality measures
                         weighted_degree, weighted_between, weighted_pagerank, weighted_eigenvector = \
                             calculate_weighted_centrality(filtered_network, use_equal_weights)
@@ -4778,6 +5934,8 @@ def main():
                         col1, col2 = st.columns(2)
 
                         with col1:
+
+
                             st.write("**Top Weighted Degree Centrality Nodes:**")
                             for node, value in sorted(weighted_degree.items(),
                                                     key=lambda x: x[1],
@@ -4806,8 +5964,8 @@ def main():
                         # HITS & In/Out Degree Analysis
                         st.write("### HITS Analysis (Hubs & Authorities)")
                         st.caption(
-                            "HITS Authority: Nodes pointed to by many hubs (master regulator candidates). "
-                            "HITS Hub: Nodes that point to many authorities (connector TF candidates)."
+                            "HITS Authority: nodes pointed to by many hubs (candidate master regulators). "
+                            "HITS Hub: nodes pointing to many authorities (candidate connector TFs)."
                         )
                         col1, col2 = st.columns(2)
                         with col1:
@@ -4826,7 +5984,7 @@ def main():
                         st.write("### In/Out Degree Analysis")
                         st.caption(
                             "Out-Degree: TFs that regulate many targets (regulatory activity). "
-                            "In-Degree: Nodes regulated by many TFs (regulated target)."
+                            "In-Degree: nodes regulated by many TFs (regulated target)."
                         )
                         col1, col2 = st.columns(2)
                         with col1:
@@ -4878,12 +6036,12 @@ def main():
                             n=top_n, percentile=percentile_threshold,
                             extended_data=extended_data
                         )
-                        
+
                         # Display selected hubs for visualization
                         st.write("\n### Selected Hubs for Visualization")
                         st.write(f"**Method: {selected_hub_method}**")
                         st.write(', '.join(sorted(hub_nodes_for_viz)))
-                        
+
                         # Store results in session state
                         st.session_state.filtered_network = filtered_network
                         st.session_state.regulators_by_level = regulators_by_level
@@ -4897,8 +6055,9 @@ def main():
             # Visualization code (runs on both initial analysis and layout changes)
             if st.session_state.filtered_network.number_of_edges() > 0:
                 st.subheader("Network Visualization")
-                
+
                 # Visualization calls
+                _node_cls = st.session_state.get('node_classification')
                 visualize_static_network(
                     tf_network=st.session_state.filtered_network,
                     regulators_by_level=st.session_state.regulators_by_level,
@@ -4914,9 +6073,10 @@ def main():
                     edge_alpha=edge_alpha,
                     layout_type=static_layout,
                     layout_scale=layout_scale,
-                    min_node_dist=min_node_dist
+                    min_node_dist=min_node_dist,
+                    node_classification=_node_cls,
                 )
-                
+
                 create_interactive_network(
                     st.session_state.filtered_network,
                     st.session_state.regulators_by_level,
@@ -4929,9 +6089,10 @@ def main():
                     layout_type=interactive_layout,
                     hub_centric=hub_centric,
                     color_hubs=color_hubs,
-                    hubs=st.session_state.hub_nodes_for_viz
+                    hubs=st.session_state.hub_nodes_for_viz,
+                    node_classification=_node_cls
                 )
-                
+
                 # Save buttons
                 add_save_buttons_to_main(
                     st=st,
@@ -4949,7 +6110,8 @@ def main():
                     hub_centric=hub_centric,
                     hubs=st.session_state.hub_nodes_for_viz,
                     node_alpha=node_alpha,
-                    edge_alpha=edge_alpha
+                    edge_alpha=edge_alpha,
+                    node_classification=_node_cls,
                 )
                 # ============================================================
                 # Advanced Analysis Tabs (computed on demand via st.fragment)
@@ -5019,9 +6181,13 @@ def main():
                             fig, ax = plt.subplots(1, 1, figsize=(10, 8))
 
                             undirected = fn.to_undirected()
-                            pos = nx.spring_layout(undirected, weight='weight', seed=42, k=2.0)
+                            pos = get_network_layout(
+                                fn, layout_type=static_layout,
+                                target_gene=target_gene,
+                                scale=layout_scale, min_dist=min_node_dist,
+                            )
 
-                            # Discrete color palette (max 20 colors, minimizing overlap)
+                            # Discrete color palette (up to 20 colors, low collision risk)
                             base_colors = (
                                 list(plt.cm.tab20.colors[:min(n_communities, 20)])
                                 if n_communities <= 20
@@ -5044,6 +6210,7 @@ def main():
                             ax.set_title(f"Community Detection ({comm_method}, resolution={comm_resolution})")
                             ax.axis('off')
                             st.pyplot(fig)
+                            _fig_download_buttons(fig, f"community_{comm_method}_res{comm_resolution}", "dl_community")
                             plt.close(fig)
 
                             # Store in session state
@@ -5110,6 +6277,7 @@ def main():
                                 ax.invert_yaxis()
                                 plt.tight_layout()
                                 st.pyplot(fig)
+                                _fig_download_buttons(fig, "ffl_tf_participation", "dl_ffl_tf")
                                 plt.close(fig)
 
                     ffl_fragment()
@@ -5121,14 +6289,73 @@ def main():
                         st.write("#### AUCell Score Integration")
                         st.write("Overlay differential regulon activity scores on the network nodes.")
 
-                        if aucell_file is None or cell_meta_file is None:
-                            st.info("AUCell matrix and cell metadata files are required. "
-                                    "Upload them in the sidebar above.")
+                        if aucell_file is None:
+                            st.info("AUCell matrix file (TSV/CSV/loom) is required. Upload it above.")
                             return
 
-                        # Load data
-                        auc_mtx = load_aucell_data(aucell_file)
-                        cell_meta = load_cell_metadata(cell_meta_file)
+                        # Load data — for the loom case, metadata is extracted at the same time
+                        fname = getattr(aucell_file, 'name', '')
+                        aucell_file.seek(0)
+                        head = aucell_file.read(8); aucell_file.seek(0)
+                        is_loom = fname.lower().endswith('.loom') or head == b'\x89HDF\r\n\x1a\n'
+                        cell_meta = None
+                        if is_loom:
+                            auc_mtx, cell_meta_from_loom = load_aucell_from_loom(aucell_file)
+                            if cell_meta_file is not None:
+                                cell_meta = load_cell_metadata(cell_meta_file)
+                                st.success("✅ .loom + external metadata (external takes priority)")
+                            elif cell_meta_from_loom is not None and not cell_meta_from_loom.empty:
+                                cell_meta = cell_meta_from_loom
+                                st.success(
+                                    f"✅ Using cell metadata embedded in the .loom "
+                                    f"({cell_meta.shape[1]} columns: {', '.join(cell_meta.columns[:8])}{'...' if len(cell_meta.columns) > 8 else ''})"
+                                )
+                        else:
+                            auc_mtx = load_aucell_data(aucell_file)
+                            if cell_meta_file is not None:
+                                cell_meta = load_cell_metadata(cell_meta_file)
+
+                        # No cell_meta -> parse group from cellbarcode
+                        if cell_meta is None:
+                            st.warning(
+                                "Cell metadata not found. Either extract the group from the cellbarcode, "
+                                "or upload an external metadata file."
+                            )
+                            with st.expander("🔧 Extract group from cellbarcode", expanded=True):
+                                st.caption(f"First cellbarcode example: `{auc_mtx.index[0]}`")
+                                bc_strategy = st.radio(
+                                    "Strategy",
+                                    ['auto', 'first_n', 'last_n_strip', 'regex'],
+                                    index=0,
+                                    help=("auto: strip the barcode portion (_AAAGCT...-1) to get the sample prefix. "
+                                          "first_n: split on separator and take the first N parts. "
+                                          "last_n_strip: drop the last N parts. regex: custom regex (group(1))"),
+                                    key="single_bc_strategy",
+                                )
+                                bc_sep = '_'; bc_n = 1; bc_regex = ''
+                                if bc_strategy in ('first_n', 'last_n_strip'):
+                                    bcc1, bcc2 = st.columns(2)
+                                    with bcc1:
+                                        bc_sep = st.text_input("Separator", value='_', key="single_bc_sep")
+                                    with bcc2:
+                                        bc_n = st.number_input("N parts", min_value=1, max_value=10, value=1, key="single_bc_n")
+                                elif bc_strategy == 'regex':
+                                    bc_regex = st.text_input(
+                                        "Regex (uses group(1))",
+                                        value=r'^([^_]+_[^_]+)_',
+                                        key="single_bc_regex",
+                                    )
+                                cell_meta = derive_metadata_from_barcodes(
+                                    list(auc_mtx.index),
+                                    strategy=bc_strategy,
+                                    separator=bc_sep,
+                                    n_parts=int(bc_n),
+                                    custom_regex=bc_regex,
+                                )
+                                counts = cell_meta['sample'].value_counts()
+                                st.write(f"**Detected {len(counts)} groups**:")
+                                st.dataframe(counts.rename('cell count').to_frame(),
+                                             use_container_width=True, height=min(300, 50 + len(counts) * 35))
 
                         st.write(f"AUCell matrix: {auc_mtx.shape[0]} cells × {auc_mtx.shape[1]} regulons")
                         st.write(f"Cell metadata: {cell_meta.shape[0]} cells × {cell_meta.shape[1]} columns")
@@ -5174,19 +6401,43 @@ def main():
                             display_df['padj'] = display_df['padj'].map('{:.2e}'.format)
                             st.dataframe(display_df, use_container_width=True)
 
-                            # Map regulon names to TF names in network
+                            # Map regulon names to TF names in network (exact + case-insensitive fallback)
+                            network_nodes = set(fn.nodes())
+                            network_nodes_lower = {n.lower(): n for n in network_nodes}
                             diff_map = {}
+                            unmatched_samples = []
                             for _, row in diff_df.iterrows():
                                 tf_name = extract_tf_from_regulon(row['regulon'])
-                                if tf_name in fn.nodes():
-                                    diff_map[tf_name] = {
-                                        'log2FC': row['log2FC'],
-                                        'padj': row['padj'],
-                                        'direction': row['direction']
-                                    }
+                                if tf_name in network_nodes:
+                                    matched = tf_name
+                                elif tf_name.lower() in network_nodes_lower:
+                                    matched = network_nodes_lower[tf_name.lower()]
+                                else:
+                                    if len(unmatched_samples) < 10:
+                                        unmatched_samples.append((row['regulon'], tf_name))
+                                    continue
+                                diff_map[matched] = {
+                                    'log2FC': row['log2FC'],
+                                    'padj': row['padj'],
+                                    'direction': row['direction']
+                                }
 
                             if not diff_map:
                                 st.warning("No regulons matched network TF nodes.")
+                                # Diagnostic
+                                with st.expander("🔍 Diagnostic: what didn't match", expanded=True):
+                                    st.write(f"**Network nodes** ({len(network_nodes)}, sample 20): "
+                                             f"{sorted(list(network_nodes))[:20]}")
+                                    sample_regulons = diff_df['regulon'].head(20).tolist()
+                                    st.write(f"**AUCell regulons** ({len(diff_df)}, sample 20): {sample_regulons}")
+                                    st.write(f"**Extracted TF names from regulons (sample 20)**: "
+                                             f"{[extract_tf_from_regulon(r) for r in sample_regulons]}")
+                                    st.markdown(
+                                        "**Possible causes**:\n"
+                                        "- Mismatch between regulon names and network node names (case, abbreviations)\n"
+                                        "- The AUCell file is from a different species\n"
+                                        "- The network contains only the target gene and no TFs (e.g. a multi-target network)"
+                                    )
                                 return
 
                             st.write(f"##### Network Overlay ({len(diff_map)} TFs matched)")
@@ -5194,7 +6445,11 @@ def main():
                             # Visualize network with AUCell overlay
                             fig, ax = plt.subplots(1, 1, figsize=(10, 8))
                             undirected = fn.to_undirected()
-                            pos = nx.spring_layout(undirected, weight='weight', seed=42, k=2.0)
+                            pos = get_network_layout(
+                                fn, layout_type=static_layout,
+                                target_gene=target_gene,
+                                scale=layout_scale, min_dist=min_node_dist,
+                            )
 
                             # Color by log2FC, size by -log10(padj)
                             node_colors = []
@@ -5238,6 +6493,7 @@ def main():
                                          f"Color: log2FC, Size: -log10(padj), * = padj < {padj_threshold}")
                             ax.axis('off')
                             st.pyplot(fig)
+                            _fig_download_buttons(fig, f"aucell_diff_{group2}_vs_{group1}", "dl_aucell_diff")
                             plt.close(fig)
 
                             # Store results
@@ -5348,13 +6604,18 @@ def main():
                                 ax.invert_yaxis()
                                 plt.tight_layout()
                                 st.pyplot(fig)
+                                _fig_download_buttons(fig, "tf_family_distribution", "dl_tf_family_dist")
                                 plt.close(fig)
 
                             # Network colored by family
                             st.write("##### Network Colored by TF Family")
                             fig, ax = plt.subplots(1, 1, figsize=(10, 8))
                             undirected = fn.to_undirected()
-                            pos = nx.spring_layout(undirected, weight='weight', seed=42, k=2.0)
+                            pos = get_network_layout(
+                                fn, layout_type=static_layout,
+                                target_gene=target_gene,
+                                scale=layout_scale, min_dist=min_node_dist,
+                            )
 
                             node_colors_fam = [family_colors.get(annotations.get(n, 'Other/Unknown'), '#999999')
                                                for n in fn.nodes()]
@@ -5377,6 +6638,7 @@ def main():
                             ax.axis('off')
                             plt.tight_layout()
                             st.pyplot(fig)
+                            _fig_download_buttons(fig, "tf_family_network", "dl_tf_family_net")
                             plt.close(fig)
 
                             # Store annotations
@@ -5389,39 +6651,39 @@ def main():
                     @st.fragment
                     def causal_fragment():
                         st.write("#### Causal Network Inference")
-                        st.warning("**Note: This analysis may require very long computation time depending on the number of TFs and cells.**"
-                                   " The PC algorithm in particular can take minutes to tens of minutes when the number of TFs is large (>50).")
-                        st.write("Detect indirect edges using partial correlation, "
-                                 "and estimate causal directions with the PC algorithm.")
+                        st.warning("**Note: this analysis can take a very long time depending on the number of TFs and cells.**"
+                                   " In particular, the PC algorithm can take several minutes to tens of minutes when the number of TFs is large (>50).")
+                        st.write("Detects indirect edges using partial correlation, and "
+                                 "estimates the causal direction using the PC algorithm.")
 
                         if aucell_file is None:
-                            st.info("AUCell matrix (AUC_per_cell.txt) upload is required.")
+                            st.info("An AUCell matrix (AUC_per_cell.txt) upload is required.")
                             return
 
                         fn = st.session_state.filtered_network
                         if fn is None or fn.number_of_nodes() < 3:
-                            st.warning("Network is too small (at least 3 nodes required).")
+                            st.warning("The network is too small (at least 3 nodes are required).")
                             return
 
                         causal_col1, causal_col2 = st.columns(2)
                         with causal_col1:
                             run_partial = st.checkbox("Partial Correlation Analysis", value=True,
                                                       key="causal_partial_check",
-                                                      help="Estimate partial correlations using Graphical Lasso to identify indirect edges")
+                                                      help="Estimates partial correlations with Graphical Lasso to identify indirect edges")
                         with causal_col2:
                             run_pc = st.checkbox("PC Algorithm (causal direction)", value=False,
                                                   key="causal_pc_check",
-                                                  help="Estimate causal direction of edges using conditional independence tests")
+                                                  help="Estimates the causal direction of edges via conditional independence testing")
 
                         causal_opt1, causal_opt2 = st.columns(2)
                         with causal_opt1:
                             pc_alpha = st.slider("PC algorithm alpha (significance level)", 0.01, 0.5, 0.2, 0.01,
                                                  key="causal_alpha_slider",
-                                                 help="Significance level for PC algorithm. Set higher when there are many TFs (0.1-0.3 recommended). Too low may remove all edges.")
+                                                 help="Significance level for the PC algorithm. Set higher (0.1-0.3 recommended) when there are many TFs. Too low removes all edges.")
                         with causal_opt2:
-                            causal_max_tfs = st.slider("Max TF count", 10, 100, 50, 5,
+                            causal_max_tfs = st.slider("Max number of TFs", 10, 100, 50, 5,
                                                        key="causal_max_tfs",
-                                                       help="Upper limit of TFs for computation. Top TFs by variance are selected. Computation time increases exponentially with more TFs.")
+                                                       help="Upper limit on the number of TFs to include in the computation. Selects the top TFs by variance. More TFs increases computation time exponentially.")
 
                         if st.button("Run Causal Analysis", key="btn_causal"):
                             auc_mtx = load_aucell_data(aucell_file)
@@ -5451,13 +6713,13 @@ def main():
 
                                     # Validate existing edges
                                     st.write("##### Edge Validation")
-                                    st.write("Validating whether current network edges are supported by partial correlation:")
+                                    st.write("Checking whether current network edges are supported by partial correlation:")
                                     validation_df = validate_network_edges(fn, parcorr_df)
                                     if not validation_df.empty:
                                         n_direct = (validation_df['supported'] == 'Direct').sum()
                                         n_indirect = (validation_df['supported'] == 'Indirect/Spurious').sum()
-                                        st.write(f"- **Direct** (partial corr != 0): {n_direct} edges")
-                                        st.write(f"- **Indirect/Spurious** (partial corr ~ 0): {n_indirect} edges")
+                                        st.write(f"- **Direct** (partial correlation ≠ 0): {n_direct} edges")
+                                        st.write(f"- **Indirect/Spurious** (partial correlation ≈ 0): {n_indirect} edges")
 
                                         val_display = validation_df.copy()
                                         val_display['edge_weight'] = val_display['edge_weight'].map('{:.4f}'.format)
@@ -5467,7 +6729,11 @@ def main():
                                     # Visualization
                                     st.write("##### Partial Correlation Network")
                                     fig, ax = plt.subplots(1, 1, figsize=(10, 8))
-                                    pos = nx.spring_layout(fn.to_undirected(), weight='weight', seed=42, k=2.0)
+                                    pos = get_network_layout(
+                                        fn, layout_type=static_layout,
+                                        target_gene=target_gene,
+                                        scale=layout_scale, min_dist=min_node_dist,
+                                    )
 
                                     # Draw all nodes
                                     nx.draw_networkx_nodes(fn, pos, node_color='lightgray',
@@ -5510,17 +6776,18 @@ def main():
                                     ax.axis('off')
                                     plt.tight_layout()
                                     st.pyplot(fig)
+                                    _fig_download_buttons(fig, "partial_correlation_overlay", "dl_parcorr")
                                     plt.close(fig)
 
                             if run_pc:
                                 st.write("##### PC Algorithm (Causal Direction)")
-                                with st.spinner("Running PC algorithm (may take several minutes depending on TF count)..."):
+                                with st.spinner("Running PC algorithm (can take several minutes depending on TF count)..."):
                                     pc_df = run_pc_algorithm(auc_mtx, network_tfs, alpha=pc_alpha,
                                                              max_tfs=causal_max_tfs)
 
                                 if pc_df is None:
                                     st.warning("causal-learn is not installed. "
-                                               "Please install it with `pip install causal-learn`.")
+                                               "Install it with `pip install causal-learn`.")
                                 elif pc_df.empty:
                                     st.info("No edges were detected by the PC algorithm.")
                                 else:
@@ -5548,7 +6815,7 @@ def main():
                 st.info("Please upload CSI data file to start the analysis.")
             elif edge_weight_source == "Adjacencies Data" and not adjacencies_file:
                 st.info("Please upload Adjacencies data file to start the analysis.")
-            
+
             if not regulon_file:
                 st.info("Please also upload Regulon data file.")
 
