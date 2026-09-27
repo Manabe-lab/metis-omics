@@ -238,10 +238,9 @@ def run_callpeak(config, job_dir, save_dir, logger):
 
 
 def run_hmmratac(config, job_dir, save_dir, logger):
-    """Run macs3 hmmratac."""
+    """Run macs3 hmmratac -- each target file processed individually."""
     target_files = config["target_files"]
     hmmratac_args = config.get("hmmratac_args", [])
-    output_name = config.get("output_name", "HMMRATAC_output")
 
     update_status(job_dir, status="processing",
                   step="Running MACS3 HMMRATAC...",
@@ -252,53 +251,72 @@ def run_hmmratac(config, job_dir, save_dir, logger):
         if not os.path.isfile(fp):
             raise FileNotFoundError(f"Input not found: {fp}")
 
-    # Build command
-    cmd = ["macs3", "hmmratac",
-           "-i"] + target_files
-    cmd += ["-n", output_name, "--outdir", save_dir]
-    cmd += hmmratac_args
+    total = len(target_files)
+    all_output_files = []
+    total_peaks = 0
 
-    logger.info(f"Running: {' '.join(cmd)}")
-    update_status(job_dir, step="Running HMMRATAC (this may take a while)...",
-                  progress_pct=20)
+    for i, target_file in enumerate(target_files):
+        sample_name = os.path.splitext(os.path.basename(target_file))[0]
+        output_name = sample_name
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    logger.info(f"stdout: {result.stdout}")
-    logger.info(f"stderr: {result.stderr}")
+        update_status(job_dir,
+                      step=f"Running HMMRATAC ({i+1}/{total}): "
+                           f"{sample_name}...",
+                      progress_pct=10 + int(70 * i / total))
 
-    if result.returncode != 0:
-        raise RuntimeError(f"HMMRATAC failed: {result.stderr}")
+        if total > 1:
+            sample_dir = os.path.join(save_dir, sample_name)
+        else:
+            sample_dir = save_dir
+        os.makedirs(sample_dir, exist_ok=True)
 
-    # Collect output files
-    output_files = []
-    for fname in os.listdir(save_dir):
-        fp = os.path.join(save_dir, fname)
-        if os.path.isfile(fp):
-            output_files.append(fp)
+        cmd = ["macs3", "hmmratac", "-i", target_file]
+        cmd += ["-n", output_name, "--outdir", sample_dir]
+        cmd += hmmratac_args
 
-    # Count peaks from accessible_regions narrowPeak
-    peak_count = 0
-    peak_file = os.path.join(save_dir,
-                             f"{output_name}_accessible_regions.narrowPeak")
-    if os.path.isfile(peak_file):
-        peak_count = count_peaks_narrowpeak(peak_file)
+        logger.info(f"Running: {' '.join(cmd)}")
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        logger.info(f"stdout: {result.stdout}")
+        logger.info(f"stderr: {result.stderr}")
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"HMMRATAC failed for {sample_name}: {result.stderr}")
+
+        # Collect output files
+        for fname in os.listdir(sample_dir):
+            fp = os.path.join(sample_dir, fname)
+            if os.path.isfile(fp):
+                all_output_files.append(fp)
+
+        # Count peaks
+        peak_file = os.path.join(
+            sample_dir, f"{output_name}_accessible_regions.narrowPeak")
+        if os.path.isfile(peak_file):
+            pk = count_peaks_narrowpeak(peak_file)
+            total_peaks += pk
+            logger.info(f"Sample {sample_name}: {pk} accessible regions")
 
     # Create ZIP
-    zip_path = os.path.join(save_dir, f"{output_name}_results.zip")
+    zip_name = config.get("output_name", "HMMRATAC_output")
+    zip_path = os.path.join(save_dir, f"{zip_name}_results.zip")
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for fp in output_files:
+        for fp in all_output_files:
             if fp != zip_path:
-                zf.write(fp, os.path.basename(fp))
+                arcname = os.path.relpath(fp, save_dir)
+                zf.write(fp, arcname)
 
     update_status(job_dir, status="done",
-                  step=f"Complete: {peak_count} accessible regions detected",
+                  step=f"Complete: {total_peaks} accessible regions "
+                       f"({total} samples)",
                   progress_pct=100, finished_at=now_iso(),
-                  output_files=output_files,
+                  output_files=all_output_files,
                   zip_path=zip_path,
-                  peak_count=peak_count,
+                  peak_count=total_peaks,
                   macs3_stdout=result.stdout[-2000:] if result.stdout else "",
                   macs3_stderr=result.stderr[-2000:] if result.stderr else "")
-    logger.info(f"Done: {peak_count} accessible regions -> {save_dir}")
+    logger.info(f"Done: {total_peaks} accessible regions "
+                f"({total} samples) -> {save_dir}")
 
 
 def main(job_dir):

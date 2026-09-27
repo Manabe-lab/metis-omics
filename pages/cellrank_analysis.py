@@ -14,7 +14,9 @@ import os
 import io
 import tempfile
 import time
-from helper_func import clear_old_directories, clear_old_files
+from helper_func import (clear_old_directories, clear_old_files,
+                         server_file_tree_browser, ServerUploadedFile,
+                         server_save_file, SCALA_PF_ROOT)
 
 def clean_adata_metadata(adata):
     """
@@ -206,6 +208,14 @@ uploaded_h5ad = st.file_uploader(
     key="cellrank_h5ad_upload",
     help="h5ad file containing scVelo results, Scanpy analysis results, or pseudotime information"
 )
+
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="cra_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
@@ -860,6 +870,13 @@ if uploaded_h5ad is not None:
             file_name=output_filename,
             mime="application/octet-stream",
             type="primary"
+        )
+
+        server_save_file(
+            default_name=output_filename,
+            key_prefix="cra_save",
+            write_fn=lambda p: open(p, "wb").write(result_bytes),
+            last_dir_key="last_velocity_save",
         )
 
         st.info("""

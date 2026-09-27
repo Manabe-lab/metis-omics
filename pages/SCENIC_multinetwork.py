@@ -2112,6 +2112,7 @@ def show_string_db_stats(st, original_network, filtered_network, removed_edges, 
                 ax.set_title("Distribution of STRING Interaction Scores")
                 plt.tight_layout()
                 st.pyplot(fig)
+                _fig_download_buttons(fig, "string_score_distribution", "dl_string_score")
                 plt.close()
 
 
@@ -2875,7 +2876,8 @@ def analyze_csi_distribution(tf_network: nx.DiGraph):
     
     plt.tight_layout()
     st.pyplot(fig)
-    
+    _fig_download_buttons(fig, "csi_distribution", "dl_csi_dist")
+
     # Return basic statistics
     stats_dict = {
         "Mean": np.mean(edge_weights),
@@ -3676,13 +3678,13 @@ def get_hub_nodes(method: str, network: nx.DiGraph,
     weighted_degree, weighted_between, weighted_pagerank, weighted_eigenvector = centrality_data
     
     if method == "top_degree":
-        return set(sorted(weighted_degree.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_degree.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_pagerank":
-        return set(sorted(weighted_pagerank.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_pagerank.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_betweenness":
-        return set(sorted(weighted_between.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_between.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "top_eigenvector":
-        return set(sorted(weighted_eigenvector.items(), key=lambda x: x[1], reverse=True)[:n])
+        return {node for node, _ in sorted(weighted_eigenvector.items(), key=lambda x: x[1], reverse=True)[:n]}
     elif method == "degree_hub":
         return identify_hubs_weighted(network, weight_threshold=percentile/100)
     elif method == "bottleneck_hub":

@@ -283,7 +283,8 @@ with tab_monitor:
                     st.success("Generated loom file(s):")
                     for lm in s.get("looms", []):
                         st.markdown(f"- `{lm}`")
-                    st.caption("Can be used directly with SCALA / scVelo (metis' RNA velocity tools).")
+                    st.caption("Can be used directly with SCALA / scVelo "
+                               "(metis' RNA velocity tools).")
                 logs = sorted(Path(jd).glob("velocyto_*.log"))
                 if logs and st.button("Show velocyto log",
                                       key=f"vc_log_{name}"):
