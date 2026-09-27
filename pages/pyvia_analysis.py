@@ -17,7 +17,9 @@ import time
 import tempfile
 import io
 from pathlib import Path
-from helper_func import clear_old_directories, clear_old_files
+from helper_func import (clear_old_directories, clear_old_files,
+                         server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 st.set_page_config(page_title="PyVIA Analysis", page_icon="🌊", layout="wide")
 
@@ -148,6 +150,14 @@ uploaded_h5ad = st.file_uploader(
     key="pyvia_h5ad_upload",
     help="h5ad file such as a SCALA export, scVelo result, or Scanpy analysis result"
 )
+
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="pyvia_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("File uploaded")

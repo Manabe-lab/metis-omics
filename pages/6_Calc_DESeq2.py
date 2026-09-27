@@ -1,6 +1,6 @@
 #!!!!!!!!!!!!!! pip install rpy2==3.5.1  Newer versions cause errors
 
-# Basically calculated using global variables.
+# Basically, calculations are done with global variables.
 # Variables assigned from Python are global variables
 
 
@@ -15,7 +15,6 @@ import rpy2.robjects as ro
 from rpy2.robjects.packages import importr
 from rpy2.robjects import pandas2ri
 from rpy2.robjects.vectors import StrVector
-import pyper
 import shutil
 from PIL import Image
 from helper_func import clear_old_directories, clear_old_files, remove_after_space, remove_sample_num
@@ -32,30 +31,30 @@ def clean_column_names_for_r(df):
     original_columns = df.columns.tolist()
     cleaned_columns = []
     mapping = {}
-
+    
     for col in original_columns:
-        # Replace characters that are not R-safe (alphanumeric and underscore) with periods
+        # Replace anything other than R-safe characters (alphanumerics and underscore) with a period
         cleaned = re.sub(r'[^a-zA-Z0-9_]', '.', str(col))
-        # Add X if it starts with a number
+        # Add X if it starts with a digit
         if cleaned and cleaned[0].isdigit():
             cleaned = 'X' + cleaned
         # Collapse consecutive periods into one
         cleaned = re.sub(r'\.+', '.', cleaned)
-        # Remove trailing periods
+        # Remove trailing period
         cleaned = cleaned.rstrip('.')
-
+        
         cleaned_columns.append(cleaned)
         if col != cleaned:
             mapping[col] = cleaned
-
-    # Change DataFrame column names
+    
+    # Rename the data frame's column names
     df.columns = cleaned_columns
-
+    
     return df, mapping, original_columns
 
 def remove_common_suffix(strings):
     if not strings or len(strings) == 0:
-        return []
+        return []    
     # Get the length of the shortest string
     min_length = min(len(s) for s in strings)
     # Find the length of the common suffix
@@ -65,17 +64,17 @@ def remove_common_suffix(strings):
         if all(s.endswith(suffix) for s in strings):
             suffix_length = i
         else:
-            break
-    # If no common suffix is found, return the original list
+            break            
+    # Return the original list if no common suffix is found
     if suffix_length == 0:
-        return strings
+        return strings        
     # Create a new list with the common suffix removed
     return [s[:-suffix_length] for s in strings]
 
 
 def rename_duplicates(df):
     """
-    Rename duplicate indices by adding _2, _3, etc. to subsequent occurrences
+    Rename duplicate indices by adding _2, _3, etc. to subsequent occurrences   
     Args:
         df: pandas DataFrame
     Returns:
@@ -83,34 +82,34 @@ def rename_duplicates(df):
     """
     # Get current index values
     lis = df.index.values
-
+    
     # Count occurrences of each value
     counts = Counter()
     new_indices = []
-
+    
     for x in lis:
         counts[x] += 1
         if counts[x] == 1:
             new_indices.append(x)
         else:
             new_indices.append(f"{x}_{counts[x]}")
-
+    
     # Check if there were any duplicates
     if len(lis) != len(set(lis)):
         st.markdown("#### There are duplicated rows. Converting the names...")
         st.write("The gene names of subsequent occurrences have _2, _3, etc. at the end.")
-
+        
         # Display which names were changed
         for name, count in counts.items():
             if count > 1:
-                st.write(f"'{name}' appears {count} times → {name}, " +
+                st.write(f"'{name}' appears {count} times → {name}, " + 
                         ", ".join([f"{name}_{i}" for i in range(2, count + 1)]))
-
+    
     # Set new index
     df.index = new_indices
     return df
 
-# Handle March-1 Sept-1 Excel auto-conversion
+#Handle March-1, Sept-1, etc.
 def excel_autoconversion(dfx):
     p = re.compile(r'(\d+)\-(Mar|Sep)')
     index_name = dfx.index.values
@@ -149,8 +148,9 @@ def check_excel_autoconversion(dfx):
             st.write(i)
 #    return(dfx)
 
-r = pyper.R(use_pandas=True)
-f = ro.r("source('pages/deseq2_func.R')") # full path required
+# PypeR was replaced by RBridge (pages/_r_bridge.py) in Phase 1/2.
+# No need to initialize pyper.R(use_pandas=True).
+f = ro.r("source('pages/deseq2_func.R')") # full path is required
 
 # Set graphics device to avoid X11 errors in non-interactive environments
 ro.r('options(bitmapType="cairo")')
@@ -187,18 +187,18 @@ st.sidebar.title("Options")
 st.markdown("#### Options are displayed at the bottom of the left side panel")
 with st.sidebar:
     st.markdown("### Analysis Method:")
-    test_method = st.radio("Select analysis method:",
-                         ["DESeq2", "limma eBayes", "Beta Regression",
-                          "Generalized Linear Model (GLM)"],
+    test_method = st.radio("Select analysis method:", 
+                         ["DESeq2", "limma eBayes", "Beta Regression", 
+                          "Generalized Linear Model (GLM)"], 
                          index=0)
-
+    
     st.markdown("###### limma eBayes with logit transformation, beta regression and GLM with beta regression are for proportion data.")
 
-# Save to temp directory
+# Save inside temp
 # --- Initialising SessionState ---
 if "temp_dir" not in st.session_state:
     st.session_state.temp_dir = True
-    # Delete old directories and files
+    # Remove old directories and files
     temp_dir = "temp/" + str(round(time.time()))
     if not os.path.exists('temp'):
         os.mkdir('temp')
@@ -224,16 +224,15 @@ else:
         os.mkdir(res_dir)
 
 
-st.markdown("### Use raw count data for DESeq2")
+st.markdown("### DESeq2 uses raw count data")
 
-use_sf = False # Use size factor
+use_sf = False # Use of size factor
 
 use_upload = 'Yes'
-if 'df' in st.session_state:
+if 'df' in st.session_state and st.session_state.df is not None:
     st.write("Available data")
     st.write(st.session_state.df.head())
-    if st.session_state.df is not None:
-        use_upload = st.radio("Upload new file?", ('Yes','No'), index = 1)
+    use_upload = st.radio("Upload new file?", ('Yes','No'), index = 1)
     if use_upload == "No":
         df = st.session_state.df
         input_file_type = 'tsv'
@@ -271,21 +270,21 @@ if use_upload == 'Yes':
 #                Gene_column = content[0]
 
                 if "Annotation/Divergence" in content:
-                     # Convert column names
+                     # Convert colnames
                     search_word = '([^\ \(]*)\ \(.*'
 
                     for i in range(1, len(content)):
                         match = re.search(search_word, content[i])
                         if match:
                             content[i] = match.group(1).replace(' ', '_')
-                    df.columns = content # Change names temporarily
-                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # Excel support
+                    df.columns = content # Temporarily rename
+                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel compatibility
                     pattern = "([^|]*)"
                     repatter = re.compile(pattern)
                     f_annotation = lambda x: repatter.match(x).group(1)
                     df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
                   #  st.write(df.head())
-                    # Remove columns before annotation/divergence
+                    # Remove everything before annotation/divergence
                     df = df.loc[:,'Annotation/Divergence':]
                   #  st.write(df.head())
                     st.write("Converted Annotation/Divergence to gene symbols.")
@@ -299,20 +298,20 @@ if use_upload == 'Yes':
                 df = read_excel(uploaded_file)
                 content = df.columns.tolist()
                 if "Annotation/Divergence" in content:
-                     # Convert column names
+                     # Convert colnames
                     search_word = '([^\ \(]*)\ \(.*'
 
                     for i in range(1, len(content)):
                         match = re.search(search_word, content[i])
                         if match:
                             content[i] = match.group(1).replace(' ', '_')
-                    df.columns = content # Change names temporarily
-                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # Excel support
+                    df.columns = content # Temporarily rename
+                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel compatibility
                     pattern = "([^|]*)"
                     repatter = re.compile(pattern)
                     f_annotation = lambda x: repatter.match(x).group(1)
                     df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-                    # Remove columns before annotation/divergence
+                    # Remove everything before annotation/divergence
                     df = df.loc[:,'Annotation/Divergence':]
                     content = df.columns.tolist()
                     content[0] = 'Gene'
@@ -334,7 +333,7 @@ if use_upload == 'Yes':
                 df = df.iloc[:,7:]
                 colnames = df.columns.tolist()
                 colnames[0] = 'Gene'
-                # Convert column names
+                # Convert colnames
                 search_word = '([^\ \(]*)\ \(.*'
                 for i in range(1, len(colnames)):
                     match = re.search(search_word, colnames[i])
@@ -357,20 +356,20 @@ if use_upload == 'Yes':
             df = read_excel(uploaded_file)
             content = df.columns.tolist()
             if "Annotation/Divergence" in content:
-                 # Convert column names
+                 # Convert colnames
                 search_word = '([^\ \(]*)\ \(.*'
 
                 for i in range(1, len(content)):
                     match = re.search(search_word, content[i])
                     if match:
                         content[i] = match.group(1).replace(' ', '_')
-                df.columns = content # Change names temporarily
-                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # Excel support
+                df.columns = content # Temporarily rename
+                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel compatibility
                 pattern = "([^|]*)"
                 repatter = re.compile(pattern)
                 f_annotation = lambda x: repatter.match(x).group(1)
                 df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-                # Remove columns before annotation/divergence
+                # Remove everything before annotation/divergence
                 df = df.loc[:,'Annotation/Divergence':]
                 content = df.columns.tolist()
                 content[0] = 'Gene'
@@ -391,18 +390,18 @@ if df is not None:
     st.write('Original gene number:  ' + str(len(df)))
     st.write(df.head())
 
-    # Convert to float - handling misentry
+    # Convert to float
     df = df.astype(float)
 
-    if test_method == "DESeq2": # Convert to integer only for DESeq2
-        if not float.is_integer(df.iloc[:,0].sum()*1000):
-            st.markdown("# It is likely that your data are normalized. Please upload unnormalized raw count data.")
+    if (df.iloc[:50,:2] % 1 != 0).any().any():
+        st.warning("Data contains non-integer values. If this is Salmon output, fractional counts are expected and will be rounded for DESeq2/edgeR. If this is normalized data (TPM, FPKM, etc.), please upload unnormalized raw counts instead.")
 
+    if test_method == "DESeq2": # Only integerize for DESeq2
         df = df.round(0)
 
-    df = df.loc[~(df==0).all(axis=1)] # Remove rows with all zeros
+    df = df.loc[~(df==0).all(axis=1)] #Remove rows that are all zero
 
-########## Excel support?
+########## excel compatibility?
     st.write("All zero count genes are removed.")
     if df.isnull().values.sum() > 0:
         st.write("There are " + str(df.isnull().values.sum()) + " NaN in :")
@@ -426,7 +425,7 @@ if df is not None:
     # Add new processing here
     df, column_name_mapping, original_column_names = clean_column_names_for_r(df)
 
-    # Display warning if conversion occurred
+    # Show a warning if a conversion occurred
     if column_name_mapping:
         st.warning("⚠️ Special characters in sample names have been converted for R compatibility:")
         for orig, clean in column_name_mapping.items():
@@ -454,15 +453,15 @@ if df is not None:
         st.pyplot(f2)
 
     with st.sidebar:
-        # Existing DESeq2 options
+        # DESeq2's existing options
         if test_method == 'DESeq2':
             st.markdown("##### FC adjustment method:")
             type = st.radio("", ('ashr','apeglm', 'normal'), label_visibility="collapsed")
-            st.write('DESeq2 default is apeglm. For apeglm, reference group must be specified.')
+            st.write('DESeq2 defaults to apeglm. apeglm requires specifying a reference group.')
 
             st.markdown("##### FDR cutoff for independent filtering:")
             results_alpha = st.number_input("alpha", value = 0.05, max_value=0.20, min_value=0.00, label_visibility = 'collapsed')
-            st.write("alpha in results func")
+            st.write("alpha in results func")  
 
             st.markdown("##### Batch correction:")
             sva = st.checkbox('SVA batch removal?')
@@ -487,66 +486,66 @@ if df is not None:
             if limma_data == "RNA-seq count":
                 apply_logit = False
                 limma_count = True
-                default_trend = True  # Default trend to TRUE for RNA-seq count
+                default_trend = True  # For RNA-seq count data, trend defaults to TRUE
             elif limma_data == "Non-count data":
                 apply_logit = False
                 limma_count = False
-                default_trend = False  # Default trend to FALSE for non-count data
+                default_trend = False  # For non-count data, trend defaults to FALSE
             else:
                 apply_logit = True
                 limma_count = False
-                default_trend = False  # Default trend to FALSE for 0-1 data
-
+                default_trend = False  # For 0-1 data, trend defaults to FALSE
+            
             # trend and robust options
             st.markdown("##### Advanced eBayes options:")
             limma_trend = st.checkbox("Use trend", value=default_trend)
             limma_robust = st.checkbox("Use robust", value=True)
-
+            
             with st.expander("ℹ️ About trend and robust options"):
                 st.markdown("""
                 **trend option:**
                 - Models the relationship between variance and mean expression level
-                - Effective when variance differs between low and high expression genes
-                - Recommended for RNA-seq data after voom or log transformation
-                - Applies a more flexible model without assuming constant variance across all genes
+                - Useful when low- and high-expression genes have different variances
+                - Recommended for RNA-seq data, especially after voom or log transformation
+                - Applies a more flexible model instead of assuming constant variance for all genes
 
                 **robust option:**
-                - Performs robust estimation against outliers
-                - Reduces the influence of outliers in Bayesian estimation
-                - Recommended when data may contain artifacts or outliers
-                - Takes slightly longer but provides more stable results
+                - Performs estimation that is robust to outliers
+                - Reduces the influence of outliers in the Bayesian estimation
+                - Recommended when the data may contain artifacts or outliers
+                - Takes slightly longer to compute but gives more stable results
 
                 **Recommended usage:**
                 - RNA-seq count data: trend=TRUE, robust=TRUE
-                - Non-count data (microarray etc.): trend=FALSE, robust=TRUE
+                - Non-count data (microarray, etc.): trend=FALSE, robust=TRUE
                 - 0-1 data (proportion data): trend=FALSE, robust=TRUE
-                - Clean normalized data: both FALSE (default)
+                - Clean, already-normalized data: both FALSE (default)
 
                 **Recommended settings by data type:**
-                - **"RNA-seq count"**: trend=TRUE, robust=TRUE (automatically set)
-                  - Count data has mean-variance relationship and likely has outliers
-                - **"Non-count data"**: trend=FALSE, robust=TRUE (automatically set)
-                  - Normalized data has stabilized mean-variance relationship
-                  - Robust estimation against outliers is still useful
-                - **"0-1 data"**: trend=FALSE, robust=TRUE (automatically set)
-                  - Proportion data is transformed and has stable mean-variance relationship
-                  - Robust estimation reduces the impact of outliers
+                - **"RNA-seq count"**: trend=TRUE, robust=TRUE (set automatically)
+                  - Count data has a mean-variance relationship and is likely to contain outliers
+                - **"Non-count data"**: trend=FALSE, robust=TRUE (set automatically)
+                  - Normalized data already has a stabilized mean-variance relationship
+                  - Robustness to outliers is still useful
+                - **"0-1 data"**: trend=FALSE, robust=TRUE (set automatically)
+                  - Proportion data is already transformed and the mean-variance relationship is stable
+                  - Robust estimation reduces the influence of outliers
 
                 **Note:**
-                - Initial values for trend and robust are automatically set based on selected data type
-                - robust option defaults to TRUE (for more stable results)
-                - Settings can be manually changed if needed
+                - The initial values of trend and robust are set automatically based on the selected data type
+                - The robust option always defaults to TRUE (more stable results)
+                - You can change the settings manually if needed
                 """)
 
         # Beta Regression options
         elif test_method == 'Beta Regression':
             st.markdown("### Beta Regression Options:")
-            epsilon = st.number_input("Epsilon for boundary adjustment (0-1 data)",
+            epsilon = st.number_input("Epsilon for boundary adjustment (0-1 data)", 
                                     min_value=0.0000001, max_value=0.01, value=0.000001, format="%.7f")
             st.markdown("#### Batch correction:")
             use_batch = st.checkbox('Include batch effect?', value=False)
-            n_cores = st.slider("Parallel cores", min_value=1,
-                               max_value=os.cpu_count()-1,
+            n_cores = st.slider("Parallel cores", min_value=1, 
+                               max_value=os.cpu_count()-1, 
                                value=max(1, os.cpu_count()//2-4))
 
         # GLM options
@@ -559,48 +558,48 @@ if df is not None:
 
             with st.expander("Explain models"):
                 st.markdown("""
-GLM implemented using the gam() function from the mgcv package
+GLM implemented via the mgcv package's gam() function
 
 1. Beta Distribution
-Applicable data: Values between 0 and 1 (normalized expression, proportion data)
-Link function: Typically uses logit link
-Estimation: Maximum likelihood estimation of parameters (Beta distribution shape parameters α, β)
-Test: Wald test on condition coefficients (coefficient/standard error)
-Multiple testing correction: FDR control using Benjamini-Hochberg method
-Beta regression and GAM-Beta implementation use essentially the same algorithm
-Without batch, it is essentially "ANOVA adapted for 0-1 data"
+Applicable data: values between 0 and 1 (normalized expression, proportion data)
+Link function: usually the logit link
+Estimation: maximum likelihood estimation of parameters (Beta distribution shape parameters α, β)
+Test: Wald test (coefficient / standard error) on the condition coefficient
+Multiple-testing correction: FDR controlled via Benjamini-Hochberg
+Beta regression and the GAM-Beta implementation are essentially the same algorithm
+Without batch, this is essentially "ANOVA adapted to 0-1 data"
 
 2. Gaussian Distribution
-Applicable data: Continuous data following normal distribution (normalized log counts etc.)
-Link function: Identity link
-Estimation: Least squares (or maximum likelihood) parameter estimation
-Test: Evaluate group differences based on t-test
-Multiple testing correction: FDR control using Benjamini-Hochberg method
-Standard linear model (ANOVA-like approach)
-Without batch, matches standard ANOVA (F-test for group differences)
+Applicable data: continuous, normally distributed data (e.g. normalized log counts)
+Link function: identity link
+Estimation: least squares (or maximum likelihood) parameter estimation
+Test: evaluates the difference between groups based on the t-test
+Multiple-testing correction: FDR controlled via Benjamini-Hochberg
+A standard linear model (ANOVA-like approach)
+Without batch, this matches a standard ANOVA (group difference evaluated via F-test)
 
 3. Poisson Distribution
-Applicable data: Simple count data (when there is no overdispersion)
-Link function: Log link
-Estimation: Maximum likelihood parameter estimation (λ: mean=variance)
-Test: Likelihood ratio test or Wald test
-Multiple testing correction: FDR control using Benjamini-Hochberg method
+Applicable data: simple count data (no overdispersion)
+Link function: log link
+Estimation: maximum likelihood estimation of parameters (λ: mean = variance)
+Test: likelihood-ratio test or Wald test
+Multiple-testing correction: FDR controlled via Benjamini-Hochberg
 
 4. Negative Binomial Distribution
-Applicable data: Count data with overdispersion (RNA-seq data etc.)
-Link function: Log link
-Estimation: Maximum likelihood parameter estimation (μ: mean, θ: overdispersion parameter)
-Overdispersion estimation: Models variance per gene (similar to DESeq2)
-Test: Likelihood ratio test or Wald test
-Multiple testing correction: FDR control using Benjamini-Hochberg method
-Extension of Poisson distribution, allows variance > mean
+Applicable data: overdispersed count data (e.g. RNA-seq data)
+Link function: log link
+Estimation: maximum likelihood estimation of parameters (μ: mean, θ: overdispersion parameter)
+Overdispersion estimation: models the variance per gene (similar to DESeq2)
+Test: likelihood-ratio test or Wald test
+Multiple-testing correction: FDR controlled via Benjamini-Hochberg
+An extension of the Poisson distribution that allows variance > mean
 
 5. Binomial Distribution
-Applicable data: Binary data (0/1), or number of successes k out of n trials
-Link function: Logit link (default), probit link, complementary log-log link (cloglog)
-Estimation: Maximum likelihood parameter estimation (p: success probability)
+Applicable data: binary data (0/1), or the number of successes k out of n trials
+Link function: logit link (default), probit link, complementary log-log link (cloglog)
+Estimation: maximum likelihood estimation of parameters (p: success probability)
 Test: Wald test or score test
-Multiple testing correction: FDR control using Benjamini-Hochberg method
+Multiple-testing correction: FDR controlled via Benjamini-Hochberg
 Equivalent to logistic regression (for binary data)
                 """)
 
@@ -631,24 +630,77 @@ Equivalent to logistic regression (for binary data)
 
             st.markdown("#### Batch correction:")
             use_batch = st.checkbox('Include batch effect?', value=False)
-            n_cores = st.slider("Parallel cores", min_value=1,
-                               max_value=os.cpu_count()-1,
+            n_cores = st.slider("Parallel cores", min_value=1, 
+                               max_value=os.cpu_count()-1, 
                                value=max(1, os.cpu_count()//2-4))
 
         # Common options
-        independentFiltering = True  # Set default value
+        independentFiltering = True  # Set default values
         if test_method == 'DESeq2' or (test_method == 'limma eBayes' and limma_count):
-            st.markdown("#### Filter out weakly-expressed genes before multiple test correction:",help = "independentFiltering default:TRUE Filter genes based on mean normalized counts to reduce multiple testing burden and improve statistical power")
+            st.markdown("#### Filter out weakly-expressed genes before multiple test correction:",help = "independentFiltering default: TRUE. Filters genes based on mean normalized counts, improving statistical power by reducing the multiple-testing correction burden")
             independentFiltering = st.checkbox('Yes', value=True)
 
-        st.markdown("#### Additional filtering:")
-        st.markdown("##### Filter the genes > counts in all samples:")
-        min_threshold = st.number_input("count minimum", value=0, label_visibility='collapsed')
-        min_threshold = int(min_threshold)
+        st.markdown("#### Additional filtering (choose only one):")
+        filter_method = st.radio(
+            "Filter method",
+            (
+                "None",
+                "min(all samples) >= N",
+                "max(any sample) >= N",
+                "rowSums(counts) >= N (recommended by the DESeq2 vignette)",
+                "filterByExpr (edgeR, CPM-based, group-aware)",
+            ),
+            index=0,
+            label_visibility='collapsed',
+            help=(
+                "None: no filtering (leave it entirely to DESeq2's independent filtering)\n"
+                "min/max > N: the old simple threshold\n"
+                "rowSums >= N: recommended by Love et al. 2014 / the Bioconductor vignette. "
+                "A light pre-filter for speed/memory purposes (default 10)\n"
+                "filterByExpr: Chen, Lun, Smyth 2014 (F1000Res). "
+                "CPM-based, automatically accounts for library size and group; the most academically recommended"
+            ),
+        )
 
-        st.markdown("##### Filter the genes > counts in at least one sample:")
-        max_threshold = st.number_input("count max", value=0, label_visibility='collapsed')
-        max_threshold = int(max_threshold)
+        # Default values (individually overridden by the radio selection)
+        min_threshold = 0
+        max_threshold = 0
+        rowsums_threshold = 0
+        use_edgeR_filter = False
+        fbe_min_count, fbe_min_total_count = 10, 15
+        fbe_min_prop, fbe_large_n = 0.7, 10
+
+        if filter_method == "min(all samples) >= N":
+            min_threshold = int(st.number_input(
+                "count minimum (every sample must be >= N)", value=4, min_value=0, step=1))
+        elif filter_method == "max(any sample) >= N":
+            max_threshold = int(st.number_input(
+                "count max (at least one sample must be >= N)", value=10, min_value=0, step=1))
+        elif filter_method.startswith("rowSums"):
+            rowsums_threshold = int(st.number_input(
+                "rowSums(counts) >= N",
+                value=10, min_value=0, step=1,
+                help=(
+                    "The Love et al. 2014 / Bioconductor vignette default is 10. "
+                    " Raise it (e.g. to n×5) when there are many samples (n≥10), "
+                    "and also raise it when sequencing depth is high."
+                ),
+            ))
+        elif filter_method.startswith("filterByExpr"):
+            use_edgeR_filter = True
+            fbe_min_count = int(st.number_input(
+                "min.count", value=10, min_value=0, step=1,
+                help="Minimum count per sample (default 10)"))
+            fbe_min_total_count = int(st.number_input(
+                "min.total.count", value=15, min_value=0, step=1,
+                help="Minimum total count across all samples (default 15)"))
+            fbe_min_prop = float(st.number_input(
+                "min.prop", value=0.7, min_value=0.0, max_value=1.0,
+                step=0.05, format="%.2f",
+                help="Proportion of the smallest group size (default 0.7)"))
+            fbe_large_n = int(st.number_input(
+                "large.n", value=10, min_value=0, step=1,
+                help="Group size considered 'large' (default 10)"))
 
         sample_threshold = 0
         remove_zero_samples = False
@@ -657,12 +709,12 @@ Equivalent to logistic regression (for binary data)
             st.markdown("##### Filter the samples <= counts:")
             sample_threshold = st.number_input("Minimum total cout", value = 0, label_visibility = 'collapsed')
 
-        # For methods other than DESeq2, display option to remove zero-count samples
+        # For methods other than DESeq2, show the option to remove zero-count samples
         if test_method != 'DESeq2':
             st.markdown("##### Remove samples with zero counts:")
             remove_zero_samples = st.checkbox("Remove samples with total count = 0", value=False)
         else:
-            # For DESeq2, always remove
+            # Always remove for DESeq2
             remove_zero_samples = True
 
         st.markdown("##### Output style:")
@@ -672,7 +724,7 @@ Equivalent to logistic regression (for binary data)
         else:
             deseq2 = False
 
-    # Remove zero-count samples for DESeq2 or when explicitly specified
+    # Remove zero-count samples for DESeq2, or when explicitly requested
     if test_method == 'DESeq2' or remove_zero_samples:
         if any(df.sum() <= sample_threshold): # Remove columns with count 0
             st.markdown('#### There are the samples that have counts <= ' + str(sample_threshold))
@@ -681,18 +733,66 @@ Equivalent to logistic regression (for binary data)
             df = df.drop(df.columns[df.sum() <= sample_threshold].to_list(), axis = 1)
             st.write(df.head())
 
+    _n_pre_filter = len(df)
     if min_threshold > 0:
-        df = df[df.apply(min, axis=1) > min_threshold]
+        df = df[df.apply(min, axis=1) >= min_threshold]
+        st.caption(f"  min(all-sample) >= {min_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
     if max_threshold > 0:
-        df = df[df.apply(max, axis=1) > max_threshold]
+        df = df[df.apply(max, axis=1) >= max_threshold]
+        st.caption(f"  max(any-sample) >= {max_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
+    if rowsums_threshold > 0:
+        df = df[df.sum(axis=1) >= rowsums_threshold]
+        st.caption(f"  rowSums ≥ {rowsums_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
+    if use_edgeR_filter:
+        # group uses condition (since data_editor input hasn't happened yet, this uses
+        # group_condition inferred from the column names; the detailed design is rebuilt later)
+        # Statistically, group_condition is sufficient (filterByExpr mainly uses
+        # group sizes and library size as its main factors).
+        # ※ PypeR's `r.assign(name, list_of_str)` crashes on Python 3.11 with
+        #   `NameError: StringType`, so RBridge (rpy2 + TSV) is used instead.
+        try:
+            from pages._r_bridge import RBridge
+            _grp = remove_common_suffix(list(df.columns))
+            _grp = [remove_sample_num(x).rstrip('.') for x in _grp]
+            rb = RBridge(temp_dir=temp_dir)
+            rb.assign_df(df, 'df_filter_in')
+            rb.assign_vector(_grp, 'grp_filter_in')
+            rb.run("""
+            suppressMessages(library(edgeR))
+            y_fbe <- DGEList(counts = as.matrix(df_filter_in),
+                              group  = factor(grp_filter_in))
+            keep_fbe <- filterByExpr(
+                y_fbe,
+                min.count       = %d,
+                min.total.count = %d,
+                min.prop        = %f,
+                large.n         = %d
+            )
+            df_filter_out <- df_filter_in[keep_fbe, , drop=FALSE]
+            cat('filterByExpr kept', sum(keep_fbe), 'of', length(keep_fbe), 'genes\\n')
+            """ % (fbe_min_count, fbe_min_total_count, fbe_min_prop, fbe_large_n))
+            df_filtered = rb.get_df('df_filter_out')
+            if df_filtered is not None and len(df_filtered) > 0:
+                df = df_filtered
+            st.caption(
+                f"  filterByExpr "
+                f"(min.count={fbe_min_count}, min.total.count={fbe_min_total_count}, "
+                f"min.prop={fbe_min_prop}, large.n={fbe_large_n}): "
+                f"{_n_pre_filter} → {len(df)}"
+            )
+        except Exception as _e:
+            st.error(f"Error while running filterByExpr: {_e}")
 
     st.markdown(f'#### Filtered gene number: {str(len(df))}')
 
-    condition = [str(i) for i in df.columns.tolist()] # Prevent errors
-    group_condition = remove_common_suffix(condition) # Remove common suffix
-#    group_condition = [remove_after_space(x) for x in condition] # Remove text after space
-    group_condition = [remove_sample_num(x) for x in group_condition] # Remove trailing numbers and _
-    group_condition = [x.rstrip('.') for x in group_condition] # Remove .
+    condition = [str(i) for i in df.columns.tolist()] # error prevention
+    group_condition = remove_common_suffix(condition) # Remove the common trailing element
+#    group_condition = [remove_after_space(x) for x in condition] # remove everything after the space
+    group_condition = [remove_sample_num(x) for x in group_condition] # Remove the trailing number and _
+    group_condition = [x.rstrip('.') for x in group_condition] # Remove the .
 
 
     df_e = pd.DataFrame(group_condition, index = condition, columns = ["Group"])
@@ -705,7 +805,7 @@ Equivalent to logistic regression (for binary data)
         edited_df_e = st.data_editor(df_e)
 
         condition = edited_df_e.iloc[:,0].tolist()
-
+        
         if batch_in:
             st.write('Set batch:')
     #        edited_df_b = st.experimental_data_editor(df_b)
@@ -726,6 +826,141 @@ Equivalent to logistic regression (for binary data)
 #    df_condition = pd.DataFrame(condition)
 #    df_batch = pd.DataFrame(batch)
 
+    # Optional: additional sample-level covariates (categorical or continuous)
+    # to adjust DEG for. design becomes ~ batch + <covs> + condition (Wald).
+    use_extra_covs = st.checkbox(
+        'Add additional covariates?', value=False,
+        help="Adds per-sample covariates (e.g. EC_z, glial_z) to the design to "
+             "adjust for the condition effect. design = ~ batch + covs + condition. "
+             "Only effective on the DESeq2 (Wald) path.")
+    extra_cov_cols = []
+    extra_cov_df = None
+    extra_continuous_vars = []
+    if use_extra_covs:
+        cov_text = st.text_input(
+            "Covariate column names (comma / space / CR separated):",
+            value="",
+            help="e.g. EC_z, microglia_z")
+        if cov_text.strip():
+            extra_cov_cols = [c.strip() for c in re.split(r'[,\s]+', cov_text)
+                              if c.strip()]
+            _df_cov_init = pd.DataFrame(
+                "0", index=condition, columns=extra_cov_cols)
+            with st.form("input_covariates"):
+                st.write('Enter covariate values per sample '
+                         '(row order matches the count matrix columns):')
+                edited_cov = st.data_editor(_df_cov_init)
+                st.markdown(
+                    "##### Variable type per covariate "
+                    "(continuous = numeric covariate, "
+                    "categorical = factor):")
+                _type_cols = st.columns(max(1, len(extra_cov_cols)))
+                _type_map = {}
+                for _i, _c in enumerate(extra_cov_cols):
+                    with _type_cols[_i]:
+                        _type_map[_c] = st.radio(
+                            f"{_c}",
+                            options=["continuous", "categorical"],
+                            index=0,
+                            key=f"covtype_{_c}",
+                        )
+                st.form_submit_button("Submit covariates")
+            extra_cov_df = edited_cov
+            extra_continuous_vars = [c for c in extra_cov_cols
+                                     if _type_map.get(c) == "continuous"]
+            st.write(f"Additional covariates: {extra_cov_cols} "
+                     f"(continuous: {extra_continuous_vars})")
+
+            # ---- (1) Visualize / check correlation of covariates vs condition ----
+            # ---- (2) Pre-emptive UI warning for a rank-deficient design ----
+            import matplotlib.pyplot as _plt
+            st.markdown("##### Covariate diagnostics (pre-fit)")
+            _cond_s = pd.Series(condition).astype(str).reset_index(drop=True)
+            _levels = sorted(_cond_s.unique())
+
+            for _c in extra_cov_cols:
+                _vals_raw = extra_cov_df[_c].reset_index(drop=True)
+                if _c in extra_continuous_vars:
+                    _vals = pd.to_numeric(_vals_raw, errors='coerce')
+                    _fig, _ax = _plt.subplots(figsize=(4, 2.6))
+                    _data = [_vals[_cond_s == g].dropna() for g in _levels]
+                    _ax.boxplot(_data, labels=_levels)
+                    _ax.set_xlabel('condition')
+                    _ax.set_ylabel(_c)
+                    if len(_levels) == 2:
+                        _code = (_cond_s == _levels[1]).astype(int)
+                        _ok = _vals.notna() & _code.notna()
+                        if _ok.sum() > 2:
+                            _r = float(np.corrcoef(_code[_ok], _vals[_ok])[0, 1])
+                            _ax.set_title(f"{_c} vs condition  (Pearson r = {_r:.3f})")
+                            if abs(_r) > 0.9:
+                                st.error(
+                                    f"⚠️ **{_c}** is highly correlated with "
+                                    f"condition (|r|={abs(_r):.2f}). The "
+                                    f"condition effect may not be separable "
+                                    f"from this covariate (near-confounding).")
+                            elif abs(_r) > 0.7:
+                                st.warning(
+                                    f"**{_c}** is moderately correlated with "
+                                    f"condition (|r|={abs(_r):.2f}). Interpret "
+                                    f"the adjusted condition coefficient with "
+                                    f"caution.")
+                    else:
+                        _ax.set_title(f"{_c} vs condition")
+                    st.pyplot(_fig)
+                    _plt.close(_fig)
+                else:
+                    _ct = pd.crosstab(_vals_raw.astype(str), _cond_s,
+                                      dropna=False)
+                    st.write(f"**{_c}** vs condition (contingency):")
+                    st.dataframe(_ct)
+                    if (_ct > 0).sum(axis=1).max() == 1 \
+                            or (_ct > 0).sum(axis=0).max() == 1:
+                        st.error(
+                            f"⚠️ **{_c}** is perfectly confounded with "
+                            f"condition (each level of one variable maps to "
+                            f"a single level of the other). The two effects "
+                            f"cannot be separated.")
+
+            # design rank check (proxy of R's model.matrix(~ batch+covs+condition))
+            _parts = [pd.DataFrame({'_intercept': np.ones(len(_cond_s))})]
+            _cd = pd.get_dummies(_cond_s, drop_first=True).astype(float)
+            _cd.columns = [f"condition_{c}" for c in _cd.columns]
+            _parts.append(_cd.reset_index(drop=True))
+            if batch != ['No batch']:
+                _bd = pd.get_dummies(
+                    pd.Series(batch).astype(str), drop_first=True).astype(float)
+                _bd.columns = [f"batch_{c}" for c in _bd.columns]
+                _parts.append(_bd.reset_index(drop=True))
+            for _c in extra_cov_cols:
+                if _c in extra_continuous_vars:
+                    _v = pd.to_numeric(extra_cov_df[_c], errors='coerce')
+                    _parts.append(_v.reset_index(drop=True).to_frame(_c))
+                else:
+                    _d = pd.get_dummies(
+                        extra_cov_df[_c].astype(str),
+                        drop_first=True).astype(float)
+                    _d.columns = [f"{_c}_{x}" for x in _d.columns]
+                    _parts.append(_d.reset_index(drop=True))
+            _X = pd.concat(_parts, axis=1).dropna()
+            if _X.shape[0] >= 2:
+                _rank = int(np.linalg.matrix_rank(_X.values))
+                _ncol = int(_X.shape[1])
+                if _rank < _ncol:
+                    st.error(
+                        f"⚠️ **Design matrix is rank-deficient** "
+                        f"(rank = {_rank} / {_ncol}). Some covariate is "
+                        f"collinear with condition or with another covariate "
+                        f"(or sample size is too small for the number of "
+                        f"terms). DESeq2 will fail to fit — remove a "
+                        f"redundant term, drop a covariate, or simplify.")
+                else:
+                    st.success(
+                        f"Design matrix is full rank "
+                        f"({_rank} / {_ncol}). Safe to fit.")
+            else:
+                st.warning("Not enough non-NA samples to evaluate design rank.")
+
     ref_in = st.checkbox('Setting referece group?')
     if ref_in or (type == 'apeglm'):
         st.markdown("##### Select a group used as the referece:")
@@ -741,11 +976,11 @@ Equivalent to logistic regression (for binary data)
             st.write("There is a non-nemeric value in ")
             st.write(a)
 
-#    df = excel_autoconversion(df) # Handle 1-Mar etc. misconversion
+#    df = excel_autoconversion(df) # handling of mis-conversions such as 1-Mar
 
 
     st.markdown("---")
-    # Size factor settings and confirmation
+    # Set and check the size factor
     if use_sf and uploaded_size_factors is not None:
         size_factors_df = pd.read_csv(uploaded_size_factors, sep='\t', index_col=0)
         st.write("Uploaded size factors file:")
@@ -762,7 +997,7 @@ Equivalent to logistic regression (for binary data)
                 st.success(f"Size factors from column '{selected_column}' will be used in the analysis.")
                 st.session_state.use_custom_size_factors = True
 
-                # Verify R variable contents
+                # Check the contents of the R variable
                 display_r_variable("use_custom_size_factors")
                 display_r_variable("custom_size_factors")
             else:
@@ -778,16 +1013,17 @@ Equivalent to logistic regression (for binary data)
 
 
 
-    # Change "Run DESeq2" button to "Run Analysis"
+    # Changed the "Run DESeq2" button to "Run Analysis"
     if st.button('Run Analysis'):
         # Common setup
         try:
-            r.assign('df', df)
-            pyper_df_path = "saveRDS(df, '" + temp_dir + "/pyper_df.RDS')"
-            r(pyper_df_path)
-            read_pyper_df = "cts <- readRDS('" + temp_dir + "/pyper_df.RDS')"
-            ro.r(read_pyper_df)
-
+            # Pass df to R as cts via RBridge (rpy2 + TSV) instead of PypeR.
+            # Old: a 2-stage bridge of r.assign('df', df) + saveRDS + ro.r(readRDS).
+            # New: a single rb.assign_df(df, 'cts') line (via TSV, stable types/column names).
+            from pages._r_bridge import RBridge
+            _rb_main = RBridge(temp_dir=temp_dir)
+            _rb_main.assign_df(df, 'cts')
+            
             r_condition = ro.StrVector(condition)
             ro.r.assign('condition', r_condition)
             r_batch = ro.StrVector(batch)
@@ -798,9 +1034,9 @@ Equivalent to logistic regression (for binary data)
             ro.r.assign('deseq2', deseq2)
             ro.r.assign('res_dir', res_dir)
             ro.r.assign('temp_dir', temp_dir)
-
+            
             ro.r("make_coldata()")
-
+            
         except Exception as e:
             st.markdown(f"## Error: {str(e)}")
             st.markdown("## rpy2 error. Reinstall: pip install rpy2==3.5.1")
@@ -816,27 +1052,49 @@ Equivalent to logistic regression (for binary data)
             ro.r.assign('sva_calc', sva_calc)
             ro.r.assign('rld_calc', rld_calc)
             ro.r.assign('results_alpha', results_alpha)
-
+            
             with st.spinner('Calculating DESeq2...'):
-                if batch == ['No batch']:
+                if extra_cov_cols and extra_cov_df is not None:
+                    # Build the full coldata in Python (condition + optional
+                    # batch + extra covariates) and override the simpler
+                    # coldata that make_coldata() just built. Then route to
+                    # calc_dds_covariates() which honors continuous_vars.
+                    _cov_data = {'condition': list(condition)}
+                    if batch != ['No batch']:
+                        _cov_data['batch'] = list(batch)
+                    for _c in extra_cov_cols:
+                        _cov_data[_c] = extra_cov_df[_c].tolist()
+                    _coldata_full = pd.DataFrame(_cov_data,
+                                                 index=df.columns)
+                    # Send coldata to the R side via RBridge (rpy2 + TSV).
+                    # Old: PypeR assign + saveRDS + rpy2 readRDS (a 2-stage bridge)
+                    # New: a single rb.assign_df(coldata, 'coldata') line
+                    from pages._r_bridge import RBridge
+                    _rb_cov = RBridge(temp_dir=temp_dir)
+                    _rb_cov.assign_df(_coldata_full, 'coldata')
+                    ro.r("rownames(coldata) <- colnames(cts)")
+                    ro.r.assign('continuous_vars',
+                                ro.StrVector(extra_continuous_vars))
+                    ro.r('calc_dds_covariates()')
+                elif batch == ['No batch']:
                     ro.r('calc_dds_nobatch()')
                 else:
                     ro.r('calc_dds_batch()')
                 py_res = ro.r('calc_deseq()')
-
+            
             image = Image.open(res_dir + '/DispersionEstimates.png')
             st.image(image, caption='Despersion Estimates')
-
+            
             with open(res_dir + '/DESeq2_output.txt') as f:
                 out = f.readlines()
                 for i in out:
                     if ("NULL" not in i) and ("results" not in i):
                         st.write(i)
-
+            
             res_df = pd.read_csv(res_dir + '/DESeq2_res.tsv', sep='\t', index_col=0)
             res_df = res_df.fillna(1)
             st.dataframe(res_df)
-
+            
             if sva:
                 st.markdown("#### =======SVA=======")
                 try:
@@ -846,106 +1104,106 @@ Equivalent to logistic regression (for binary data)
                 except:
                     pass
 
-                                # Calculate using both methods
+                                # Compute using both methods
                 ro.r("sv_both <- calc_sva_n_both()")
-
-                # Get results
+                
+                # Get the results
                 sv_be = int(ro.r("svn_be")[0])
                 sv_leek_result = ro.r("svn_leek")
-
-                # Check Leek method result (may be NA)
+                
+                # Check the Leek method's result (it may be NA)
                 if sv_leek_result[0] != ro.NA_Logical:
                     sv_leek = int(sv_leek_result[0])
                 else:
                     sv_leek = None
-
-                # Display results
+            
+                # Display the results
                 col1, col2 = st.columns(2)
-
+                
                 with col1:
                     st.metric(
-                        "BE method (default)",
+                        "BE method (default)", 
                         sv_be,
                         help="Buja-Eyuboglu method - tends to estimate more factors"
                     )
-
+                    
                 with col2:
                     if sv_leek is not None:
                         st.metric(
-                            "Leek method",
+                            "Leek method", 
                             sv_leek,
                             help="More conservative estimation"
                         )
                     else:
                         st.metric("Leek method", "Failed")
+                        
 
-
-                # Display warnings or advice
+                # Show warnings or advice
                 if sv_leek is not None:
                     if sv_be > 10:
                         st.warning(f"""
                         ⚠️ **High number of surrogate variables detected**
-
+                        
                         - BE method suggests {sv_be} variables
                         - Leek method suggests {sv_leek} variables
-
+                        
                         This may indicate:
                         - Strong batch effects in your data
                         - Potential overfitting risk
                         - Need for alternative approaches
                         """)
-
+                        
                     if sv_be > sv_leek * 2:
                         st.info(f"""
                         💡 **Large discrepancy between methods**
-
+                        
                         The BE estimate ({sv_be}) is more than twice the Leek estimate ({sv_leek}).
                         Consider:
                         1. Using the more conservative Leek estimate
                         2. Starting with fewer SVs and checking DEG retention
                         3. Investigating sample outliers
                         """)
-
+                
                 with st.spinner('Calculating SVAseq...'):
                     ro.r("calc_svseq()")
-
+                
                 with open(res_dir + '/SVA_output.txt') as f:
                     out = f.readlines()
                     for i in out:
                         if ("NULL" not in i)  and ("results" not in i):
                             st.write(i)
-
+                
             if ruv:
                 st.markdown("#### =======RUV=======")
                 with st.spinner('Calculating RUVseq...'):
                     ro.r("calc_ruvseq()")
-
+                
                 with open(res_dir + '/RUVseq.txt') as f:
                     out = f.readlines()
                     for i in out:
                         if ("NULL" not in i)  and ("results" not in i):
                             st.write(i)
-
-            # Keep data in session
+            
+            # Keep the data in the session
             if sva:
                 st.session_state.deseq2 = read_csv(res_dir + "/SVA_res.tsv", sep='\t', index_col=0)
             elif ruv:
                 st.session_state.deseq2 = read_csv(res_dir + "/RUV_res.tsv", sep='\t', index_col=0)
             else:
                 st.session_state.deseq2 = read_csv(res_dir + "/DESeq2_res.tsv", sep='\t', index_col=0)
-
+            
             file_name = file_name_head + "_DESeq2"
-
+        
         elif test_method == 'limma eBayes':
             # limma eBayes execution logic
             ro.r.assign('limma_count', limma_count)
             ro.r.assign('apply_logit', apply_logit)
             ro.r.assign('limma_trend', limma_trend)
             ro.r.assign('limma_robust', limma_robust)
-
+            
             with st.spinner('Calculating limma eBayes...'):
                 ro.r('calc_limma()')
-
+            
             if limma_count:
                 try:
                     image = Image.open(res_dir + '/voom_plot.png')
@@ -954,22 +1212,22 @@ Equivalent to logistic regression (for binary data)
                     st.write("Voom plot not available")
             res_df = pd.read_csv(res_dir + '/limma_res.tsv', sep='\t', index_col=0)
             res_df = res_df.fillna(1)
-            # Search for columns ending with adj.pvalue and display number of significant genes for each comparison
+            # Find columns ending in adj.pvalue and show the number of significant genes for each comparison
             adj_pvalue_columns = [col for col in res_df.columns if '.adj.pvalue' in col]
             st.markdown("### Significant genes (FDR < 0.05):")
             total_significant = 0
             for col in adj_pvalue_columns:
-                comparison = col.split('.adj.pvalue')[0]  # Get comparison name
+                comparison = col.split('.adj.pvalue')[0]  # Get the comparison name
                 sig_count = (res_df[col] < 0.05).sum()
                 total_significant += sig_count
                 st.write(f"- {comparison}: {sig_count}")
             st.write(f"Total significant genes: {total_significant}")
 
             st.dataframe(res_df)
-
-            st.session_state.deseq2 = res_df  # Save results to session
+            
+            st.session_state.deseq2 = res_df  # Save the results to the session
             file_name = file_name_head + "_limma"
-
+        
         elif test_method == 'Beta Regression':
             ro.r.assign('epsilon', epsilon)
             ro.r.assign('n_cores', n_cores)
@@ -978,31 +1236,31 @@ Equivalent to logistic regression (for binary data)
             with st.spinner('Calculating Beta Regression...'):
                 ro.r('calc_betareg()')
 
-            # Load and display results
+            # Load and display the results
             try:
                 res_df = pd.read_csv(res_dir + '/betareg_res.tsv', sep='\t', index_col=0)
                 res_df = res_df.fillna(1)
-
-                # Search for columns ending with adj.pvalue and display number of significant genes for each comparison
+                
+                # Find columns ending in adj.pvalue and show the number of significant genes for each comparison
                 adj_pvalue_columns = [col for col in res_df.columns if '.adj.pvalue' in col]
                 st.markdown("### Significant genes (FDR < 0.05):")
                 total_significant = 0
                 for col in adj_pvalue_columns:
-                    comparison = col.split('.adj.pvalue')[0]  # Get comparison name
+                    comparison = col.split('.adj.pvalue')[0]  # Get the comparison name
                     sig_count = (res_df[col] < 0.05).sum()
                     total_significant += sig_count
                     st.write(f"- {comparison}: {sig_count}")
                 st.write(f"Total significant genes: {total_significant}")
-
+                
                 st.dataframe(res_df)
-
+                
                 st.session_state.deseq2 = res_df
             except Exception as e:
                 st.error(f"Error processing Beta Regression results: {str(e)}")
                 st.write("Check the R output for details.")
 
             file_name = file_name_head + "_betareg"
-
+        
         elif test_method == 'Generalized Linear Model (GLM)':
             # GLM execution logic
             ro.r.assign('dist_short', dist_short)
@@ -1015,10 +1273,10 @@ Equivalent to logistic regression (for binary data)
                 ro.r.assign('nb_theta', nb_theta)
             elif dist_short == "binomial":
                 ro.r.assign('binomial_link', binomial_link)
-
+            
             with st.spinner('Calculating GLM...'):
                 ro.r('calc_gam()')
-
+            
             # For GAM
             res_df = pd.read_csv(res_dir + f'/glm_{dist_short}_res.tsv', sep='\t', index_col=0)
             res_df = res_df.fillna(1)
@@ -1034,13 +1292,13 @@ Equivalent to logistic regression (for binary data)
             st.write(f"Total significant genes: {total_significant}")
 
             st.dataframe(res_df)
-
+            
             st.session_state.deseq2 = res_df
             file_name = file_name_head + "_glm"
-
-        # Create ZIP archive and download button for results
+        
+        # Create the results ZIP archive and download button
         shutil.make_archive(file_name, format='zip', root_dir=res_dir)
-
+        
         with open(file_name + ".zip", "rb") as fp:
             btn = st.download_button(
                 label="Download Results",
@@ -1048,7 +1306,7 @@ Equivalent to logistic regression (for binary data)
                 file_name=file_name + ".zip",
                 mime="zip"
             )
-
+        
         try:
             os.remove(file_name + ".zip")
         except:
@@ -1056,7 +1314,7 @@ Equivalent to logistic regression (for binary data)
 
 
 
-# Should remove all-zero data before sending
+# Rows that are all zero should be removed before sending the data
 
 
-# Adjust file name when ref is specified?
+# Adjust the file name when a ref is specified?

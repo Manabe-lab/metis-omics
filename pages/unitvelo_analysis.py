@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from helper_func import (server_file_tree_browser, ServerUploadedFile,
+                         server_save_file, SCALA_PF_ROOT)
 
 st.set_page_config(
     page_title="UniTVelo Analysis",
@@ -123,6 +125,14 @@ uploaded_file = st.file_uploader(
     type=["h5ad"],
     help="AnnData file with spliced and unspliced counts"
 )
+
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="utv_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 
 if uploaded_file is not None:
     # Create temp directory
@@ -464,6 +474,14 @@ if uploaded_file is not None:
                         mime="application/octet-stream",
                         type="primary"
                     )
+
+                server_save_file(
+                    default_name=output_filename,
+                    key_prefix="utv_save",
+                    write_fn=lambda p, src=output_path: open(p, "wb").write(
+                        open(src, "rb").read()),
+                    last_dir_key="last_velocity_save",
+                )
 
                 st.info("""
                 **Result contains:**

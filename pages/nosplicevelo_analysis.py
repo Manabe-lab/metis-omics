@@ -22,7 +22,8 @@ import subprocess
 import time
 from pathlib import Path
 from datetime import datetime
-from helper_func import clear_old_directories, server_file_browser
+from helper_func import (clear_old_directories, server_file_browser,
+                         server_file_tree_browser, SCALA_PF_ROOT, NGS_ROOT_DIR)
 
 # =============================================================================
 #  Job infrastructure constants
@@ -158,6 +159,7 @@ def render_analysis_tab():
     else:
         server_path = server_file_browser(
             label="Select h5ad file",
+            root_dir=NGS_ROOT_DIR,
             file_extensions=(".h5ad",),
             key_prefix="nsv_server",
             multiple=False,
@@ -483,6 +485,15 @@ def render_results_tab():
                     f.write(uploaded.getvalue())
                 result_adata = sc.read_h5ad(tmp_path)
                 result_label = uploaded.name
+        else:
+            _srv_h5ad = server_file_tree_browser(
+                label="Or select an h5ad from the server (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                key_prefix="nsv_res", multiple=False)
+            if _srv_h5ad:
+                with st.spinner("Loading..."):
+                    result_adata = sc.read_h5ad(_srv_h5ad)
+                    result_label = os.path.basename(_srv_h5ad)
     else:
         # From Job Monitor
         if "nsv_result_path" in st.session_state:
