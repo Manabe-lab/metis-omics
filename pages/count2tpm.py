@@ -39,22 +39,22 @@ def remove_after_space(i):
 
 st.markdown("## Convert count data to TPM based on gene symbols")
 
+# --- Data first: the file (and its contents) determines species, the
+# correct length source, etc., so the upload comes before any setting. ---
+input_file_type = st.radio(
+    "**Data format:**",
+    ('auto','tsv','csv', 'excel', 'Homer'), key='auto')
+
+uploaded_file = st.file_uploader(" ", type=['txt','tsv','csv','xls','xlsx'])
+
 species = st.radio(
     "**Species:**",
     ('mouse','human'), index =0)
 
-if species == "mouse":
-    version = st.radio(
-    "**Transcript database:**",
-    ('Ensembl_GRCm38.p6','Ensembl_GRCm39','Ensembl_GRCm38.p3(2015)', 'APPRIS_vm25','APPRIS_vm23'), index =0)
-else:
-    version = st.radio(
-    "**Transcript database:**",
-    ('Ensembl_GRCh38','APPRIS_hg38'), index =0)
-st.write("APPRIS piricipal transcript databeses do not cover all the genes. Probably most mRNA transcripts.")
+version = None  # transcript-database version; only set when length source = DB table
 
 
-if species == 'Human':
+if species == 'human':
     with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "human_synonym2symbol.pkl"), "rb") as tf:
         dic = pickle.load(tf)
 
@@ -67,60 +67,143 @@ isoform_method = st.radio(
     ('max', 'mean'), index = 1
 )
 
-duplicate_method = st.radio(
-    "**How to merge TPM of duplicate gene symbols?**",
-    ('max', 'mean'), index = 0
+st.markdown(
+    "**Duplicate gene symbols**: their *counts* are summed (the standard "
+    "for RNA-seq gene-level aggregation) before TPM is computed. "
+    "Duplicates mainly arise when the synonym update collapses different "
+    "IDs onto the same symbol."
 )
 
+LS_EMBEDDED = ('Embedded Length column from the input '
+               '(featureCounts counts.txt / HOMER Raw.txt) — recommended; '
+               'the length then matches the exact gene model the counts '
+               'were generated with')
+LS_DBTABLE = 'Transcript-database table (select species/version below)'
+length_source = st.radio(
+    "**Gene length source:**",
+    (LS_EMBEDDED, LS_DBTABLE),
+    index=0, key='length_source'
+)
+st.markdown(
+    "**Which file to upload (fastq2rna outputs):**\n"
+    "- **featureCounts** → `counts.txt` (raw counts; has a `Length` column). "
+    "Use the *Embedded Length* source.\n"
+    "- **HOMER** → `Homer/Raw.txt` (`analyzeRepeats.pl -noadj` raw counts; "
+    "has a `Length` column + `Annotation/Divergence`). Use *Embedded Length*.\n"
+    "- **Salmon** → do **NOT** use this app: the pipeline already outputs "
+    "`tpm_salmon.tsv` (tximport `lengthScaledTPM`, per-sample effective "
+    "length) — use that directly.\n"
+    "- A plain count matrix (no Length column) → use the "
+    "*Transcript-database table* source."
+)
 
-input_file_type = st.radio(
-    "**Data format:**",
-    ('auto','tsv','csv', 'excel', 'Homer'), key='auto')
+if length_source == LS_DBTABLE:
+    if species == "mouse":
+        version = st.radio(
+            "**Transcript database:**",
+            ('Ensembl_GRCm38.p6', 'Ensembl_GRCm39', 'Ensembl_GRCm38.p3(2015)',
+             'APPRIS_vm25', 'APPRIS_vm23'), index=0)
+    else:
+        version = st.radio(
+            "**Transcript database:**",
+            ('Ensembl_GRCh38', 'APPRIS_hg38'), index=0)
+    st.write("APPRIS principal transcript databases do not cover all the "
+             "genes. Probably most mRNA transcripts.")
 
 
-uploaded_file = st.file_uploader(" ", type=['txt','tsv','csv','xls','xlsx'])
 if uploaded_file is not None:
+    embedded_length = None  # gene length carried inside the input file
+    is_homer = False        # HOMER Raw.txt (has Annotation/Divergence)
 
     def _basename_cols(cols):
         return [os.path.splitext(os.path.basename(str(c)))[0] for c in cols]
 
-    try:
-        if input_file_type == "csv":
-            df = read_csv(uploaded_file, index_col = 0)
-        elif input_file_type == "auto":
-            df = read_csv(uploaded_file, index_col = 0, sep = None)
-        elif input_file_type == "excel":
+    # --- featureCounts counts.txt: 1st line "# Program:featureCounts ..." ---
+    _peek = uploaded_file.readline()
+    uploaded_file.seek(0)
+    _peek = _peek.decode('utf-8', 'replace') if isinstance(_peek, (bytes, bytearray)) else str(_peek)
+    is_featurecounts = _peek.lstrip().startswith('#') and 'featureCounts' in _peek
+
+    if is_featurecounts:
+        df = pd.read_csv(uploaded_file, sep='\t', comment='#',
+                         index_col=0, engine='python')
+        df.index = df.index.astype(str)
+        if 'Length' in df.columns:
+            embedded_length = pd.to_numeric(df['Length'], errors='coerce')
+            embedded_length.index = df.index
+        # keep only the per-sample count columns
+        df = df.drop(columns=[c for c in ['Chr', 'Start', 'End', 'Strand', 'Length']
+                              if c in df.columns])
+        df.columns = _basename_cols(df.columns)   # .sam path -> sample name
+        Gene_column = df.index.name or 'Geneid'
+    else:
+        try:
+            if input_file_type == "csv":
+                df = read_csv(uploaded_file, index_col = 0)
+            elif input_file_type == "auto":
+                df = read_csv(uploaded_file, index_col = 0, sep = None)
+            elif input_file_type == "excel":
+                df = read_excel(uploaded_file)
+            else:
+                df = read_csv(uploaded_file, sep = '\t', index_col = 0)
+        except:
             df = read_excel(uploaded_file)
-        else:
-            df = read_csv(uploaded_file, sep = '\t', index_col = 0)
-    except:
-        df = read_excel(uploaded_file)
 
-    content = df.columns.tolist()
-    Gene_column = content[0]
-
-    if "Annotation/Divergence" in content:
-         # Convert the column names
-        search_word = '([^\ \(]*)\ \(.*'
-
-        for i in range(1, len(content)):
-            match = re.search(search_word, content[i])
-            if match:
-                content[i] = match.group(1).replace(' ', '_')
-        df.columns = content # rename the columns first
-        df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for Excel compatibility
-        pattern = "([^|]*)"
-        repatter = re.compile(pattern)
-        f_annotation = lambda x: repatter.match(x).group(1)
-        df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-        # drop everything before Annotation/Divergence
-        df = df.loc[:,'Annotation/Divergence':]
         content = df.columns.tolist()
-        content[0] = 'Gene'
-        df.columns = [str(content[0])] + _basename_cols(content[1:])
-        st.write("Converted Annotation/Divergence to gene symbols.")
-        df.set_index("Gene", inplace = True)
+        Gene_column = content[0]
 
+        if "Annotation/Divergence" in content:
+            is_homer = True
+             # rename the column names
+            search_word = '([^\ \(]*)\ \(.*'
+
+            for i in range(1, len(content)):
+                match = re.search(search_word, content[i])
+                if match:
+                    content[i] = match.group(1).replace(' ', '_')
+            df.columns = content # rename the columns first
+            df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for Excel compatibility
+            pattern = "([^|]*)"
+            repatter = re.compile(pattern)
+            f_annotation = lambda x: repatter.match(x).group(1)
+            df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
+            # HOMER Raw.txt (analyzeRepeats -noadj): capture Length col BEFORE
+            # the columns left of Annotation/Divergence are dropped below
+            if 'Length' in df.columns:
+                embedded_length = pd.Series(
+                    pd.to_numeric(df['Length'], errors='coerce').values,
+                    index=df['Annotation/Divergence'].astype(str).values)
+            # drop everything before Annotation/Divergence
+            df = df.loc[:,'Annotation/Divergence':]
+            content = df.columns.tolist()
+            content[0] = 'Gene'
+            df.columns = [str(content[0])] + _basename_cols(content[1:])
+            st.write("Converted Annotation/Divergence to gene symbols.")
+            df.set_index("Gene", inplace = True)
+
+
+    # --- classify the uploaded file (drives the length-source choice) ---
+    _has_len = (embedded_length is not None
+                and pd.to_numeric(embedded_length, errors='coerce').notna().any())
+    if is_featurecounts:
+        st.success(f"Detected: **featureCounts counts.txt** "
+                   f"({df.shape[0]} genes x {df.shape[1]} samples) — embedded "
+                   f"`Length` {'captured' if _has_len else 'NOT found'} "
+                   f"(matches the gene model the counts were made with).")
+    elif is_homer:
+        st.success(f"Detected: **HOMER Raw.txt** — embedded `Length` "
+                   f"{'captured' if _has_len else 'NOT found'}.")
+    else:
+        st.info("Detected: **plain expression/count table** (no featureCounts "
+                "header, no HOMER `Annotation/Divergence`, no `Length` "
+                "column). This file carries no gene length → set **Gene "
+                "length source = Transcript-database table**; *Embedded "
+                "Length* cannot be used for it.")
+    if length_source == LS_EMBEDDED and not _has_len:
+        st.warning("**Gene length source = Embedded Length column** is "
+                   "selected, but this file has no usable `Length`. Switch "
+                   "to *Transcript-database table* — otherwise **Calc TPM** "
+                   "will stop with an error.")
 
     if df.isnull().values.sum() > 0:
         st.write("There are " + str(df.isnull().values.sum()) + " NaN in :")
@@ -140,33 +223,57 @@ if uploaded_file is not None:
 
         st.write("The number of genes: " + str(len(df)))
 
-        if species == "mouse":
-            if version == 'APPRIS_vm25':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "mm10_principal_gene_length.tsv"), sep = '\t', index_col=0)
-            elif version == 'APPRIS_vm23':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "mm10_principal_gene_length.vm23.tsv"), sep = '\t', index_col=0)
-            elif version == 'Ensembl_GRCm38.p6':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm38.p6_transcript_lengths.csv"), sep = '\t', index_col=0)
-            elif version == 'Ensembl_GRCm38.p3(2015)':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm38.p3_transcript_lengths.csv"), sep = '\t', index_col=0)
-            elif version == 'Ensembl_GRCm39':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm39_transcript_lengths.csv"), sep = '\t', index_col=0)
+        use_embedded = (length_source == LS_EMBEDDED
+                        and embedded_length is not None
+                        and pd.to_numeric(embedded_length, errors='coerce').notna().any())
+        if length_source == LS_EMBEDDED and not use_embedded:
+            st.error(
+                "**Gene length source = Embedded Length column**, but the "
+                "uploaded file has no usable `Length` column. This source "
+                "requires a featureCounts `counts.txt` or HOMER "
+                "`Homer/Raw.txt` (both carry a `Length` column). Upload one "
+                "of those, or switch **Gene length source** to "
+                "*Transcript-database table*.")
+            st.stop()
+        if use_embedded:
+            length = pd.DataFrame(
+                {'length': pd.to_numeric(embedded_length, errors='coerce')})
+            length.index = length.index.astype(str)
+            length.index.name = 'symbol'
+            length = length.dropna(subset=['length'])
+            length = length[length['length'] > 0]
+            st.write(f"Using the **embedded Length** from the input file "
+                     f"({length.index.nunique()} genes); the length matches the "
+                     f"gene model the counts were generated with — no "
+                     f"transcript-database mismatch.")
         else:
-            if version == 'Ensembl_GRCh38':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCh38_transcript_lengths.csv"), sep = '\t', index_col=0)
-            elif version == 'APPRIS_hg38':
-                length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "hg38_principal_gene_length.v45.tsv"), sep = '\t', index_col=0)
+            # length_source == LS_DBTABLE (the version radio was shown)
+            if species == "mouse":
+                if version == 'APPRIS_vm25':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "mm10_principal_gene_length.tsv"), sep = '\t', index_col=0)
+                elif version == 'APPRIS_vm23':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "mm10_principal_gene_length.vm23.tsv"), sep = '\t', index_col=0)
+                elif version == 'Ensembl_GRCm38.p6':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm38.p6_transcript_lengths.csv"), sep = '\t', index_col=0)
+                elif version == 'Ensembl_GRCm38.p3(2015)':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm38.p3_transcript_lengths.csv"), sep = '\t', index_col=0)
+                elif version == 'Ensembl_GRCm39':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCm39_transcript_lengths.csv"), sep = '\t', index_col=0)
+            else:
+                if version == 'Ensembl_GRCh38':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "GRCh38_transcript_lengths.csv"), sep = '\t', index_col=0)
+                elif version == 'APPRIS_hg38':
+                    length = pd.read_csv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "hg38_principal_gene_length.v45.tsv"), sep = '\t', index_col=0)
 
-#        st.write(length.head())
-        if version in ['APPRIS_vm25', 'APPRIS_hg38', 'APPRIS_vm23']:
-            length = length[['length']]
-            length.index.name = 'symbol'
-        else:
-            length = length.dropna(subset=['external_gene_name','transcript_length'], how='any')
-            length = length.set_index('external_gene_name')
-            length = length[['transcript_length']]
-            length.columns = ['length']
-            length.index.name = 'symbol'
+            if version in ['APPRIS_vm25', 'APPRIS_hg38', 'APPRIS_vm23']:
+                length = length[['length']]
+                length.index.name = 'symbol'
+            else:
+                length = length.dropna(subset=['external_gene_name','transcript_length'], how='any')
+                length = length.set_index('external_gene_name')
+                length = length[['transcript_length']]
+                length.columns = ['length']
+                length.index.name = 'symbol'
 
 #        st.write(length.head())
         if length.index.duplicated().any():
@@ -204,7 +311,11 @@ if uploaded_file is not None:
         df_updated = df.copy(deep=True)
         df_gene_updated  = [x if x not in not_in_length else altgene_df.loc[x,'Updated'] for x in df_gene]
         df_updated['Updated'] = df_gene_updated
-        df_updated = df_updated.dropna(how='any')
+        # Drop ONLY rows with no length mapping (Updated is NaN). Do not use
+        # dropna(how='any') here: that also discarded a gene for ALL samples
+        # if it was NaN in any single sample (NaN counts are already handled
+        # explicitly above via the convert_nan option).
+        df_updated = df_updated.dropna(subset=['Updated'])
         df_updated.index = df_updated['Updated']
         df_updated = df_updated.drop('Updated', axis =1)
 
@@ -214,12 +325,12 @@ if uploaded_file is not None:
         duplicate_genes = df_updated.index.duplicated(keep=False)
         if duplicate_genes.any():
             st.write(f"Found {duplicate_genes.sum()} duplicate gene symbols: {', '.join(set(df_updated.loc[duplicate_genes].index))}")
-            if duplicate_method == 'max':
-                df_updated = df_updated.groupby(level=0).max()
-                st.write("Using maximum values for duplicate gene symbols.")
-            else:
-                df_updated = df_updated.groupby(level=0).mean()
-                st.write("Using mean values for duplicate gene symbols.")
+            # RNA-seq counts for rows mapping to the same gene symbol must be
+            # SUMMED (cf. tximport/featureCounts/HTSeq/DESeq2 gene-level
+            # aggregation). max/mean would under-count and, since TPM is a
+            # closed per-sample-to-1e6 measure, bias every other gene too.
+            df_updated = df_updated.groupby(level=0).sum(numeric_only=True)
+            st.write("Summed counts for duplicate gene symbols (standard).")
 
         st.write(len(df_updated))
 #        st.write(df_updated.head())
@@ -244,27 +355,28 @@ if uploaded_file is not None:
 
         merged_data = merged_data.drop("rpk", axis=1)
         merged_data = merged_data.rename_axis('Gene')
-        tpm_data = merged_data.iloc[:,len(samples)+1:]  # Adjust the slicing to exclude the 'length' column
+        # select TPM columns by name (robust; do not rely on column order)
+        tpm_data = merged_data[[s + '_tpm' for s in samples]]
   #      st.write(tpm_data.head())
   #      st.write(len(tpm_data))
 
         # Create a new DataFrame and fill it in the original gene order
         reordered_tpm_data = pd.DataFrame(index=original_gene_order, columns=tpm_data.columns)
 
-        # orijinaruoforderorderwithtpm_dataofvalthefillmeru
+        # fill in tpm_data values in the original order
         for gene in original_gene_order:
             if gene in tpm_data.index:
                 reordered_tpm_data.loc[gene] = tpm_data.loc[gene]
 
-        # tpm_datatoatedftonotGenetheaddadd
+        # add genes present in tpm_data but not in df
         for gene in tpm_data.index:
             if gene not in original_gene_order:
                 reordered_tpm_data.loc[gene] = tpm_data.loc[gene]
 
-        # NaNtheincludemurowthedeleteremove
+        # drop rows containing NaN
         reordered_tpm_data = reordered_tpm_data.dropna()
 
-        # sourceoftpm_datathefurthernew
+        # update tpm_data with the reordered version
         tpm_data = reordered_tpm_data
 
         st.write(tpm_data.head())
@@ -272,7 +384,7 @@ if uploaded_file is not None:
 
         file_name = os.path.splitext(uploaded_file.name)[0] + ".TPM.tsv"
 
-        tpm_data.columns = tpm_data.columns.str.replace('_tpm', '') # tpmtheremoveku
+        tpm_data.columns = tpm_data.columns.str.replace('_tpm', '') # strip the _tpm suffix
 
         csv = convert_df(tpm_data)
         st.download_button(
@@ -292,4 +404,3 @@ if uploaded_file is not None:
            "text/csv",
            key='download-complete'
         )
-

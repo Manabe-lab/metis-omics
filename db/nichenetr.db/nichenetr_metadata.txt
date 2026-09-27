@@ -1,8 +1,7 @@
 NichenetR Database Files
 ========================
 
-Created: Sun Jul  6 03:46:31 PM JST 2025
-Source: local db directory
+Derived from the nichenetr R package's geneinfo tables (2025-07-06).
 
 Files:
 - nichenetr_v1_original.csv: Original NichenetR v1 (geneinfo_human)
