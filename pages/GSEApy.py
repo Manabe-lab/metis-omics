@@ -751,6 +751,11 @@ if "rnk" not in st.session_state:
 if "rnk_name" not in st.session_state:
     st.session_state.rnk_name = None
 
+# Sign-inversion flag -- stores the inv_switch checkbox state from rank calculation,
+# referenced in the results section (Upregulated / Downregulated display and output dir name).
+if "rnk_inverted" not in st.session_state:
+    st.session_state.rnk_inverted = False
+
 if "pre_res" not in st.session_state:
     st.session_state.pre_res = None
 
@@ -1653,6 +1658,17 @@ elif Analysis_mode == "Prerank":
 
         if st.session_state.pre_res is not None: # Start from here after calculating once
             st.markdown("##### You must run the analysis again if the parameters are changed.")
+            # For a sign-inverted run, show a persistent banner at the top of the results
+            # section spelling out how to interpret the Up/Down labels and plots below.
+            _inv = st.session_state.get('rnk_inverted', False)
+            if _inv:
+                st.warning(
+                    "🔁 **This analysis used a sign-inverted rank**.\n\n"
+                    "- The **'Upregulated' gene sets** below = **Down** in the original data "
+                    "(even with a positive NES, they are downregulated in the original comparison direction)\n"
+                    "- The **'Downregulated' gene sets** below = **Up** in the original data\n\n"
+                    "The plots (enrichment plot / heatmap, etc.) are likewise based on the "
+                    "inverted rank. The output zip name also carries an `_inverted` suffix.")
             st.markdown("---")
             pre_res = st.session_state.pre_res
             gsea_res = st.session_state.gsea_res
@@ -1662,8 +1678,10 @@ elif Analysis_mode == "Prerank":
             terms = st.session_state.terms
             geneset_num = len(terms)
 
+            _up_tag   = "  *(inverted — Down in the original data)*" if _inv else ""
+            _down_tag = "  *(inverted — Up in the original data)*"   if _inv else ""
 
-            st.markdown("##### Upregulated gene sets")
+            st.markdown(f"##### Upregulated gene sets{_up_tag}")
             st.write(str(len(up_res)) + " / " + str(geneset_num))
             st.write(str([up_res.loc[x,'FDR q-val'] < 0.25 for x in up_res.index.values ].count(True)) + ' gene sets are significant at FDR < 25%')
             st.write(str([up_res.loc[x,'FDR q-val'] < 0.1 for x in up_res.index.values ].count(True)) + ' gene sets are significant at FDR < 10%')
@@ -1671,7 +1689,7 @@ elif Analysis_mode == "Prerank":
 
             st.dataframe(up_res)
 
-            st.markdown("##### Downregulated gene sets")
+            st.markdown(f"##### Downregulated gene sets{_down_tag}")
             st.write(str(len(down_res)) + " / " + str(geneset_num))
 
 
@@ -1769,6 +1787,7 @@ elif Analysis_mode == "Prerank":
                      title=GO_name_dir,
                      cmap=plt.cm.viridis,
                      size=dot_size, # adjust dot size
+                     top_term=dot_num,
                      figsize=(dot_x_size, dot_y_size), cutoff=dot_fdr, show_ring=False)
 
                     st.pyplot(p.figure)
@@ -1777,6 +1796,7 @@ elif Analysis_mode == "Prerank":
                      title=GO_name_dir,
                      cmap=plt.cm.viridis,
                      size=dot_size, # adjust dot size
+                     top_term=dot_num,
                      figsize=(dot_x_size,dot_y_size), cutoff=dot_fdr, show_ring=False, ofname=gsea_dir + '/' + GO_name_dir + '.dotplot.pdf',)
                 except:
                     st.write("Error in generating dotplot.")
@@ -1798,7 +1818,9 @@ elif Analysis_mode == "Prerank":
 
             st.write(" ")
 
-            #Barplot
+            #----------Barplot
+            # Term name formatting is already applied in bulk via the GO key rename
+            # (🔤 Term name formatting), so no additional processing is needed here.
             gsea_nes = gsea_res.copy(deep=True)
             gsea_nes["Gene set"] = gsea_nes.index.to_list() # Index cannot be used in sns
             gsea_nes = gsea_nes.sort_values('NES', ascending=False)
@@ -2271,7 +2293,8 @@ elif Analysis_mode == "Gene set score":
     st.write(df.head())
 
     species = st.radio("Species:", ('mouse','human'))
-    db = st.radio("DB:", ('mSigDB','Enrichr', 'Homemade', 'Your own GMT file'))
+    db = st.radio("DB:", ('mSigDB','Enrichr', 'Homemade', 'Your own GMT file'),
+                  help="ssGSEA only works with binary gene sets. For signed sets (CollecTRI/PROGENy, etc.), use decoupleR's Rank mode instead.")
 
     if db == 'mSigDB':
         if species == 'mouse':

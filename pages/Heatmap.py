@@ -8,10 +8,28 @@ import shutil
 import os
 import sys
 import matplotlib.colors as mcolors
-from helper_func import mk_temp_dir
+import io
+from helper_func import mk_temp_dir, guess_species_from_genes, remove_sample_num
+
+
+def remove_common_suffix(strings):
+    """Remove the common suffix shared by a list of sample names (same approach as Calc_DESeq2_LRT)."""
+    if not strings or len(strings) == 0:
+        return []
+    min_length = min(len(s) for s in strings)
+    suffix_length = 0
+    for i in range(1, min_length + 1):
+        suffix = strings[0][-i:]
+        if all(s.endswith(suffix) for s in strings):
+            suffix_length = i
+        else:
+            break
+    if suffix_length == 0:
+        return list(strings)
+    return [s[:-suffix_length] for s in strings]
 from scipy.cluster import hierarchy
 from scipy.spatial.distance import pdist
-from scipy.cluster.hierarchy import linkage as scipy_linkage
+from scipy.cluster.hierarchy import linkage as scipy_linkage, fcluster
 from scipy import stats
 from sklearn.decomposition import NMF
 from statsmodels.stats.multitest import multipletests
@@ -32,6 +50,178 @@ def jaro_winkler_similarity(s1, s2):
     from jellyfish import jaro_winkler_similarity as jw
     return jw(s1, s2)
 
+# ============================================================
+#  Automatic column classification (value / p-value / statistic)
+#  Approach: exclusion-based -- "value = a column that is neither a p-value nor
+#  a statistic". This lets not only log2FC/NES but also plain mean+p style
+#  columns (named only after the sample) get picked up generically as value.
+#  Effect-size patterns (log2FC, etc.) are used only to prioritize ordering and
+#  the default selection (never for membership decisions).
+#  Supports GSEA (NOM p-val, FDR q-val), DESeq2 (log2FC/pvalue/adj.pvalue/stat),
+#  limma (logFC/P.Value/adj.P.Val/t/B), edgeR (logFC/PValue/FDR), etc.
+# ============================================================
+
+# Unambiguous multi-character tokens treated as p-value (unlikely to false-match even as substrings)
+_PVAL_DISTINCT = ('pvalue', 'padj', 'fdr', 'fwer', 'qvalue', 'bonferroni')
+# Trailing tokens that indicate a p-value (single-letter p/q are only accepted as the last token)
+_PVAL_LAST = {'p', 'q', 'pval', 'pvalue', 'pvalues', 'padj', 'fdr', 'fwer', 'qval', 'qvalue'}
+# Unambiguous multi-character tokens treated as a statistic
+_STAT_DISTINCT = ('statistic', 'tstat', 'zstat', 'wald', 'lfcse', 'stderr')
+# Trailing tokens that indicate a statistic (single-letter t/z/b are only accepted as the last token)
+_STAT_LAST = {'stat', 'stats', 'statistic', 't', 'z', 'se', 'b', 'tval', 'tvalue', 'zscore'}
+# Priority groups for effect-size (value) columns. Matched on whole tokens (so 'es' does
+# not false-match inside 'genes'). Also covers lfc / fc / l2fc / avg_log2FC, etc.
+_EFFECT_PRIORITY = [
+    ('log2foldchange', 'log2fc', 'log2ratio', 'l2fc'),
+    ('logfc', 'lfc'),
+    ('nes',),
+    ('foldchange', 'fc'),
+    ('es', 'coef', 'beta', 'estimate', 'logratio', 'logodds'),
+    ('diff', 'delta'),
+    ('mean', 'avg', 'average', 'median'),
+    ('score', 'logcpm', 'basemean', 'expr', 'tpm', 'fpkm', 'cpm'),
+]
+_EFFECT_MULTI = ('foldchange', 'log2fold')  # secondary check for unseparated compound words
+# For unseparated compound words (e.g. geneL2FC). Only longer, less ambiguous keys are
+# allowed to match as a substring ('fc'/'es'/'nes'-style short keys use token matching only).
+# Values are the priority-group index.
+_EFFECT_SUBSTR = {
+    'log2foldchange': 0, 'log2fc': 0, 'log2ratio': 0, 'l2fc': 0,
+    'logfc': 1, 'foldchange': 3, 'logratio': 4, 'basemean': 7, 'logcpm': 7,
+}
+
+
+def _hm_tokens(col):
+    """Split a column name into tokens on [._\\-\\s/] delimiters."""
+    return [t for t in re.split(r'[._\-\s/]+', str(col)) if t]
+
+
+def classify_heatmap_column(col):
+    """Classify a column name as 'value' / 'pvalue' / 'stat' (exclusion-based)."""
+    low = [t.lower() for t in _hm_tokens(col)]
+    if not low:
+        return 'value'
+    last = low[-1]
+    prev = low[-2] if len(low) >= 2 else ''
+    joined = '.'.join(low)
+    # --- p-value ---
+    if any(d in joined for d in _PVAL_DISTINCT):
+        return 'pvalue'
+    if last in _PVAL_LAST:
+        return 'pvalue'
+    if last in ('val', 'value') and prev in ('p', 'q', 'adj'):
+        return 'pvalue'
+    # --- statistic ---
+    if any(d in joined for d in _STAT_DISTINCT):
+        return 'stat'
+    if last in _STAT_LAST:
+        return 'stat'
+    if last in ('val', 'value') and prev in ('t', 'z'):
+        return 'stat'
+    return 'value'
+
+
+def heatmap_effect_rank(col):
+    """Priority score for how effect-size-like a column looks (lower = more effect-size-like). For sorting."""
+    toks = set(t.lower() for t in _hm_tokens(col))
+    joined = ''.join(t.lower() for t in _hm_tokens(col))
+    best = len(_EFFECT_PRIORITY)
+    for i, grp in enumerate(_EFFECT_PRIORITY):
+        if toks & set(grp):
+            best = min(best, i)
+        if i == 0 and any(m in joined for m in _EFFECT_MULTI):
+            best = min(best, i)
+    # Unseparated compound words (e.g. geneL2FC): substring match only for longer keys
+    for sub, i in _EFFECT_SUBSTR.items():
+        if sub in joined:
+            best = min(best, i)
+    return best
+
+
+_HM_SUFFIX_DROP = {
+    'log2fc', 'log2foldchange', 'logfc', 'lfc', 'l2fc', 'fc', 'foldchange',
+    'nes', 'es', 'coef', 'beta', 'estimate', 'logratio',
+    'pvalue', 'pvalues', 'pval', 'p', 'padj', 'adj', 'fdr', 'fwer', 'q', 'qval',
+    'qvalue', 'val', 'value', 'nom', 'stat', 'stats', 'statistic', 't', 'z',
+}
+
+
+def _is_adj_pcol(col):
+    """Whether a p-value column is "adjusted" (adj/FDR/FWER/q-value)."""
+    low = str(col).lower()
+    return any(k in low for k in ('adj', 'fdr', 'fwer', 'padj', 'qval', 'q.val', 'q-val', 'qvalue'))
+
+
+def _pcol_adj_rank(col):
+    """Priority of a p-value column: 0=adj/FDR/q-value (highest priority), 1=FWER, 2=nominal.
+    Used to prioritize adj/FDR first, then FWER, then nominal, both in list ordering and auto-selection."""
+    low = str(col).lower()
+    if any(k in low for k in ('adj', 'fdr', 'padj', 'qval', 'q.val', 'q-val', 'qvalue')):
+        return 0
+    if 'fwer' in low:
+        return 1
+    return 2
+
+
+def _hm_prefix(col):
+    """Strip the trailing metric token off a column name to get the comparison name (prefix).
+    e.g. 'LPA_vs_CTRL.adj.pvalue' / 'LPA_vs_CTRL.log2FC' -> 'lpa.vs.ctrl'"""
+    toks = _hm_tokens(col)
+    while len(toks) > 1 and toks[-1].lower() in _HM_SUFFIX_DROP:
+        toks = toks[:-1]
+    return '.'.join(t.lower() for t in toks)
+
+
+def auto_detect_heatmap_columns(df_columns):
+    """Classify columns into value / pvalue / stat by name, and semi-automatically pair them.
+
+    Returns
+    -------
+    dict with keys:
+        pairs        : {value_col: pvalue_col or None}  suggested pairs
+        value_effect : value columns that look like effect sizes (rank order) -- the main
+                       target of auto-detection
+        value_all    : all value columns (rank order)
+        pvalue       : p-value columns
+        stat         : statistic columns
+    """
+    cols = list(df_columns)
+    cls = {c: classify_heatmap_column(c) for c in cols}
+    pvalue_cols = [c for c in cols if cls[c] == 'pvalue']
+    stat_cols = [c for c in cols if cls[c] == 'stat']
+    value_cols = [c for c in cols if cls[c] == 'value']
+    value_all = sorted(value_cols, key=heatmap_effect_rank)
+    value_effect = [c for c in value_all if heatmap_effect_rank(c) < len(_EFFECT_PRIORITY)]
+
+    def _suggest_pvalue(vcol):
+        # Suggest the p-value column corresponding to a value column.
+        # 1) First identify the "same comparison" (prefix) using string distance (jaro-winkler)
+        #    (pvalue_cols is already classified, so log2FC etc. is excluded -- no mismatched pairing)
+        # 2) Prefer adj/FDR if present within that same comparison (nominal otherwise).
+        # e.g. LPA_vs_CTRL.log2FC -> LPA_vs_CTRL.adj.pvalue (same comparison, FDR preferred)
+        if not pvalue_cols:
+            return None
+        try:
+            sim = {p: jaro_winkler_similarity(vcol, p) for p in pvalue_cols}
+            # p-value columns matching the value column's prefix (comparison name) = same comparison.
+            # If none match (e.g. limma-style names with no comparison prefix), consider all p-value columns.
+            vprefix = _hm_prefix(vcol)
+            same = [p for p in pvalue_cols if _hm_prefix(p) == vprefix] or pvalue_cols
+            # Order: adj/FDR(0) -> FWER(1) -> nominal(2), ties broken by string distance
+            return min(same, key=lambda p: (_pcol_adj_rank(p), -sim[p]))
+        except Exception:
+            return pvalue_cols[0]
+
+    pairs = {v: _suggest_pvalue(v) for v in value_all}
+    return {
+        'pairs': pairs,
+        'value_effect': value_effect,
+        'value_all': value_all,
+        'pvalue': pvalue_cols,
+        'stat': stat_cols,
+    }
+
+
 def find_nes_fdr_pairs(df_columns):
     """
     Detect NES columns and suggest the closest FDR/adj column for each NES column
@@ -50,33 +240,11 @@ def find_nes_fdr_pairs(df_columns):
     fdr_columns : list
         List of detected FDR/adj columns
     """
-    # Detect columns containing NES
-    nes_columns = [col for col in df_columns if 'NES' in col or 'nes' in col.lower()]
-
-    # Detect columns containing FDR or adj
-    fdr_columns = [col for col in df_columns
-                   if 'FDR' in col or 'fdr' in col.lower() or
-                      'adj' in col.lower() or 'p.adj' in col or 'padj' in col.lower()]
-
-    # Suggest the closest FDR column for each NES column
-    nes_fdr_pairs = {}
-
-    for nes_col in nes_columns:
-        if not fdr_columns:
-            nes_fdr_pairs[nes_col] = None
-            continue
-
-        # Calculate similarity with each FDR column
-        similarities = {}
-        for fdr_col in fdr_columns:
-            sim = jaro_winkler_similarity(nes_col, fdr_col)
-            similarities[fdr_col] = sim
-
-        # Select the column with highest similarity
-        best_fdr_col = max(similarities.keys(), key=lambda k: similarities[k])
-        nes_fdr_pairs[nes_col] = best_fdr_col
-
-    return nes_fdr_pairs, nes_columns, fdr_columns
+    # Delegate to the new exclusion-based classifier (return shape kept for backward compatibility).
+    # nes_columns equivalent = value columns that look like effect sizes (log2FC/NES/lfc/fc etc., rank order)
+    # fdr_columns equivalent = p-value columns
+    det = auto_detect_heatmap_columns(df_columns)
+    return det['pairs'], det['value_effect'], det['pvalue']
 
 def prepare_heatmap_with_pvalues(df, nes_fdr_mapping, nes_nominal_p_mapping=None):
     """
@@ -100,8 +268,20 @@ def prepare_heatmap_with_pvalues(df, nes_fdr_mapping, nes_nominal_p_mapping=None
     df_nominal_pvalues : pd.DataFrame or None
         Nominal P-value data (for Stouffer analysis, only if specified)
     """
+    # Keep only valid pairs, excluding None / 'None' / missing columns
+    valid_pairs = {
+        nes: fdr for nes, fdr in nes_fdr_mapping.items()
+        if nes is not None and nes != 'None' and nes in df.columns
+        and fdr is not None and fdr != 'None' and fdr in df.columns
+    }
+    if not valid_pairs:
+        raise ValueError(
+            "There is no valid (value, p-value) pair. "
+            "In Step 2, select a column that exists in the DataFrame for each pair."
+        )
+
     # Extract only NES columns
-    nes_cols = list(nes_fdr_mapping.keys())
+    nes_cols = list(valid_pairs.keys())
     df_values = df[nes_cols].copy()
 
     # Convert value columns to numeric type
@@ -109,7 +289,7 @@ def prepare_heatmap_with_pvalues(df, nes_fdr_mapping, nes_nominal_p_mapping=None
         df_values[col] = pd.to_numeric(df_values[col], errors='coerce')
 
     # Extract corresponding FDR columns and rename
-    fdr_cols = [nes_fdr_mapping[col] for col in nes_cols]
+    fdr_cols = [valid_pairs[col] for col in nes_cols]
     df_pvalues = df[fdr_cols].copy()
     df_pvalues.columns = nes_cols  # Change to same column names as NES columns
 
@@ -120,13 +300,18 @@ def prepare_heatmap_with_pvalues(df, nes_fdr_mapping, nes_nominal_p_mapping=None
     # Process nominal P-value columns
     df_nominal_pvalues = None
     if nes_nominal_p_mapping is not None:
-        nominal_p_cols = [nes_nominal_p_mapping[col] for col in nes_cols]
-        df_nominal_pvalues = df[nominal_p_cols].copy()
-        df_nominal_pvalues.columns = nes_cols  # Change to same column names as NES columns
+        valid_nominal = {
+            nes: nom for nes, nom in nes_nominal_p_mapping.items()
+            if nes in nes_cols and nom is not None and nom != 'None' and nom in df.columns
+        }
+        if valid_nominal:
+            nominal_cols_ordered = [valid_nominal[c] for c in nes_cols if c in valid_nominal]
+            keep_nes_cols = [c for c in nes_cols if c in valid_nominal]
+            df_nominal_pvalues = df[nominal_cols_ordered].copy()
+            df_nominal_pvalues.columns = keep_nes_cols
 
-        # Convert nominal P-value columns to numeric type
-        for col in df_nominal_pvalues.columns:
-            df_nominal_pvalues[col] = pd.to_numeric(df_nominal_pvalues[col], errors='coerce')
+            for col in df_nominal_pvalues.columns:
+                df_nominal_pvalues[col] = pd.to_numeric(df_nominal_pvalues[col], errors='coerce')
 
     return df_values, df_pvalues, df_nominal_pvalues
 
@@ -197,181 +382,16 @@ def stouffer_combine_pvalues(pval_matrix, effect_matrix):
 
     return combined_pvalues_series, combined_fdr_series, mean_effects_series
 
-def add_significance_dots(ax, data_matrix, pval_matrix, max_log_p=5,
-                         p_thresholds=[0.001, 0.01, 0.05],
-                         dot_color='white', dot_alpha=1.0, max_dot_size_percent=100,
-                         dot_edge_color='black', dot_edge_width=0.1,
-                         p_threshold_visualization=1.0, scale_method='log10'):
-    """
-    Add dots to each heatmap cell according to P-value
-
-    Parameters
-    ----------
-    ax : matplotlib axes
-        Axes of the heatmap (expected to be g.ax_heatmap)
-    data_matrix : np.ndarray or pd.DataFrame
-        Heatmap value data
-    pval_matrix : np.ndarray or pd.DataFrame
-        P-value data (same shape as data_matrix)
-    max_log_p : float
-        Maximum value of -log10(p) (for scaling)
-    p_thresholds : list
-        P-value thresholds to display in legend
-    dot_color : str
-        Dot fill color (default: 'white')
-    dot_alpha : float
-        Dot transparency
-    max_dot_size_percent : int
-        Maximum dot size as percentage of cell height (default: 100)
-    dot_edge_color : str
-        Dot edge (outline) color (default: 'black')
-    dot_edge_width : float
-        Dot edge (outline) width (default: 0.1)
-    p_threshold_visualization : float
-        Maximum P-value threshold for dot display (default: 1.0)
-        P-values larger than this value will not show dots
-    scale_method : str
-        Scaling method: 'log10' or 'linear'
-
-    Notes
-    -----
-    If P=0 values are detected, a warning will be displayed and they will be drawn as maximum-sized dots.
-    """
-    from matplotlib.lines import Line2D
-
-    # Convert DataFrame to ndarray
-    if isinstance(data_matrix, pd.DataFrame):
-        data_matrix = data_matrix.values
-    if isinstance(pval_matrix, pd.DataFrame):
-        pval_matrix = pval_matrix.values
-
-    # Detect and replace P=0 (treat P=0 as maximum significance)
-    zero_p_mask = (pval_matrix == 0) & (~np.isnan(pval_matrix))
-    zero_p_count = np.sum(zero_p_mask)
-    if zero_p_count > 0:
-        # Get minimum non-zero P-value in data
-        non_zero_pvals = pval_matrix[(pval_matrix > 0) & (~np.isnan(pval_matrix))]
-        if len(non_zero_pvals) > 0:
-            min_nonzero_p = np.min(non_zero_pvals)
-            replacement_p = min_nonzero_p  # Display with same size as minimum non-zero P-value
-        else:
-            replacement_p = 1e-10  # Fallback
-
-        # Display warning
-        st.warning(f"⚠️ {zero_p_count} cells with P-value=0 detected. These will be displayed with the same size as the minimum non-zero P-value ({replacement_p:.2e}).")
-        # Replace P=0 with minimum non-zero P-value (display as same-sized dots)
-        pval_matrix = pval_matrix.copy()  # Copy to avoid modifying original data
-        pval_matrix[zero_p_mask] = replacement_p
-
-    # Calculate cell height (in points)
-    fig = ax.get_figure()
-    bbox = ax.get_position()
-    fig_height_inches = fig.get_figheight()
-    ax_height_inches = bbox.height * fig_height_inches
-    ax_height_points = ax_height_inches * 72  # 1 inch = 72 points
-
-    n_rows = data_matrix.shape[0]
-    cell_height_points = ax_height_points / n_rows
-
-    # Limit maximum dot size to specified percentage of cell height
-    max_dot_size = (max_dot_size_percent / 100.0) * cell_height_points
-
-    # Get minimum P-value in actual data (used for both scaling methods)
-    min_p_in_data = None
-    # Extract valid P-values from numpy array
-    valid_mask = (~np.isnan(pval_matrix)) & (pval_matrix < 1) & (pval_matrix > 0) & (pval_matrix <= p_threshold_visualization)
-    valid_pvals = pval_matrix[valid_mask]
-    if len(valid_pvals) > 0:
-        min_p_in_data = np.min(valid_pvals)
-
-    # For log10 scaling, dynamically calculate max_log_p based on minimum P-value in data
-    dynamic_max_log_p = max_log_p  # Default value
-    if scale_method == 'log10' and min_p_in_data is not None and min_p_in_data > 0:
-        dynamic_max_log_p = -np.log10(min_p_in_data)
-
-    # Draw dot in each cell
-    for i in range(data_matrix.shape[0]):
-        for j in range(data_matrix.shape[1]):
-            p_val = pval_matrix[i, j]
-
-            # Skip invalid P-values or P-values larger than threshold
-            if np.isnan(p_val) or p_val >= 1 or p_val <= 0 or p_val > p_threshold_visualization:
-                continue
-
-            # Calculate value according to scaling method
-            if scale_method == 'log10':
-                # Calculate -log10(p) (dynamically scale based on minimum P-value in data)
-                transformed_val = -np.log10(p_val)
-                normalized = transformed_val / dynamic_max_log_p if dynamic_max_log_p > 0 else 0
-                normalized = max(0.0, min(1.0, normalized))  # Clip to 0-1
-            else:  # linear
-                # Linear scaling: scale between p_threshold_visualization (minimum size) and min_p_in_data (maximum size)
-                if min_p_in_data is not None and p_threshold_visualization > min_p_in_data:
-                    # Smaller p_val results in larger normalized
-                    normalized = (p_threshold_visualization - p_val) / (p_threshold_visualization - min_p_in_data)
-                    # Clip to 0-1 range
-                    normalized = max(0.0, min(1.0, normalized))
-                else:
-                    normalized = 1.0  # Fallback (all maximum size)
-
-            # Continuous scaling (range 0.20 to 1.0)
-            scaled_size = 0.20 + 0.80 * normalized
-            final_size = max_dot_size * scaled_size  # Scale based on max_dot_size
-
-            # Draw dot (adjust to seaborn heatmap coordinate system)
-            ax.plot(j + 0.5, i + 0.5, 'o',
-                   markersize=final_size,
-                   markerfacecolor=dot_color,
-                   markeredgecolor=dot_edge_color,
-                   markeredgewidth=dot_edge_width,
-                   alpha=dot_alpha)
-
-    # Add legend
-    legend_elements = []
-
-    for p in sorted(p_thresholds):
-        # Calculate value according to scaling method (same logic as heatmap)
-        if scale_method == 'log10':
-            transformed_val = -np.log10(p)
-            normalized = transformed_val / dynamic_max_log_p if dynamic_max_log_p > 0 else 0
-            normalized = max(0.0, min(1.0, normalized))  # Clip to 0-1
-        else:  # linear
-            # Same normalization as heatmap (scale between p_threshold_visualization and min_p_in_data)
-            if min_p_in_data is not None and p_threshold_visualization > min_p_in_data:
-                normalized = (p_threshold_visualization - p) / (p_threshold_visualization - min_p_in_data)
-                # Clip to 0 if legend P-value is larger than threshold, clip to 1 if too small
-                normalized = max(0.0, min(1.0, normalized))
-            else:
-                normalized = 1.0  # Fallback
-
-        scaled_size = 0.20 + 0.80 * normalized
-        # Same size calculation as heatmap
-        legend_size = max_dot_size * scaled_size
-
-        legend_elements.append(
-            Line2D([0], [0], marker='o', color='w',
-                   markerfacecolor=dot_color,
-                   markeredgecolor=dot_edge_color,
-                   markeredgewidth=dot_edge_width,
-                   alpha=dot_alpha,
-                   markersize=legend_size,
-                   label=f'p={p}')
-        )
-
-    # Place legend (positioned outside upper right of figure)
-    fig = ax.get_figure()
-    p_legend = fig.legend(
-        handles=legend_elements,
-        title="P-value",
-        loc='upper left',
-        bbox_to_anchor=(1.02, 1.0),
-        fontsize=9,
-        frameon=True,
-        title_fontsize=10,
-        bbox_transform=fig.transFigure
-    )
-
-    return ax
+# Drawing functions (P-value overlay + bubble plot) extracted to the shared module heatmap_plot.py
+from heatmap_plot import (
+    add_significance_dots,
+    _classify_significance,
+    add_significance_asterisks,
+    add_significance_borders,
+    draw_bubble_plot,
+    replace_clustermap_with_bubble,
+    apply_pvalue_overlays,
+)
 
 @st.cache_data
 def convert_df(df):
@@ -381,6 +401,103 @@ def convert_df(df):
 def read_excel(file, index_col=None, header = 0):
     df_xl = pd.read_excel(file, index_col = index_col, header = header)
     return df_xl
+
+
+def combine_value_pvalue_sheets(xls, value_sheet, pval_sheet, pval_suffix=".pval"):
+    """Combine two Excel sheets (a value sheet + a p-value sheet, sharing the same structure) into one.
+    Value columns are kept as-is; p-value columns are renamed to `{column}.pval` and concatenated
+    side-by-side. This lets the column classifier automatically pair {sample} <-> {sample}.pval.
+
+    Returns
+    -------
+    combined : pd.DataFrame   first column = gene names + value columns + p-value columns
+    msgs     : list[str]      warning messages when structures don't match
+    """
+    dval = pd.read_excel(xls, sheet_name=value_sheet, index_col=0)
+    dpv = pd.read_excel(xls, sheet_name=pval_sheet, index_col=0)
+    msgs = []
+    # Align rows (genes): if not an exact match, use only the common rows (preserving the value sheet's order)
+    if list(dval.index) != list(dpv.index):
+        common = [g for g in dval.index if g in set(dpv.index)]
+        if not common:
+            raise ValueError("The value sheet and p-value sheet have no rows (genes) in common.")
+        msgs.append(f"Rows (genes) do not match exactly -> using only the {len(common)} common rows.")
+        dval = dval.loc[common]
+        dpv = dpv.loc[common]
+    # Align columns (samples)
+    if list(dval.columns) != list(dpv.columns):
+        commonc = [c for c in dval.columns if c in set(dpv.columns)]
+        if not commonc:
+            raise ValueError("The value sheet and p-value sheet have no columns (samples) in common.")
+        msgs.append(f"Columns (samples) do not match exactly -> using only the {len(commonc)} common columns.")
+        dval = dval[commonc]
+        dpv = dpv[commonc]
+    dpv = dpv.copy()
+    dpv.columns = [f"{c}{pval_suffix}" for c in dpv.columns]
+    combined = pd.concat([dval, dpv], axis=1).reset_index()
+    return combined, msgs
+
+
+def _df_to_headerless(df_with_headers):
+    """Convert a normal DataFrame to the equivalent of read_excel(header=None) (row 0 = column names,
+    integer columns). Lets it pass through the existing post-upload processing unchanged (which
+    turns row 0 into the column names)."""
+    return pd.DataFrame(
+        np.vstack([np.array(df_with_headers.columns, dtype=object),
+                   df_with_headers.to_numpy()])
+    )
+
+
+def load_excel_with_optional_two_sheets(uploaded_file):
+    """Load an Excel file. If it has multiple sheets, offer the option to combine a
+    "value sheet + p-value sheet" pair. Returns a header=None-style DataFrame compatible
+    with the existing flow. Sets st.session_state['hm_two_sheet_mode']=True when
+    two-sheet mode is used."""
+    st.session_state['hm_two_sheet_mode'] = False
+    try:
+        xls = pd.ExcelFile(uploaded_file)
+        sheets = xls.sheet_names
+    except Exception:
+        uploaded_file.seek(0)
+        return read_excel(uploaded_file, index_col=None, header=None)
+
+    if len(sheets) >= 2:
+        st.markdown("###### 📑 Multiple sheets found in the Excel file")
+        two_sheet = st.checkbox(
+            "Load as a two-sheet layout (value sheet + p-value sheet, same gene x sample structure)",
+            value=False, key='hm_two_sheet_check',
+            help="Use this when one tab has values such as means and the other tab has the "
+                 "corresponding p-values, with the same row/column structure.",
+        )
+        if two_sheet:
+            c1, c2 = st.columns(2)
+            with c1:
+                vsheet = st.selectbox("Value sheet", sheets, index=0, key='hm_val_sheet')
+            with c2:
+                pidx = 1 if len(sheets) > 1 else 0
+                psheet = st.selectbox("P-value sheet", sheets, index=pidx, key='hm_pval_sheet')
+            if vsheet == psheet:
+                st.warning("Please choose different sheets for the value sheet and the p-value sheet.")
+                uploaded_file.seek(0)
+                return read_excel(uploaded_file, index_col=None, header=None)
+            try:
+                combined, msgs = combine_value_pvalue_sheets(xls, vsheet, psheet)
+            except Exception as e:
+                st.error(f"Failed to combine the two sheets: {e}")
+                st.stop()
+            for m in msgs:
+                st.warning(m)
+            n_val = (combined.shape[1] - 1) // 2
+            st.success(
+                f"✓ Combined 2 sheets: {n_val} value columns + {n_val} p-value columns (`.pval`), "
+                f"{combined.shape[0]} genes. Turn on **P-value overlay mode** below."
+            )
+            st.session_state['hm_two_sheet_mode'] = True
+            return _df_to_headerless(combined)
+
+    # Single sheet or two-sheet mode not used -> read the first sheet with header=None as before
+    uploaded_file.seek(0)
+    return read_excel(uploaded_file, index_col=None, header=None)
 
 @st.cache_data
 def read_csv(file, index_col=None, sep=',', header= 0):
@@ -469,25 +586,61 @@ def show_colormap(cmap_name):
     ax.imshow(gradient, aspect='auto', cmap=plt.get_cmap(cmap_name))
     ax.set_axis_off()
     st.pyplot(fig)
+    plt.close(fig)
 
 
 @st.cache_data
 def perform_clustering_computation(data, method, metric):
     st.write(method)
     st.write(metric)
-    # Perform data normalization and preprocessing here (if needed)
 
-    # Row clustering
-    row_distances = pdist(data, metric)
+    # Spearman has no direct scipy.pdist metric, so rank the data first and use the Pearson
+    # correlation distance (equivalent, since Spearman's rho = Pearson(rank(x), rank(y)))
+    if metric == 'spearman':
+        # Row-direction clustering: rank within each row -> Pearson across rows
+        ranked_rows = np.apply_along_axis(lambda v: pd.Series(v).rank().values, 1, data)
+        row_distances = pdist(ranked_rows, 'correlation')
+        # Column-direction clustering: rank within each column -> Pearson across columns
+        ranked_cols = np.apply_along_axis(lambda v: pd.Series(v).rank().values, 0, data)
+        col_distances = pdist(ranked_cols.T, 'correlation')
+    else:
+        # Row clustering
+        row_distances = pdist(data, metric)
+        # Column clustering
+        col_distances = pdist(data.T, metric)
+
     row_linkage = scipy_linkage(row_distances, method)
-
-    # Column clustering
-    col_distances = pdist(data.T, metric)
     col_linkage = scipy_linkage(col_distances, method)
 
     return row_linkage, col_linkage, row_distances, col_distances
 
-def plot_clustermap(df, row_linkage, col_linkage, v_center, cmap, v_min, v_max, y_c, x_c, xticklabels, yticklabels, annot, fmt, linewidths, linecolor, py_x_size, py_y_size, x_font_size, y_font_size):
+def sort_within_clusters(df, cluster_col, sort_using='mean', ascending=False):
+    """Group rows by cluster order and sort rows within each cluster"""
+    parts = []
+    exclude = {cluster_col}
+    for c in sorted(df[cluster_col].unique()):
+        cluster_df = df[df[cluster_col] == c]
+        numeric_cols = [col for col in cluster_df.columns if col not in exclude]
+        if sort_using == 'mean':
+            sort_key = cluster_df[numeric_cols].mean(axis=1)
+        elif sort_using == 'median':
+            sort_key = cluster_df[numeric_cols].median(axis=1)
+        elif sort_using == 'max':
+            sort_key = cluster_df[numeric_cols].max(axis=1)
+        elif sort_using == 'min':
+            sort_key = cluster_df[numeric_cols].min(axis=1)
+        elif sort_using == 'sum':
+            sort_key = cluster_df[numeric_cols].sum(axis=1)
+        else:
+            sort_key = cluster_df[numeric_cols].mean(axis=1)
+        cluster_df = cluster_df.iloc[sort_key.argsort()]
+        if not ascending:
+            cluster_df = cluster_df.iloc[::-1]
+        parts.append(cluster_df)
+    return pd.concat(parts)
+
+
+def plot_clustermap(df, row_linkage, col_linkage, v_center, cmap, v_min, v_max, y_c, x_c, xticklabels, yticklabels, annot, fmt, linewidths, linecolor, py_x_size, py_y_size, x_font_size, y_font_size, gene_fontstyle='normal'):
     g = sns.clustermap(
         df,
         row_linkage=row_linkage,
@@ -507,28 +660,120 @@ def plot_clustermap(df, row_linkage, col_linkage, v_center, cmap, v_min, v_max, 
         figsize=(py_x_size, py_y_size)
     )
     g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize=x_font_size)
-    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size)
+    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=gene_fontstyle)
     return g
 
-def clean_column_name(col):
-    if isinstance(col, (int, float)):
-        # For integers, convert to string as is
-        if col.is_integer():
-            return str(int(col))
-        # For decimals, remove trailing zeros
-        return f'{col:g}'
-    elif isinstance(col, str):
-        # For strings, try to convert to number if possible
-        try:
-            num = float(col)
-            if num.is_integer():
-                return str(int(num))
-            return f'{num:g}'
-        except ValueError:
-            # If cannot convert to number, return as is
-            return col
-    else:
-        return str(col)
+def draw_cluster_boundaries(g, boundaries, color='black', linewidth=0.5, gap=0.0):
+    """Draw horizontal lines at cluster boundaries. Adds a white-band gap when gap > 0."""
+    ax = g.ax_heatmap
+    for b in boundaries:
+        if gap > 0:
+            ax.axhspan(b - gap / 2, b + gap / 2, color='white', zorder=2, linewidth=0)
+        ax.axhline(y=b, color=color, linewidth=linewidth, zorder=3)
+
+def filter_transform_data(df, nonzero, use_pvalue,
+                          do_manip, div_unit, howlog,
+                          min_val, max_val, delta_val, fold_val, min_variance,
+                          high_min_val, high_max_val, top_n,
+                          calc_z, gene_subset_tuple,
+                          group_avg=False, group_map=()):
+    """Cache filtering, transformation, Z-score, group averaging, and gene subsetting.
+
+    Group averaging (replicate aggregation) is applied **after** the z-score (mode A):
+    log -> z-score (across all samples) -> mean of same-group columns. When z-score is
+    OFF: log -> group mean. Estimating the scale from all replicates keeps this stable
+    even with few groups.
+    """
+    # Basic cleaning (non-P-value mode)
+    if not use_pvalue:
+        if nonzero:
+            df = df.loc[~(df == 0).all(axis=1)]
+        df = df.dropna(how='any', axis=0)
+        df = df.astype(float)
+
+    # Filter and transform
+    if do_manip:
+        if div_unit != 1:
+            df = df / div_unit
+
+        f_inf = -float('inf')
+        p_inf = float('inf')
+
+        if min_val != f_inf:
+            df = df[df.min(axis=1) > min_val]
+        if max_val != f_inf:
+            df = df[df.max(axis=1) > max_val]
+        if delta_val > 1:
+            df = df[df.max(axis=1) > df.min(axis=1) + delta_val]
+        if fold_val > 1:
+            df = df[df.max(axis=1) > df.min(axis=1) * fold_val]
+        if min_variance > 0:
+            df = df.loc[df.index[df.var(axis=1) > min_variance], :]
+        if high_min_val != p_inf:
+            df = df[df.max(axis=1) <= high_min_val]
+        if high_max_val != p_inf:
+            df = df[df.min(axis=1) <= high_max_val]
+        if top_n != p_inf:
+            top_ix = df.mean(axis=1).sort_values(ascending=False).head(int(top_n)).index
+            new_index = [x for x in df.index.to_list() if x in top_ix]
+            df = df.loc[new_index, :]
+
+        df = df.astype('float')
+
+        if howlog == 'log2+1': df = np.log2(df + 1)
+        elif howlog == 'log2': df = np.log2(df)
+        elif howlog == 'loge+1': df = np.log1p(df)
+        elif howlog == 'loge': df = np.log(df)
+        elif howlog == 'log10+1': df = np.log10(df + 1)
+        elif howlog == 'log10': df = np.log10(df)
+        elif howlog == 'asinh': df = np.arcsinh(df)
+
+    # Z-score (mode A: z-score across all samples -> then group averaging)
+    center0_z = False
+    low_var_cols = []
+    if calc_z:
+        center0_z = True
+        m = df.mean(1)
+        s = df.std(1)
+        df = df.sub(m, axis=0).div(s, axis=0)
+        df = np.round(df, decimals=10)
+        df = df.loc[~(df == 0).all(axis=1)]
+        df = df.dropna(how='any', axis=0)
+
+    # Group averaging (average replicates within each condition). Applied after z-score (mode A).
+    # Groups are ordered by column appearance order. Averages the log/z-transformed values,
+    # not the raw TPM.
+    if group_avg and group_map:
+        gmap = dict(group_map)
+        groups = [gmap.get(c, c) for c in df.columns]
+        seen = []
+        for g in groups:
+            if g not in seen:
+                seen.append(g)
+        df = pd.DataFrame(
+            {g: df.loc[:, [c for c, gg in zip(df.columns, groups) if gg == g]].mean(axis=1)
+             for g in seen}
+        )
+
+    # Judge the low-variance-column warning on the final columns (after group averaging)
+    if calc_z:
+        col_stds = df.std(axis=0)
+        low_var_cols = col_stds[col_stds < 0.1].index.tolist()
+
+    # Gene subset
+    if gene_subset_tuple is not None:
+        df_index_set = set(df.index.tolist())
+        gene_subset = []
+        for gene in gene_subset_tuple:
+            matches = [x for x in df_index_set if x.lower() == gene.lower()]
+            if matches:
+                gene_subset.append(matches[0])
+        if gene_subset:
+            df = df.loc[gene_subset, :]
+
+    df = df.astype(float)
+    return df, center0_z, low_var_cols
+
 
 st.markdown("### Heatmap")
 st.sidebar.title("Options")
