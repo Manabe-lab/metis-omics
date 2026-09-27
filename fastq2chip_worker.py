@@ -45,6 +45,21 @@ from Fastq2ChIP import (
 )
 
 
+
+def _safe_to_delete_dir(path):
+    """Guard against accidentally deleting mount roots, shallow paths, or the home directory."""
+    if not path:
+        return False
+    real = os.path.realpath(str(path))
+    if not os.path.isdir(real) or os.path.ismount(real):
+        return False
+    if real.count(os.sep) < 3:  # Reject paths shallower than /mnt/XXX or /home/user
+        return False
+    if real == os.path.realpath(str(Path.home())):
+        return False
+    return True
+
+
 def now_iso():
     from datetime import datetime
     return datetime.now().isoformat(timespec='seconds')
@@ -353,6 +368,19 @@ def main(job_dir):
                 error=None,
             )
             logger.info(f"  Local FASTQ dir: {local_dir}")
+        elif data_source == "geo":
+            update_status(
+                job_dir,
+                status="downloading",
+                step="Starting GEO/SRA download",
+                progress_pct=5,
+                started_at=now_iso(),
+                error=None,
+            )
+            from geo_sra_download import download_geo_runs_bulk
+            local_dir = download_geo_runs_bulk(
+                config["geo_runs"], config["local_dir"],
+                lambda **kw: update_status(job_dir, **kw), logger)
         else:
             update_status(
                 job_dir,
@@ -439,11 +467,15 @@ def main(job_dir):
                         pass
             else:
                 logger.info("\n>>> Cleanup: removing FASTQ and intermediate files")
-                try:
-                    shutil.rmtree(local_dir)
-                    logger.info(f"  Removed: {local_dir}")
-                except Exception as e:
-                    logger.warning(f"  Cleanup failed: {e}")
+                if _safe_to_delete_dir(local_dir):
+                    try:
+                        shutil.rmtree(local_dir)
+                        logger.info(f"  Removed: {local_dir}")
+                    except Exception as e:
+                        logger.warning(f"  Cleanup failed: {e}")
+                else:
+                    logger.warning(
+                        f"  Cleanup skipped: {local_dir} looks like a mount root or similar; not deleting")
 
         update_status(
             job_dir,

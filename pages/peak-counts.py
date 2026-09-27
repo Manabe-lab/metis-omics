@@ -14,7 +14,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_browser, server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -156,11 +156,10 @@ with tab_run:
         st.info(f"{len(bam_files_up)} BAM files uploaded")
         bam_server = None
     else:
-        bam_server = server_file_browser(
+        bam_server = server_file_tree_browser(
             label="Or select BAM files from server",
             file_extensions=('.bam',),
             key_prefix="pc_bam",
-            multiple=True,
         )
         bam_mode = "server" if bam_server else None
 

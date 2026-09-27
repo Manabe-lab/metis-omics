@@ -20,7 +20,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_browser, server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -331,11 +331,10 @@ with tab_run:
         bam_files = []
     else:
         st.markdown("#### BAM files")
-        bam_files = server_file_browser(
+        bam_files = server_file_tree_browser(
             label="Select BAM files",
             file_extensions=('.bam',),
-            key_prefix="hq_bam",
-            multiple=True)
+            key_prefix="hq_bam")
         if not bam_files:
             bam_files = []
         tag_dirs = []

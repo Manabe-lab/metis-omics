@@ -16,7 +16,7 @@ import io
 import time
 import shutil
 import plotly.express as px
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 st.set_page_config(page_title="Peak Merge", page_icon="", layout="wide")
 
@@ -273,11 +273,10 @@ with col_upload:
     )
 
 with col_server:
-    server_files = server_file_browser(
+    server_files = server_file_tree_browser(
         label="Select files from server",
         file_extensions=('.bed', '.narrowPeak', '.broadPeak'),
         key_prefix="pm",
-        multiple=True,
     )
 
 # Build file list

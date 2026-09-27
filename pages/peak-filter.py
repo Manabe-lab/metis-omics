@@ -13,7 +13,7 @@ import os
 import subprocess
 import tempfile
 import matplotlib.pyplot as plt
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 
 def determine_file_type(filename):
@@ -196,11 +196,10 @@ if uploaded_files:
     file_names = [f.name for f in uploaded_files]
 else:
     st.markdown("---")
-    selected_files = server_file_browser(
+    selected_files = server_file_tree_browser(
         label="Or select from server",
         file_extensions=('.bed', '.txt', '.narrowPeak', '.broadPeak'),
         key_prefix="peak_filter",
-        multiple=True,
     )
     input_mode = "server" if selected_files else None
     if selected_files:

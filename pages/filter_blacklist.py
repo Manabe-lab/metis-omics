@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 import io
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 
 def sort_bed(input_file, output_file):
@@ -93,6 +93,8 @@ def _resolve_blacklist(genome, blacklist_type):
         return f"{genome}-blacklist.v1.bed"
     elif blacklist_type == 'ENCODEv2':
         return f"{genome}-blacklist.v2.bed"
+    elif blacklist_type == 'Kundaje Unified (hg38)':
+        return f"{genome}-Kundaje-Unified.bed"
     elif blacklist_type == 'ATAC+ENCODEv2':
         return f"{genome}.ENCODE.ATAC.bed"
     return f"{genome}-blacklist.v2.bed"
@@ -102,11 +104,19 @@ st.title('Blacklist Filter App')
 st.write("ChIP-seq: ENCODE")
 st.write("ATAC: https://github.com/buenrostrolab/mitoblacklist/tree/master/peaks")
 st.write('CUT&RUN: CUT&RUN blacklist (Nordin et al. Bioinformatics 2023;39:bbad538)')
+st.write('Kundaje Unified (hg38 only): manually curated ENCFF356LFX. '
+         'Designed to avoid overlap with genes and cancer drivers; '
+         'recommended when using a fixed list '
+         '(Wall et al. Bioinformatics 2026;42:btag110)')
 
 genome = st.radio('Select genome', ['hg38', 'mm10', 'mm39'], index=1)
 blacklist_type = st.radio('Select blacklist',
-                          ['CUT&RUN', 'ENCODEv1', 'ENCODEv2', 'ATAC', 'ATAC+ENCODEv2'],
+                          ['CUT&RUN', 'ENCODEv1', 'ENCODEv2',
+                           'Kundaje Unified (hg38)', 'ATAC', 'ATAC+ENCODEv2'],
                           index=0)
+if blacklist_type == 'Kundaje Unified (hg38)' and genome != 'hg38':
+    st.warning('Kundaje Unified is hg38-only (no mouse version exists). '
+               'Please select hg38 as the genome.')
 
 # --- Input ---
 uploaded_files = st.file_uploader("Upload peak/bed files",
@@ -120,11 +130,10 @@ if uploaded_files:
     selected_files = None
 else:
     st.markdown("---")
-    selected_files = server_file_browser(
+    selected_files = server_file_tree_browser(
         label="Or select from server",
         file_extensions=('.txt', '.bed', '.narrowPeak', '.broadPeak'),
         key_prefix="bl_filter",
-        multiple=True,
     )
     input_mode = "server" if selected_files else None
 

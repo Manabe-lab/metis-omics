@@ -242,6 +242,14 @@ with tab_run:
         key="hp_style")
     style = [k for k, v in STYLE_OPTIONS.items() if v == style_label][0]
 
+    # HOMER's internal per-style defaults for -L (checked in findPeaks help/source):
+    #   factor 4.0 / histone 0 (-region -size 500 -L 0) / atac 2.0
+    # Sync the widget when the style changes; if left at the default, -L is not passed
+    _HP_STYLE_L = {"factor": 4.0, "histone": 0.0, "atac": 2.0, "super": 4.0}
+    if st.session_state.get("_hp_prev_style") != style:
+        st.session_state["hp_L"] = _HP_STYLE_L.get(style, 4.0)
+        st.session_state["_hp_prev_style"] = style
+
     st.markdown("---")
 
     # --- Input mode ---
@@ -367,9 +375,13 @@ with tab_run:
             help="Fold enrichment over input. 0 = skip")
         fold_local = st.number_input(
             "Fold over local (-L)", min_value=0.0,
-            max_value=100.0, value=4.0, step=0.5,
+            max_value=100.0, step=0.5,
             key="hp_L",
-            help="Fold enrichment over local background. 0 = skip")
+            help="Fold enrichment over local background. 0 = skip. "
+                 "Auto-synced to HOMER's per-style default when the style "
+                 "changes (factor: 4 / histone: 0 / atac: 2). histone uses "
+                 "L=0 by design in HOMER, since the local background window "
+                 "falls inside broad domains")
         fold_clonal = st.number_input(
             "Clonal fold (-C)", min_value=0.0,
             max_value=100.0, value=2.0, step=0.5,
@@ -472,17 +484,24 @@ with tab_run:
             if not save_dir:
                 save_dir = os.path.join(JOBS_DIR, "homer_peaks_output")
 
+            # Pass a flag only when changed from the HOMER defaults
+            # (F4 / C2 / P1e-4 / fdr0.001 / localSize10000) and the
+            # style-specific -L default (to avoid overriding the style's
+            # internal settings, especially histone's -L 0)
+            def _hp_if_changed(val, default):
+                return None if val == default else val
+
             homer_opts = {
                 "style": style,
                 "size": size_val,
                 "minDist": min_dist,
                 "fragLength": frag_len,
-                "F": fold_input,
-                "L": fold_local,
-                "C": fold_clonal,
-                "P": poisson_input,
-                "fdr": fdr_val,
-                "localSize": local_size,
+                "F": _hp_if_changed(fold_input, 4.0),
+                "L": _hp_if_changed(fold_local, _HP_STYLE_L.get(style, 4.0)),
+                "C": _hp_if_changed(fold_clonal, 2.0),
+                "P": _hp_if_changed(poisson_input, 0.0001),
+                "fdr": _hp_if_changed(fdr_val, 0.001),
+                "localSize": _hp_if_changed(local_size, 10000),
                 "tagThreshold": tag_threshold if tag_threshold > 0 else None,
                 "region": region,
                 "center": center,

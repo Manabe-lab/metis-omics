@@ -31,7 +31,7 @@ def install_r_packages():
     return True
 
 def setup_r_environment():
-    """Set up and diagnose R environment"""
+    """Set up and diagnose the R environment"""
     try:
         if not install_r_packages():
             return False
@@ -59,7 +59,7 @@ def calc_csi(reg, reg2, pearson_cor):
     return np.sum(sums == pearson_cor_sub.shape[0]) / total_n
 
 def calculate_csi_batch(regulon_pairs, pearson_cor, regulon_names):
-    """Calculate CSI in batch processing"""
+    """Calculate CSI in batches"""
     results = []
     for reg, reg2 in regulon_pairs:
         fraction_lower = calc_csi(reg, reg2, pearson_cor)
@@ -68,7 +68,17 @@ def calculate_csi_batch(regulon_pairs, pearson_cor, regulon_names):
 
 @st.cache_data(show_spinner=False, hash_funcs={pd.DataFrame: lambda x: hash(str(x.values.tobytes()))})
 def calculate_csi(_regulonAUC, calc_extended=False, verbose=False):
-    """Main function for CSI calculation"""
+    """Main function for CSI calculation
+
+    This implementation is a Python port of calc_csi/compare_pcc from
+    FloWuenne/scFunctions (R):
+    https://github.com/FloWuenne/scFunctions/blob/master/R/calculate_csi.R
+
+    It is the de facto standard implementation in the SCENIC community.
+    The handling of mixed cases differs subtly from the strict definition in
+    the Suo et al. 2018 (Cell Reports) paper text, but the two agree almost
+    completely in the high-CSI range (>0.5).
+    """
     regulonAUC_sub = _regulonAUC.T
     if calc_extended:
         regulonAUC_sub = regulonAUC_sub.loc[:, regulonAUC_sub.columns.str.contains("extended")]
@@ -106,7 +116,7 @@ def calculate_csi(_regulonAUC, calc_extended=False, verbose=False):
     return csi_regulons.astype({'CSI': 'float'})
 
 def plot_csi_modules_r(csi_df, nclust=10, font_size_regulons=6, plot_width=2400, plot_height=1800, file_format="png"):
-    """Plot CSI modules function"""
+    """Plot CSI modules"""
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_csv = os.path.join(temp_dir, 'csi_data.csv')
@@ -129,12 +139,12 @@ def plot_csi_modules_r(csi_df, nclust=10, font_size_regulons=6, plot_width=2400,
 
             # Set up plot device
             if file_format == "png":
-                ro.r(f'png("{temp_plot}", width={plot_width}, height={plot_height}, units="px", res=100)')
+                ro.r(f'png("{temp_plot}", width={plot_width}, height={plot_height}, units="px", res=100, type="cairo")')
             else:  # pdf
                 # For PDF, convert size to inches
                 width_inch = plot_width / 100
                 height_inch = plot_height / 100
-                ro.r(f'pdf("{temp_plot}", width={width_inch}, height={height_inch})')
+                ro.r(f'cairo_pdf("{temp_plot}", width={width_inch}, height={height_inch})')
 
             # Generate heatmap
             ro.r(f'''
@@ -164,7 +174,7 @@ def plot_csi_modules_r(csi_df, nclust=10, font_size_regulons=6, plot_width=2400,
         return None
 
 def create_zip_file(files):
-    """Create zip file function"""
+    """Create a zip file"""
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, 'w') as zipf:
         for file_name, file_content in files:
@@ -176,28 +186,33 @@ def main():
     """Main function"""
     st.title('Calculate connection specificity index (CSI) for all regulons')
 
-    st.markdown("""CSI indicates how specific the similarity of activity patterns is between two regulons
+    st.markdown("""CSI indicates how specific the similarity of activity patterns between two regulons is
 
 CSI values range from 0 to 1:
 
-  High CSI values (close to 1): Indicate that two regulons specifically share very similar activity patterns
+  High CSI values (close to 1): the two regulons specifically share very similar activity patterns
 
-  Low CSI values: Indicate weak specific relationships
+  Low CSI values: the specific relationship is weak
 
-Rather than simple correlation, it identifies regulon pairs that have specifically similar patterns compared to relationships with other regulons
+Rather than simple correlation, CSI identifies regulon pairs whose patterns are specifically similar compared to their relationships with other regulons
 
-Regulons sharing high CSI:
+Regulons sharing a high CSI:
 
-  Likely to jointly regulate downstream genes and possibly be involved together in specific cellular functions
+  are likely to co-regulate downstream genes and may be jointly involved in specific cellular functions
+
+---
+
+**Implementation source**: This implementation is a Python port of the `calc_csi`/`compare_pcc` functions from [FloWuenne/scFunctions](https://github.com/FloWuenne/scFunctions/blob/master/R/calculate_csi.R) (R), the de facto standard implementation in the SCENIC community.
+The handling of mixed cases (where only one of the two PCCs exceeds test_cor) differs slightly from the formula described in the Suo et al. 2018 (*Cell Reports*) paper text, but the two agree almost completely in the high range (CSI > 0.5). When using the threshold from the literature (Suo 2018: CSI > 0.7) this is not an issue in practice. If a strict comparison at low thresholds is needed, using a within-dataset percentile (90-95%) as the cutoff is recommended.
 """)
 
-    # Cache control
+     # Cache control
     with st.expander("Cache Control Options"):
         if st.button('Clear All Cache', help="Click to clear all cached calculations"):
             st.cache_data.clear()
             st.success("Cache cleared successfully!")
             st.rerun()
-    st.write("You may need to clear cache to calculate CSI for a new dataset.")
+    st.write("You may need to clear cache to calculate CIS for a new dataset.")
     st.markdown("---")
 
     if not setup_r_environment():
@@ -208,10 +223,10 @@ Regulons sharing high CSI:
 
     if uploaded_file is not None:
         try:
-            # Read file content
+            # Read file contents
             file_content = uploaded_file.read()
 
-            # Convert file content to dataframe
+            # Convert file contents to a dataframe
             try:
                 df = pd.read_csv(io.StringIO(file_content.decode('utf-8')), index_col=0, sep='\t')
             except UnicodeDecodeError:
@@ -230,12 +245,19 @@ Regulons sharing high CSI:
                     plot_height = st.number_input("Plot Height", min_value=800, max_value=4000, value=2350, step=100)
                     n_clusters = st.number_input("Number of Clusters", min_value=5, max_value=20, value=10, step=1)
 
+                calc_extended = st.checkbox(
+                    "Use extended regulons (less stringent motif evidence)",
+                    value=False,
+                    help="OFF (recommended): use only high-confidence regulons whose names do not contain '_extended'. "
+                         "ON: use only regulons with the '_extended' suffix (permissive versions with relaxed motif similarity)."
+                )
+
                 submit_button = st.form_submit_button(label='Run CSI Analysis')
 
             if submit_button:
                 with st.spinner('Calculating CSI...'):
-                    # Calculate CSI based on file content
-                    result = calculate_csi(df, calc_extended=False, verbose=True)
+                    # Calculate CSI based on the file contents
+                    result = calculate_csi(df, calc_extended=calc_extended, verbose=True)
 
                     plot_content = plot_csi_modules_r(
                         result,

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -133,7 +133,7 @@ with tab_run:
             input_mode = "upload"
             input_server = None
         else:
-            input_server = server_file_browser(
+            input_server = server_file_tree_browser(
                 label="Or select peak file from server",
                 file_extensions=('.bed', '.narrowPeak', '.broadPeak'),
                 key_prefix="st_input",
@@ -149,7 +149,7 @@ with tab_run:
             input_mode = "upload"
             input_server = None
         else:
-            input_server = server_file_browser(
+            input_server = server_file_tree_browser(
                 label="Or select FASTA file from server",
                 file_extensions=('.fa', '.fasta', '.fna'),
                 key_prefix="st_fasta",
@@ -192,7 +192,7 @@ with tab_run:
             ctrl_name = ctrl_uploaded.name.lower()
             ctrl_type = "fasta" if ctrl_name.endswith(('.fa', '.fasta')) else "bed"
         else:
-            ctrl_server = server_file_browser(
+            ctrl_server = server_file_tree_browser(
                 label="Or select control file from server",
                 file_extensions=('.bed', '.narrowPeak', '.broadPeak',
                                  '.fa', '.fasta'),

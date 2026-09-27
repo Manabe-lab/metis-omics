@@ -20,11 +20,13 @@ Original TFvelo: https://github.com/xiaoyeye/TFvelo
 Citation: Li, Jiachen, et al. "TFvelo: gene regulation inspired RNA velocity estimation." bioRxiv (2023)
 """
 
+import os
+os.environ["NUMBA_THREADING_LAYER"] = "workqueue"
+
 import streamlit as st
 import scanpy as sc
 import numpy as np
 import pandas as pd
-import os
 import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
@@ -2430,8 +2432,23 @@ If the number of genes is too low, consider relaxing to around 0.5-0.6."""
 
                     # Get necessary data
                     weights_matrix = adata_tfvelo.varm['fit_weights']
-                    tf_names_matrix = adata_tfvelo.varm['TFs']
                     gene_names = adata_tfvelo.var_names
+
+                    # Get TF names matrix: try varm['TFs'] first, otherwise reconstruct from TFs_id + all_TFs
+                    if 'TFs' in adata_tfvelo.varm:
+                        tf_names_matrix = adata_tfvelo.varm['TFs']
+                    elif 'TFs_id' in adata_tfvelo.varm and 'all_TFs' in adata_tfvelo.uns:
+                        all_tfs = list(adata_tfvelo.uns['all_TFs'])
+                        tf_ids = adata_tfvelo.varm['TFs_id']
+                        n_cols = tf_ids.shape[1]
+                        tf_names_matrix = np.empty(tf_ids.shape, dtype=object)
+                        for i in range(tf_ids.shape[0]):
+                            for j in range(n_cols):
+                                idx = int(tf_ids[i, j])
+                                tf_names_matrix[i, j] = all_tfs[idx] if 0 <= idx < len(all_tfs) else 'blank'
+                        st.info("TF names reconstructed from TFs_id and all_TFs")
+                    else:
+                        raise KeyError("Neither 'TFs' nor 'TFs_id'+'all_TFs' found in adata")
 
                     # Create a list to store all TF-weight entries
                     tf_weight_entries = []

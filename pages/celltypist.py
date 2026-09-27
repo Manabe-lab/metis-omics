@@ -305,9 +305,9 @@ if uploaded_file is not None:
         col1, col2 = st.columns([1, 2])
         with col1:
             st.markdown("**Cell type counts:**")
-            st.dataframe(cell_counts.reset_index().rename(
-                columns={'index': 'Cell Type', pred_col: 'Count'}
-            ))
+            st.dataframe(
+                cell_counts.rename_axis('Cell Type').reset_index(name='Count')
+            )
 
         with col2:
             # Bar plot

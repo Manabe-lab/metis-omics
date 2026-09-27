@@ -13,6 +13,7 @@ from anndata import Raw
 import time
 from helper_func import clear_old_directories
 from helper_func import clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 
 # st.set_option('deprecation.showPyplotGlobalUse', False)
 
@@ -27,7 +28,7 @@ def read_h5ad(file):
 
 
 def process_adata(adata, max_splits=3, sample_col=None, cell_type=None, dim_use='X_umap'):
-    # "sample"and"cell_type"ofsetmimatchwasewithGroupize
+    # Group by the combination of "sample" and "cell_type"
     if sample_col is not None:
         adata.obs['group'] = (
             adata.obs[cell_type].astype(str) + '_' +
@@ -45,11 +46,11 @@ def process_adata(adata, max_splits=3, sample_col=None, cell_type=None, dim_use=
         group_adata = adata[adata.obs['group'] == group]
         n_samples = len(group_adata)
 
-        # GroupofSamplenumtobaseduiten_splitstheadjustarrange
+        # Adjust n_splits based on the group's sample count
         n_splits = min(max_splits, n_samples)
 
         if n_splits == 1:
-            # When there is only 1 sample, skip splitting and use it as-is
+            # Only one sample: use it as-is without splitting
             split_adata = group_adata
             count_sum = np.sum(split_adata.raw.X.toarray(), axis=0)
             umap_mean = np.mean(split_adata.obsm[dim_use], axis=0)
@@ -63,18 +64,18 @@ def process_adata(adata, max_splits=3, sample_col=None, cell_type=None, dim_use=
                 new_obs_entry[sample_col] = split_adata.obs[sample_col].iloc[0]
             new_obs.append(new_obs_entry)
             new_X.append(count_sum)
-        #    new_raw_X.append(count_sum)  # sourceofkauntoData
+        #    new_raw_X.append(count_sum)  # original count data
             new_umap.append(umap_mean)
         else:
-            # ndivratio
+            # Split into n parts
             kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
             for i, (_, split_idx) in enumerate(kf.split(group_adata.obs_names)):
                 split_adata = group_adata[group_adata.obs_names[split_idx]]
-                # kauntoDataofsumtheCalculation
+                # Sum the count data
                 count_sum = np.sum(split_adata.raw.X.toarray(), axis=0)
-                # UMAPofflatavgvaltheCalculation
+                # Average the UMAP coordinates
                 umap_mean = np.mean(split_adata.obsm[dim_use], axis=0)
-                # newshiiDatatheaddadd
+                # Append the new data
                 new_obs_entry = {
                     cell_type: split_adata.obs[cell_type].iloc[0],
                     'group': group,
@@ -85,13 +86,13 @@ def process_adata(adata, max_splits=3, sample_col=None, cell_type=None, dim_use=
                     new_obs_entry[sample_col] = split_adata.obs[sample_col].iloc[0]
                 new_obs.append(new_obs_entry)
                 new_X.append(count_sum)
-           #     new_raw_X.append(count_sum)  # sourceofkauntoData
+           #     new_raw_X.append(count_sum)  # original count data
                 new_umap.append(umap_mean)
 
-    # newshiiAnnDataobujiekutothemakebecome
+    # Build a new AnnData object
     new_obs = pd.DataFrame(new_obs)
     new_X = np.vstack(new_X)
-#    new_X = np.array(new_X) #korewithisumakuikanot
+#    new_X = np.array(new_X) # this does not work
  #   st.write(new_X)
  #   new_raw_X = np.array(new_raw_X)
     new_umap = np.array(new_umap)
@@ -111,6 +112,13 @@ def calc_df(adata):
 	return df
 
 uploaded_file = st.file_uploader("Upload a h5ad file", type=['h5ad'])
+if uploaded_file is None:
+	_server_h5ad = server_file_tree_browser(
+		label="Or select a h5ad file from the server (SCALA Personal Folders)",
+		root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+		key_prefix="pr_h5ad", multiple=False)
+	if _server_h5ad:
+		uploaded_file = ServerUploadedFile(_server_h5ad)
 
 if "pseudobulk_temp_dir" not in st.session_state or type(st.session_state.pseudobulk_temp_dir) == bool:
 	pseudobulk_temp_dir = "temp/" + str(round(time.time()))
@@ -128,7 +136,10 @@ else:
 #---------------
 
 if uploaded_file is not None:
-	adata = read_h5ad(uploaded_file)
+	if isinstance(uploaded_file, ServerUploadedFile):
+		adata = read_h5ad(uploaded_file.path)
+	else:
+		adata = read_h5ad(uploaded_file)
 	st.write("Uploaded data")
 	st.write(adata)
 	st.write(adata.X[:5,:5])
@@ -203,13 +214,13 @@ if uploaded_file is not None:
 		st.write(df.head())
 
 		categories = adata_sub.obs[cell_type].cat.categories.tolist()
-		# eachkategori-tobaseduiteDatafure-muthedivratio
+		# Split the data frame by category
 
 		df_dict = {category: df.filter(regex=f'^{category}') for category in categories}
 
 
 
-		# ResulttheDisplay
+		# Show the results
 		for category, df_split in df_dict.items():
 			st.write(f"\n{category}:")
 			st.write(df_split.head())
@@ -227,3 +238,13 @@ if uploaded_file is not None:
 			file_name=file_name_head + ".zip",
 			mime = "zip"
 			)
+
+	_pr_file_name_head = os.path.splitext(uploaded_file.name)[0]
+	_pr_h5ad_path = pseudobulk_temp_dir + "/df/" + _pr_file_name_head + ".pseudoreplicates.h5ad"
+	if os.path.exists(_pr_h5ad_path):
+		server_save_file(
+			default_name=f"{_pr_file_name_head}.pseudoreplicates.h5ad",
+			key_prefix="pr_save",
+			write_fn=lambda p: shutil.copy2(_pr_h5ad_path, p),
+			last_dir_key="last_scrna_save",
+		)

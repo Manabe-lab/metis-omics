@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_browser, server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -126,11 +126,10 @@ def bam_group_selector(key_prefix, need_peaks=False):
     Returns: (bam_files, groups, sample_names, peak_files or None)
     """
     st.markdown("#### BAM files")
-    bam_files = server_file_browser(
+    bam_files = server_file_tree_browser(
         label="Select BAM files (all conditions)",
         file_extensions=(".bam",),
         key_prefix=f"{key_prefix}_bam",
-        multiple=True,
     )
 
     if not bam_files:
@@ -184,11 +183,10 @@ def bam_group_selector(key_prefix, need_peaks=False):
             "Select a peak file for each BAM. "
             "The order must match the BAM files."
         )
-        peak_files = server_file_browser(
+        peak_files = server_file_tree_browser(
             label="Select peak files (same order as BAMs)",
             file_extensions=(".bed", ".narrowPeak", ".broadPeak"),
             key_prefix=f"{key_prefix}_peaks",
-            multiple=True,
         )
         if peak_files and len(peak_files) != len(bam_files):
             st.error(

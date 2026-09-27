@@ -13,7 +13,7 @@ import io
 import sys
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_browser, server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -129,11 +129,10 @@ with tab_run:
         st.info(f"{len(bam_uploaded)} files uploaded")
         bam_paths = None
     else:
-        bam_paths = server_file_browser(
+        bam_paths = server_file_tree_browser(
             label="Or select BAM from server",
             file_extensions=('.bam',),
             key_prefix="bqc_bam",
-            multiple=True,
         )
         bam_mode = "server" if bam_paths else None
 

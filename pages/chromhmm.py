@@ -12,7 +12,7 @@ import subprocess
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -297,17 +297,15 @@ with tab_run:
         "Select ChIP BAM and Control BAM files, then click 'Generate table' "
         "to auto-detect Mark and Cell names from filenames.")
 
-    chip_bams = server_file_browser(
+    chip_bams = server_file_tree_browser(
         label="ChIP BAM files",
         file_extensions=('.bam',),
         key_prefix="chromhmm_chip",
-        multiple=True,
     )
-    ctrl_bams = server_file_browser(
+    ctrl_bams = server_file_tree_browser(
         label="Control BAM files (IgG / Input)",
         file_extensions=('.bam',),
         key_prefix="chromhmm_ctrl",
-        multiple=True,
     )
 
     merge_replicates = st.checkbox(

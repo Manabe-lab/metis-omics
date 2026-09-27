@@ -26,6 +26,23 @@ from datetime import datetime
 
 _STREAMLIT_DIR = os.path.dirname(os.path.abspath(__file__))
 CELLRANGER = os.environ.get("CELLRANGER", "cellranger")
+_CELLRANGER_MAJOR = None
+
+
+def _cellranger_major():
+    """Major version of cellranger (--create-bam is required/supported from 8.0)."""
+    global _CELLRANGER_MAJOR
+    if _CELLRANGER_MAJOR is None:
+        try:
+            result = subprocess.run([CELLRANGER, "--version"],
+                                    capture_output=True, text=True, timeout=60)
+            m = re.search(r"(\d+)\.\d+", result.stdout or "")
+            _CELLRANGER_MAJOR = int(m.group(1)) if m else 8
+        except Exception:
+            _CELLRANGER_MAJOR = 8
+    return _CELLRANGER_MAJOR
+
+
 OSSUTIL = os.path.join(_STREAMLIT_DIR, "ossutil")
 
 
@@ -62,7 +79,11 @@ def download_sftp_bcl(config, job_dir, logger):
     run_dir = config["mkfastq"]["run_dir"]
     local_run_dir = os.path.join(config["work_dir"], "bcl_run", os.path.basename(run_dir))
 
-    if os.path.isdir(local_run_dir):
+    # Only treat the run as "already downloaded" if RTAComplete.txt exists.
+    # An empty directory (leftover from a failed rsync) triggers a re-download
+    # (rsync -a can resume incrementally from a partial download).
+    if os.path.isdir(local_run_dir) and os.path.exists(
+            os.path.join(local_run_dir, "RTAComplete.txt")):
         logger.info(f"BCL run already exists locally: {local_run_dir}")
         return local_run_dir
 
@@ -74,16 +95,21 @@ def download_sftp_bcl(config, job_dir, logger):
     ssh.connect(sftp_cfg["host"], username=sftp_cfg["username"], password=sftp_cfg["password"])
 
     # rsync over SSH for BCL directories (large, many files)
+    # Pass the password via the SSHPASS env var instead of argv
+    # (keeps it out of ps output and logs)
     cmd = [
         "rsync", "-a", "--info=progress2",
-        "-e", f"sshpass -p '{sftp_cfg['password']}' ssh -o StrictHostKeyChecking=no",
+        "-e", "sshpass -e ssh -o StrictHostKeyChecking=no",
         f"{sftp_cfg['username']}@{sftp_cfg['host']}:{run_dir}/",
         local_run_dir + "/",
     ]
     logger.info(f"rsync command: {' '.join(cmd)}")
 
     os.makedirs(local_run_dir, exist_ok=True)
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=7200,
+        env={**os.environ, "SSHPASS": sftp_cfg["password"]},
+    )
     if result.returncode != 0:
         raise RuntimeError(f"rsync failed: {result.stderr}")
 
@@ -321,6 +347,336 @@ def download_oss_files(config, job_dir, logger):
 
 
 # =============================================================================
+#  GEO / SRA Download
+# =============================================================================
+
+def _find_tool(name):
+    """Resolve sra-tools binaries etc. (PATH, then ~/Programs/NGStools)."""
+    return shutil.which(name) or os.path.join(str(Path.home()), "Programs", "NGStools", name)
+
+
+def _wget_resume(url, dest, expected_bytes, job_dir, label, logger):
+    """Resumable download with wget -c. Reports progress to status.json every 5 s."""
+    proc = subprocess.Popen(
+        ["wget", "-c", "-q", "--tries=3", "--retry-connrefused",
+         "--timeout=60", "-O", dest, url],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    while proc.poll() is None:
+        time.sleep(5)
+        try:
+            done_gb = os.path.getsize(dest) / 1e9
+        except OSError:
+            done_gb = 0.0
+        if expected_bytes:
+            update_status(job_dir, step=f"GEO: {label} {done_gb:.1f}/{expected_bytes/1e9:.1f} GB")
+        else:
+            update_status(job_dir, step=f"GEO: {label} {done_gb:.1f} GB")
+    if proc.returncode != 0:
+        stderr = (proc.stderr.read() or "")[-500:]
+        raise RuntimeError(f"wget failed for {url}: {stderr}")
+
+
+def _fetch_ena_run(run, run_tmp, job_dir, label, logger):
+    """Download fastq.gz files already split into _1/_2 (_3) directly from ENA."""
+    urls = [u for u in run.get("ena_urls", []) if re.search(r"_\d\.fastq\.gz$", u)]
+    sizes = run.get("ena_bytes", [])
+    size_map = dict(zip(run.get("ena_urls", []), sizes)) if len(sizes) == len(run.get("ena_urls", [])) else {}
+    files = []
+    for url in urls:
+        dest = os.path.join(run_tmp, os.path.basename(url))
+        logger.info(f"  ENA download: {url}")
+        _wget_resume(url, dest, size_map.get(url), job_dir,
+                     f"{label} {os.path.basename(url)}", logger)
+        files.append(dest)
+    return files
+
+
+def _dump_sra_run(srr, sra_dir, run_tmp, threads, job_dir, label, logger):
+    """Recover fastq from SRA via prefetch + fasterq-dump.
+
+    For 10x data the barcode read (R1) is treated as technical, so
+    --include-technical is required. File order is not deterministic, so the
+    caller classifies files by read length (classify_read_files).
+    """
+    dump_dir = os.path.join(run_tmp, "dump")
+    os.makedirs(dump_dir, exist_ok=True)
+
+    spot_limit = os.getenv("METIS_GEO_SPOT_LIMIT")
+    if spot_limit:
+        # Test mode: only the first N spots (no prefetch needed; fastq-dump
+        # includes technical reads by default)
+        update_status(job_dir, step=f"GEO: {label} fastq-dump (first {spot_limit} spots)...")
+        logger.info(f"  fastq-dump -X {spot_limit} (test mode): {srr}")
+        result = subprocess.run(
+            [_find_tool("fastq-dump"), "-X", str(spot_limit), "--split-files",
+             "--gzip", "-O", dump_dir, srr],
+            capture_output=True, text=True, timeout=7200,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"fastq-dump failed for {srr}: {result.stderr[-500:]}")
+    else:
+        os.makedirs(sra_dir, exist_ok=True)
+        update_status(job_dir, step=f"GEO: {label} prefetch (fetching SRA)...")
+        logger.info(f"  prefetch: {srr}")
+        for attempt in (1, 2):
+            result = subprocess.run(
+                [_find_tool("prefetch"), srr, "--max-size", "u", "-O", sra_dir],
+                capture_output=True, text=True, timeout=4 * 3600,
+            )
+            if result.returncode == 0:
+                break
+            logger.warning(f"  prefetch attempt {attempt} failed for {srr}: {result.stderr[-300:]}")
+            time.sleep(10)
+        else:
+            raise RuntimeError(f"prefetch failed for {srr}: {result.stderr[-500:]}")
+
+        update_status(job_dir, step=f"GEO: {label} fasterq-dump (extracting fastq)...")
+        logger.info(f"  fasterq-dump: {srr}")
+        result = subprocess.run(
+            [_find_tool("fasterq-dump"), "--split-files", "--include-technical",
+             "-e", str(threads), "-t", run_tmp, "-O", dump_dir,
+             os.path.join(sra_dir, srr)],
+            capture_output=True, text=True, timeout=8 * 3600,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"fasterq-dump failed for {srr}: {result.stderr[-500:]}")
+
+    files = sorted(glob_mod.glob(os.path.join(dump_dir, "*.fastq*")))
+    if len(files) < 2:
+        raise RuntimeError(
+            f"{srr}: only {len(files)} fastq file(s) were dumped "
+            f"(cannot split into R1/R2): {[os.path.basename(f) for f in files]}"
+        )
+    return files
+
+
+def _gzip_file(path, threads, logger):
+    """Compress with pigz (or gzip if unavailable) and return the .gz path."""
+    pigz = shutil.which("pigz")
+    if pigz:
+        cmd = [pigz, "-p", str(min(threads, 8)), path]
+    else:
+        cmd = ["gzip", path]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=4 * 3600)
+    if result.returncode != 0:
+        raise RuntimeError(f"gzip failed for {path}: {result.stderr[-300:]}")
+    return path + ".gz"
+
+
+def download_geo_runs(config, job_dir, logger):
+    """Download runs from GEO/SRA and produce Cell Ranger-named fastq files.
+
+    If ENA hosts R1/R2-split fastq files, download them directly with wget;
+    otherwise recover them via prefetch + fasterq-dump --include-technical.
+    Multiple runs per GSM are split into lanes (L001, L002, ...).
+    """
+    from geo_sra_utils import classify_read_files
+
+    geo = config["geo_runs"]
+    work_dir = config["work_dir"]
+    fastq_dir = os.path.join(work_dir, "fastq")
+    sra_dir = os.path.join(work_dir, "sra_cache")
+    tmp_root = os.path.join(work_dir, "geo_tmp")
+    os.makedirs(fastq_dir, exist_ok=True)
+    threads = min(16, int(config.get("localcores") or 16))
+
+    runs_flat = []
+    for sample in geo["samples"]:
+        for lane, run in enumerate(sorted(sample["runs"], key=lambda r: r["srr"]), 1):
+            runs_flat.append((sample, lane, run))
+    total = len(runs_flat)
+    logger.info(f"GEO/SRA download: {geo.get('accession')} — {total} runs, {len(geo['samples'])} samples")
+
+    spot_limit = os.getenv("METIS_GEO_SPOT_LIMIT")
+
+    for i, (sample, lane, run) in enumerate(runs_flat):
+        name = sample["sample_name"]
+        srr = run["srr"]
+        label = f"{srr} ({i + 1}/{total})"
+        targets = {
+            r: os.path.join(fastq_dir, f"{name}_S1_L{lane:03d}_{r}_001.fastq.gz")
+            for r in ("R1", "R2")
+        }
+
+        # Resume: skip lanes that are already complete
+        if all(os.path.exists(t) and os.path.getsize(t) > 0 for t in targets.values()):
+            logger.info(f"  Skip (exists): {srr} -> {name} L{lane:03d}")
+            continue
+
+        pct = int(2 + 36 * i / max(total, 1))
+        update_status(job_dir, status="downloading",
+                      step=f"GEO: downloading {label}...", progress_pct=pct)
+
+        run_tmp = os.path.join(tmp_root, srr)
+        shutil.rmtree(run_tmp, ignore_errors=True)  # Remove partial leftovers from a previous attempt
+        os.makedirs(run_tmp, exist_ok=True)
+
+        ena_split = [u for u in run.get("ena_urls", []) if re.search(r"_\d\.fastq\.gz$", u)]
+        if len(ena_split) >= 2 and not spot_limit:
+            files = _fetch_ena_run(run, run_tmp, job_dir, label, logger)
+        else:
+            files = _dump_sra_run(srr, sra_dir, run_tmp, threads, job_dir, label, logger)
+
+        # Classify R1 (barcode) / R2 (cDNA) / I1 / I2 by read length
+        cls = classify_read_files(files)
+        logger.info(
+            f"  Read classification {srr}: "
+            + ", ".join(
+                f"{k}={os.path.basename(cls[k])} ({cls['lengths'][cls[k]]}bp)"
+                for k in ("R1", "R2", "I1", "I2") if cls.get(k)
+            )
+        )
+
+        update_status(job_dir, step=f"GEO: {label} compressing/placing...")
+        for read in ("R1", "R2"):
+            src = cls[read]
+            if not src.endswith(".gz"):
+                src = _gzip_file(src, threads, logger)
+            os.replace(src, targets[read])
+        logger.info(f"  {srr} -> {os.path.basename(targets['R1'])}, {os.path.basename(targets['R2'])}")
+
+        # Cleanup (I1/I2 are not needed by Cell Ranger, so discard them)
+        shutil.rmtree(run_tmp, ignore_errors=True)
+        shutil.rmtree(os.path.join(sra_dir, srr), ignore_errors=True)
+
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    shutil.rmtree(sra_dir, ignore_errors=True)
+    update_status(job_dir, step="GEO/SRA download complete", progress_pct=38)
+    logger.info(f"GEO/SRA download complete: {fastq_dir}")
+    return fastq_dir
+
+
+def run_geo_count_pipeline(config, job_dir, logger):
+    """GEO count mode: per-sample DL -> count -> copy results -> delete.
+
+    Downloading all samples at once would exhaust disk space, so peak usage
+    is limited to one sample at most (DL + dump temp + pipestance).
+    Per-sample resume: completed samples are recorded via markers in
+    work_dir/geo_done/ and skipped on resubmission.
+    """
+    geo = config["geo_runs"]
+    work_dir = config["work_dir"]
+    fastq_dir = os.path.join(work_dir, "fastq")
+    done_dir = os.path.join(work_dir, "geo_done")
+    os.makedirs(done_dir, exist_ok=True)
+
+    samples = geo["samples"]
+    total = len(samples)
+    all_web_summaries = list(load_prev_web_summaries(job_dir))
+    failed = []
+
+    # Write the LLM analysis plan/warnings into the results folder
+    # (records the context of the reanalysis)
+    llm_plan = geo.get("llm_plan") or {}
+    scala_dest = config.get("scala_dest")
+    if scala_dest:
+        try:
+            # The UI passes a new subfolder without creating it (lazy creation)
+            os.makedirs(scala_dest, exist_ok=True)
+            plan_path = os.path.join(
+                scala_dest, f"{geo.get('accession', 'GEO')}_ANALYSIS_PLAN.md")
+            with open(plan_path, "w") as f:
+                f.write(f"# {geo.get('accession', '')} reanalysis notes\n\n")
+                f.write(f"Retrieved: {now_iso()}\n\n")
+                if llm_plan.get("plan"):
+                    f.write("## Analysis plan (LLM)\n" + llm_plan["plan"] + "\n\n")
+                if llm_plan.get("warnings"):
+                    f.write("## Warnings (LLM)\n")
+                    for w in llm_plan["warnings"]:
+                        f.write(f"- {w}\n")
+                    f.write("\n")
+                excl = llm_plan.get("excluded") or {}
+                if excl:
+                    f.write("## Excluded samples\n")
+                    for k, v in excl.items():
+                        f.write(f"- {k}: {v}\n")
+                    f.write("\n")
+                f.write("## Analyzed samples\n")
+                for s in samples:
+                    f.write(
+                        f"- {s['sample_name']} ({s['gsm']} {s.get('title', '')}): "
+                        + ", ".join(r["srr"] for r in s["runs"]) + "\n"
+                    )
+            logger.info(f"Analysis plan written: {plan_path}")
+        except OSError as e:
+            logger.warning(f"ANALYSIS_PLAN.md write failed: {e}")
+
+    for i, sample in enumerate(samples):
+        name = sample["sample_name"]
+        marker = os.path.join(done_dir, f"{name}.done")
+        if os.path.exists(marker):
+            logger.info(f"=== GEO sample {i+1}/{total}: {name} — already done, skip ===")
+            continue
+
+        logger.info(f"=== GEO sample {i+1}/{total}: {name} ===")
+        update_status(job_dir, geo_sample_progress=f"{i+1}/{total} ({name})")
+        try:
+            # 1. Download only this sample's runs
+            sub_config = dict(config)
+            sub_config["geo_runs"] = {**geo, "samples": [sample]}
+            download_geo_runs(sub_config, job_dir, logger)
+
+            # 2. cellranger count
+            config["count"] = {
+                "sample_name": name,
+                "id": name,
+                "fastqs_dir": fastq_dir,
+            }
+            out_dir = run_cellranger_count(config, fastq_dir, job_dir, logger)
+
+            # 3. annotate (only if configured)
+            annotate_dirs = []
+            if config.get("run_annotate"):
+                annotate_out = run_cellranger_annotate(out_dir, config, job_dir, logger)
+                if annotate_out:
+                    annotate_dirs.append(annotate_out)
+
+            # 4. Copy results to SCALA
+            ws = copy_results_to_scala(config, [out_dir], job_dir, logger,
+                                       annotate_dirs=annotate_dirs)
+            all_web_summaries.extend(ws or [])
+            update_status(job_dir, web_summaries=all_web_summaries)
+
+            # 5. Remove intermediates (this sample's fastq and pipestance)
+            for f in glob_mod.glob(os.path.join(fastq_dir, f"{name}_S1_*")):
+                os.remove(f)
+            shutil.rmtree(out_dir, ignore_errors=True)
+            for ad in annotate_dirs:
+                shutil.rmtree(ad, ignore_errors=True)
+            with open(marker, "w") as f:
+                f.write(now_iso())
+            logger.info(f"=== Sample {name} complete, intermediates cleaned ===")
+
+        except Exception as e:
+            logger.error(f"Sample {name} failed: {e}")
+            logger.error(traceback.format_exc())
+            failed.append(name)
+            update_status(job_dir, geo_failed_samples=failed)
+            # Clean up leftovers of the failed sample and move on to the next
+            for f in glob_mod.glob(os.path.join(fastq_dir, f"{name}_S1_*")):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+    if failed and len(failed) == total:
+        raise RuntimeError(f"All samples failed: {', '.join(failed)}")
+    if failed:
+        logger.warning(f"Some samples failed: {', '.join(failed)}")
+    return all_web_summaries
+
+
+def load_prev_web_summaries(job_dir):
+    """Carry over web_summaries from previous runs on resubmission."""
+    try:
+        with open(os.path.join(job_dir, "status.json")) as f:
+            return json.load(f).get("web_summaries", []) or []
+    except Exception:
+        return []
+
+
+# =============================================================================
 #  FASTQ Rename
 # =============================================================================
 
@@ -431,7 +787,9 @@ Notes:
         max_tokens=2000,
         messages=[{"role": "user", "content": prompt}],
     )
-    text = response.content[0].text
+    # claude-sonnet-5 defaults to adaptive thinking, so content[0] may be a
+    # ThinkingBlock — join only the text blocks
+    text = "".join(b.text for b in response.content if b.type == "text")
 
     # Extract JSON
     json_match = re.search(r'```json\s*(.*?)\s*```', text, re.DOTALL)
@@ -502,6 +860,19 @@ def run_mkfastq(config, job_dir, logger):
 
     update_status(job_dir, status="mkfastq", step="Running cellranger mkfastq...", progress_pct=25)
 
+    # Resume: do not rerun mkfastq if its outputs already exist
+    # (a leftover pipestance dir makes cellranger fail with "already exists",
+    #  so reuse completed mkfastq output on job resubmission)
+    _cmo_sheet = mkfastq_cfg.get("cmo_sample_sheet", "").strip()
+    _cmo_needed = bool(_cmo_sheet and len(_cmo_sheet.split("\n")) > 1)
+    _gex_out = os.path.join(work_dir, "mkfastq_gex", "outs", "fastq_path")
+    _cmo_out = os.path.join(work_dir, "mkfastq_cmo", "outs", "fastq_path")
+    if os.path.isdir(_gex_out) and (not _cmo_needed or os.path.isdir(_cmo_out)):
+        logger.info("mkfastq outputs already exist — skipping mkfastq (resume)")
+        gex_fastq_dir = _resolve_flowcell_subdir(_gex_out, logger)
+        cmo_fastq_dir = _resolve_flowcell_subdir(_cmo_out, logger) if _cmo_needed else None
+        return gex_fastq_dir, cmo_fastq_dir
+
     # Write GEX sample sheet
     gex_sheet_path = os.path.join(work_dir, "gex_sample_sheet.csv")
     with open(gex_sheet_path, "w") as f:
@@ -570,7 +941,7 @@ def run_cellranger_count(config, fastq_dir, job_dir, logger):
     count_cfg = config["count"]
     sample_name = count_cfg["sample_name"]
     run_id = count_cfg.get("id", sample_name)
-    fastqs = count_cfg.get("fastqs_dir", fastq_dir)
+    fastqs = count_cfg.get("fastqs_dir") or fastq_dir
     reference = config["reference"]
     work_dir = config["work_dir"]
     localcores = config.get("localcores", 64)
@@ -594,8 +965,11 @@ def run_cellranger_count(config, fastq_dir, job_dir, logger):
         f"--localcores={localcores}",
         f"--localmem={localmem}",
     ]
-    if config.get("create_bam"):
-        cmd.append("--create-bam=true")
+    # cellranger 8+ requires --create-bam; 7.x does not support it (use --no-bam)
+    if _cellranger_major() >= 8:
+        cmd.append(f"--create-bam={'true' if config.get('create_bam') else 'false'}")
+    elif not config.get("create_bam"):
+        cmd.append("--no-bam")
 
     logger.info(f"Running: {' '.join(cmd)}")
 
@@ -629,6 +1003,13 @@ def run_cellranger_multi(multi_config, config, fastq_dir, job_dir, logger):
     """Run cellranger multi."""
     run_id = multi_config["id"]
     work_dir = config["work_dir"]
+
+    # Remove an existing pipestance if present (leftover from a previous
+    # failure; cellranger refuses to start if the --id directory exists)
+    _pipestance = os.path.join(work_dir, run_id)
+    if os.path.exists(_pipestance):
+        logger.info(f"Removing existing pipestance: {_pipestance}")
+        shutil.rmtree(_pipestance)
     reference = config["reference"]
     localcores = config.get("localcores", 64)
     localmem = config.get("localmem", 128)
@@ -732,8 +1113,12 @@ def build_multi_csv_for_worker(multi_cfg, config, gex_fastqs, cmo_fastqs):
 
         lines.append(f"cmo-set,{cmo_set_path}")
 
-    if create_bam:
-        lines.append("create-bam,true")
+    # cellranger 8+ uses the create-bam key; 7.x does not support it
+    # (BAM is generated by default; suppress with no-bam)
+    if _cellranger_major() >= 8:
+        lines.append(f"create-bam,{'true' if create_bam else 'false'}")
+    elif not create_bam:
+        lines.append("no-bam,true")
     lines.append("")
 
     # [libraries]
@@ -867,6 +1252,8 @@ def copy_results_to_scala(config, output_dirs, job_dir, logger, annotate_dirs=No
     if not scala_dest:
         logger.info("No SCALA destination configured, skipping copy")
         return []
+    # The UI passes a new subfolder without creating it (lazy creation)
+    os.makedirs(scala_dest, exist_ok=True)
 
     update_status(job_dir, status="copying_results",
                   step="Copying results to SCALA...", progress_pct=92)
@@ -965,7 +1352,9 @@ def copy_results_to_scala(config, output_dirs, job_dir, logger, annotate_dirs=No
                     # per-sample web_summary.html
                     sample_ws = os.path.join(sample_dir, "web_summary.html")
                     if os.path.isfile(sample_ws):
-                        shutil.copy2(sample_ws, os.path.join(sample_dest_base, "web_summary.html"))
+                        _ws_dest = os.path.join(sample_dest_base, "web_summary.html")
+                        shutil.copy2(sample_ws, _ws_dest)
+                        web_summaries.append(_ws_dest)
                         logger.info(f"  Copied: {sample_name}/web_summary.html")
 
             # outs/filtered_feature_bc_matrix + .h5 (run-level combined matrix)
@@ -1213,6 +1602,23 @@ def main(job_dir):
                     fastq_dir=fastq_dir,
                 )
                 return
+
+        elif data_source == "geo":
+            if config.get("mode") == "count":
+                # To save disk, DL -> count -> copy -> delete one sample at a
+                # time. Peak disk usage stays within a single (largest) sample
+                web_summaries = run_geo_count_pipeline(config, job_dir, logger)
+                update_status(
+                    job_dir, status="done", progress_pct=100,
+                    step="Pipeline complete (GEO per-sample)",
+                    finished_at=now_iso(),
+                    web_summaries=web_summaries,
+                    scala_copied=bool(config.get("scala_dest")),
+                )
+                logger.info("=== Pipeline complete (GEO per-sample) ===")
+                return
+            # multi mode needs all libraries at once, so bulk-download
+            fastq_dir = download_geo_runs(config, job_dir, logger)
 
         elif data_source == "local_bcl" and "mkfastq" in config:
             # Local BCL run: no SFTP download needed, use local path directly

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -115,7 +115,7 @@ with tab_run:
         peak_mode = "upload"
         peak_server = None
     else:
-        peak_server = server_file_browser(
+        peak_server = server_file_tree_browser(
             label="Or select peak file from server",
             file_extensions=('.bed', '.narrowPeak', '.broadPeak', '.txt'),
             key_prefix="hm_peak",
@@ -162,7 +162,7 @@ with tab_run:
         if bg_uploaded:
             bg_mode = "upload"
         else:
-            bg_server = server_file_browser(
+            bg_server = server_file_tree_browser(
                 label="Or select background file from server",
                 file_extensions=('.bed', '.narrowPeak', '.broadPeak', '.txt'),
                 key_prefix="hm_bg",

@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -124,11 +124,10 @@ tab_run, tab_monitor = st.tabs(["Convert", "Job Monitor"])
 with tab_run:
     # --- BAM files ---
     st.markdown("#### BAM files")
-    bam_files = server_file_browser(
+    bam_files = server_file_tree_browser(
         label="Select BAM files",
         file_extensions=('.bam',),
         key_prefix="b2bw",
-        multiple=True,
     )
     if not bam_files:
         bam_files = []
