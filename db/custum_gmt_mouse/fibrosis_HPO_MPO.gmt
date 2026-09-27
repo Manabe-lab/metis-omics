@@ -1,0 +1,11 @@
+cardiac_fibrosis	MPO	Apoe	Agtr1b	Myh6	Bnip3l-ps	Itgb1	Sirt7	Lims2	Mybpc3	Des	Cav3	Atr	F2	Lmna	Egr1	Pdcd1	Raf1	Hopx	Jup	Kras	Inpp5f	Rassf1	Prkd1	Pdlim3	Stat3	Entpd1	Klf5	Vcl	Nol3	Capns1	Sgcg	Chd2	Sos1	Abcg5	Hadhb	Pdgfra	Hey2	Ppara	Hras	Xirp1	Htr1b	Vav3	Ahr	Sgcd	Acadm	Cxadr	Cyp11b1	F7	Lims1	Fbn1	Dtna	Srsf1	Ptgs2	Pdgfrb	Sgca	Mmp9	Hmox1	F3	Nppb	Thbd	Ace2	Slc6a4	Plaur	Dgcr8	Acadl	Med30	Timp3	Scn5a	Sod2	Atp2a2	Ldb3	Fxn	Dmd	Myl2	Hbegf	Lpl	F11	Fstl1	Gys1	Csrp3	Cav1	Vdr	Rrm2b	F10	Btc	Postn	Gja1	Myod1	Pnpla2	Cnot3	Apex1	Serpine1	Nos3	Zfpm2	Dag1	Proc	Mapk14	Actc1	Cacna1h	Sgce	Tbx20	Nkx2-5	Ryr2	Sgcb	Ptpn11	Agtr2	Vav2	Mapk8	Nckap1l
+cardiac_interstitial_fibrosis	MPO	COX1	Agtr1b	Myh6	Bcl6	Jund	Slc4a1	Myod1	Nos1	Dnm1l	Plat	Dnaja3	Tnnt2	Ptk2	Sos1	Ighmbp2	Ace2	Cav3	Mybpc3	Des	Mylk3	Srsf2	Egln1	Npr1	Lmna	Nos3	Wrn	Hey2	Myh10	Ttn	Atp2a2	Dmd	Npy1r	Raf1	Igf1r	Nox4	Smn1	Myl2	Asxl2	Plau	Hccs	Ar	Zmpste24	Nkx2-5	Insr	Lpl	Hdac3	Tnni3	Csrp3	Slc2a4	Cav1	Lama4	Klf5	Tlr2	Slc8a1
+Disease/Phenotype	fibrosis	Abcb7	Nos1	Arid4a	Cxcr3	Dhh	Cdkn2a	Syt7	Mpo	Pdgfra	Nos3	Dst	Esr2	Pkd1	Dmd	Irf2	St14	Sh2b3	Sgcd	Il13	Hbb-bt	Nos2	Stat3	Ptgs2	Stim1	Entpd1	Nf1	Pkhd1	Mmp14
+liver_fibrosis	MPO	Relb	Ikbkg	Sirt3	Map3k7	Mc4r	Xylt2	Nfe2l1	Hmox1	Plaur	Il5	Serpine1	Ltbp1	Proc	Alms1	Rela	Pkhd1	Ahr	Cys1	Hbb-bt	Yap1	Il4ra	Nos2	Plau	Tnfrsf1a	Rpgrip1l	Ldlr	Stab1	Cblb	Cbl	Ift88	Plg	F11	Ptpn11	Cbs	Stab2	Slc25a37	Pten	F5	Tet2	Tnip1
+pulmonary_fibrosis	MPO	Cysltr2	Relb	Nfe2l2	Nedd4l	Lyst	Pdgfra	Itga3	Fas	Twsg1	Sftpd	Egr1	Cpb2	Psen2	Rxfp1	Id1	Wwtr1	Spta1	Hck	Tnfrsf1b	Tnfrsf1a	Plg	Thy1	Entpd1	Ctsk
+pulmonary_interstitial_fibrosis	MPO	Dkc1	Cftr	Ptgs2	Plat	Cxcr3	Hbb-bt	Cav1	Plau	Itch	Egr1
+renal_fibrosis	MPO	Ptgis	Agtr1b	Adm	Ep300	Spp1	Atr	Hif1a	Hprt	Hras	Umod	Man2a1	Ahi1	Vav3	Hbb-bt	Cd19	Aprt	Nphp3	Vav2	Pkhd1
+renal_glomerulus_fibrosis	MPO	Pdgfra	Lepr	Tnfrsf13b	Selp	Nos3	Col4a3	Fas	Ren1	Stab2	Nphs1	Stab1
+renal_interstitial_fibrosis	MPO	Ppp3r1	Aga	Lama5	Col4a3	Sostdc1	Kif3a	Nphs2	Col4a4	Wt1	Pdgfra	Kcp	Nos3	Lin7c	Pkd1	Cd1d2	Cd151	Myo1e	Agt	Wwtr1	Ren1	Tnfrsf1b	Tnfrsf1a	Pdss2	Ptgs2	Dcn	Aprt	Glis2	Mpv17	Slc2a9	Nphp3	Agtr2	Hspa5	Aqp2
+skeletal_muscle_fibrosis	MPO	Foxk1	Lmna	Sgcg	Cebpb	Myf5	Dmd	Fkrp	Pax7	Dlk1	Cryab	Ltbp4	Ifng
+skeletal_muscle_interstitial_fibrosis	MPO	Rptor	Utrn	Sgcg	C3	Lama2	Ighmbp2	Cdkn2a	Mbnl2	Syt7	Mmp14	Dmd	Pdgfra

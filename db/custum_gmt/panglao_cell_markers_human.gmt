@@ -1,0 +1,78 @@
+Acinar_cells	PanglaoDB	CTRB2	REG1A	SERPINA3	REG1B	C15ORF48	AKR1C3	LYZ
+Adipocyte_progenitor_cells	PanglaoDB	ZNF521
+Adipocytes	PanglaoDB	CAVIN1	MT2A	ZNF423
+Alpha_cells	PanglaoDB	SCGB2A1
+Anterior_pituitary_gland_cells	PanglaoDB	GH1
+B_cells	PanglaoDB	FCER2	HLA-DRA	HLA-DQA1	CD24	IGHG4
+B_cells_memory	PanglaoDB	CD1C	CLCA3P	FCRL2	GPR18	GUSBP11	HLA-DOB	IFNA10	IGLL3P	NPIPB15
+B_cells_naive	PanglaoDB	CD1C	FCER2	FCRL2	GPR18	GUSBP11	HLA-DOB	IGLL3P	IL4R	PSG2	TCL1A	ZNF286A	HLA-DQB1	LINC00926
+Basal_cells	PanglaoDB	TP63	MT1L	GAPDHP1	MT1E	MT2P1	MT1X
+Basophils	PanglaoDB	IL4R	PIGY	SUPT3H
+Beta_cells	PanglaoDB	INS	SCGB2A1
+Cajal-Retzius_cells	PanglaoDB	HAR1A
+Cardiac_stem_and_precursor_cells	PanglaoDB	KITLG
+Cardiomyocytes	PanglaoDB	IL11RA
+Cholangiocytes	PanglaoDB	CD24	CXCL6
+Chondrocytes	PanglaoDB	SHOX
+Decidual_cells	PanglaoDB	XCL2	IL32
+Delta_cells	PanglaoDB	GPC5-AS1	MS4A8
+Dendritic_cells	PanglaoDB	CD1A	CD1C	CD209	CD1B	HLA-DRA	HLA-DQA1	HLA-DMB	HLA-DMA	HLA-DQB1	HLA-DRB1	HLA-DPA1	HLA-DPB1	LILRB2	CXCL8	FCGR3A	FTL	SERPINA1	SIGLEC6	LYZ	C1ORF54	HLA-A	HLA-B	HLA-C	HLA-DRB5
+Dopaminergic_neurons	PanglaoDB	SCN2A
+Ductal_cells	PanglaoDB	SERPINA3	AKR1C3	DCDC2
+Embryonic_stem_cells	PanglaoDB	CD24	ALPP	TEX19	CD59	KITLG	KHDC3L	DPPA5
+Endothelial_cells	PanglaoDB	ADIRF	CCL14	FCN2	FCN3	CCL23	PCAT19
+Enterocytes	PanglaoDB	TTC7A	CA1	SI	CYP3A4	UGT2B17	AQP10	BEST4	SLC52A1	CYP3A7
+Enteroendocrine_cells	PanglaoDB	MLN
+Eosinophils	PanglaoDB	FCER2	SIGLEC8	SIGLEC10	RNASE3	RNASE2
+Epithelial_cells	PanglaoDB	CD24	KLK3	KRT3	SCNN1D	IFI16	TP63	SI	CXCL8
+Epsilon_cells	PanglaoDB	FAXDC2	C2ORF54	GHRLOS
+Erythroblasts	PanglaoDB	KMT5A
+Erythroid-like_and_erythroid_precursor_cells	PanglaoDB	HBB	HBA1	HBA2	HBG1	HBG2	GYPB	AHSP	HBM	HBD
+Fibroblasts	PanglaoDB	C1S	CXCL8
+Gamma_(PP)_cells	PanglaoDB	SCGB2A1	GPC5-AS1	PPY2P	ZNF503
+Gamma_delta_T_cells	PanglaoDB	GNLY	FGFBP2	KLRF1	TUBB	TRGV10	TRGV11	TRGV1	TRGV3	TRGV4	TRGV5	TRGV8	TRGV9	TRGJP1	TRGJP2	TRGJP	TRGC1	TRGC2	TRDD3	TRDJ3	TRDJ4	TRDV2
+Gastric_chief_cells	PanglaoDB	CHIA
+Germ_cells	PanglaoDB	TESMIN	GCNA	SPATA12
+Hematopoietic_stem_cells	PanglaoDB	ABCB1	KITLG	CD59
+Hepatic_stellate_cells	PanglaoDB	AGTR1
+Hepatocytes	PanglaoDB	GRP	SERPINA1	CYP3A7	CYP3A4	CYP2D6	CYP2C9	CYP2C8	CYP2C19	CYP2B6	CYP2A6	CYP2A7	SCD	AKR1C1	HPR	C1ORF53	TP53INP2
+Juxtaglomerular_cells	PanglaoDB	REN
+Keratinocytes	PanglaoDB	CALML5	CD24	PI3
+Kupffer_cells	PanglaoDB	LYZ	G6PD	FTL
+Langerhans_cells	PanglaoDB	CD1A	FCGR1A	HLA-DMA	HLA-DMB	HLA-DQA1	HLA-DQA2	HLA-DQB1	HLA-DQB2	HLA-DQB3	HLA-DRA	HLA-DRB1	HLA-DRB5	HLA-DRB6	HLA-DRB9	FCGR2A
+Leydig_cells	PanglaoDB	RLN2
+Luminal_epithelial_cells	PanglaoDB	ANKRD30A	SERPINB4	SERPINB3	SERPINA1	KLK3
+Macrophages	PanglaoDB	FCGR3A	FCGR1A	LILRB4	JAML	MS4A6A
+Mammary_epithelial_cells	PanglaoDB	BTN3A1
+Mast_cells	PanglaoDB	FCER2	RIOK2
+Melanocytes	PanglaoDB	TP63	PRKN
+Merkel_cells	PanglaoDB	CD99
+Monocytes	PanglaoDB	APOBEC3A	FCGR3B	ADA2	FCGR1A	GBP1	OAS1	HLA-DRA	MS4A6A	FCGR3A	FCN1	LYZ	S100A12	SERPINA1	CSTA
+Myeloid-derived_suppressor_cells	PanglaoDB	CEACAM8	IL4R	CD1D	FCGR3A
+Myoepithelial_cells	PanglaoDB	CA3	TP63
+Müller_cells	PanglaoDB	CA2
+NK_cells	PanglaoDB	FCGR3A	SIGLEC7	KLRF1	GNLY	IL32	GZMH	FGFBP2	XCL2	KIR2DL1	LILRB1	NCR3	LAIR2
+Neuroblasts	PanglaoDB	KLK3
+Neutrophils	PanglaoDB	FCGR3A	CEACAM8	JAML	CD24	FCGR1A	DEFA1	LYZ	AZU1	SERPINB1
+Oligodendrocytes	PanglaoDB	TF
+Osteoblasts	PanglaoDB	TNFRSF10A
+Osteoclasts	PanglaoDB	LTB4R	CA2
+Paneth_cells	PanglaoDB	DEFA1	DEFA6	LYZ	IL4R
+Parietal_cells	PanglaoDB	CD24
+Plasma_cells	PanglaoDB	CD24	ATXN8OS	C11ORF80	FCRL2	GUSBP11	HLA-DOB	IGLL3P	MAN1A1	REN	RPL3P7	UGT2B17	ZNF165	IGHG2	IGHGP	IGHA1	IGHG4	IGHA2	IGLV3-1	IGLC7
+Plasmacytoid_dendritic_cells	PanglaoDB	LILRA4	CLEC4C
+Platelets	PanglaoDB	FCGR2A	ERO1A	CAVIN2	MPIG6B	C2ORF88	CA2	HLA-A	RTL8B	NOX5
+Pluripotent_stem_cells	PanglaoDB	TEX19	ZNF296
+Pulmonary_alveolar_type_II_cells	PanglaoDB	GRK2
+Retinal_ganglion_cells	PanglaoDB	RNU1-1
+Satellite_glial_cells	PanglaoDB	CXCL8
+Sebocytes	PanglaoDB	S100A7
+Sertoli_cells	PanglaoDB	KITLG	FASLG	TF
+Spermatocytes	PanglaoDB	GCNA	TP73
+Stromal_cells	PanglaoDB	MMP1	ICAM3
+T_cells	PanglaoDB	GIMAP2	EEF1B2P3	PFN1P1	IL32	CD8B	GZMH	CCL4L2	PYHIN1
+T_follicular_helper_cells	PanglaoDB	IL6R
+Taste_receptor_cells	PanglaoDB	TAS2R20	CA4	TAS2R4
+Thymocytes	PanglaoDB	CD1D	CD1A	CD99
+Trichocytes	PanglaoDB	KRT37
+Trophoblast_cells	PanglaoDB	S100P	SIGLEC6	CGB3	ERVFRD-1	HLA-G

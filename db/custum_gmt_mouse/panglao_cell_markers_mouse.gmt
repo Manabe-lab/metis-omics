@@ -1,0 +1,85 @@
+Acinar_cells	PanglaoDB	Try4	Amy2a2	Amy2a3	Amy2a5
+Adipocytes	PanglaoDB	Car3	Adh1
+Airway_goblet_cells	PanglaoDB	Dcpp1	Wfdc18	Dcpp3	Dcpp2	Cbr2
+Alveolar_macrophages	PanglaoDB	Chil3	Wfdc21	Bglap3	Bcl2a1d	Bcl2a1b	Car4	Ear2	Lyz1	Ear1	Siglecf
+Anterior_pituitary_gland_cells	PanglaoDB	Gh	Trim30b
+B_cells	PanglaoDB	H2-dmb2	H2-ob	Siglecg	Cmah	Trp53inp1	H2-oa	Scd1	Iglv1	Vpreb2	Fcer2a	Igha
+Basophils	PanglaoDB	Mcpt8	Prss34	Mrgpra6	Alox8	Ccl9	Defb40	Nt5c3
+Beta_cells	PanglaoDB	Ins1	Ins2	Ero1lb
+Cajal-Retzius_cells	PanglaoDB	Lhx1os	Car10	Trp73
+Cardiomyocytes	PanglaoDB	Cox8b	Mhrt
+Cholangiocytes	PanglaoDB	Muc3
+Choroid_plexus_cells	PanglaoDB	Car12
+Ciliated_cells	PanglaoDB	Dynlt1c	Ces1d	Fam177a
+Clara_cells	PanglaoDB	Cyp2f2	Cyp2b10
+Dendritic_cells	PanglaoDB	H2-dma	Retnla	H2-m2	H2-eb2	Klri1	Cd209a	Cd209b	H2-ab1	H2-eb1	Ifitm6	Ear2
+Distal_tubule_cells	PanglaoDB	Hoxb5os	Lhx1os	Kng2	Wfdc15b	Kap	Acsm2
+Embryonic_stem_cells	PanglaoDB	Dppa5a	Zscan4d
+Endothelial_cells	PanglaoDB	Abcb1a	Exoc3l	Clca3a1	Slco1a4	Car4	Ly6c1	Ly6a
+Endothelial_cells_(aorta)	PanglaoDB	Gstt1	Car8	Adh1	H2-q6	Gkn3
+Endothelial_cells_(blood_brain_barrier)	PanglaoDB	Zfp551
+Enterocytes	PanglaoDB	Clca4b	Olfr77	Defa24	Prss32	Gkn3	Car1	Try4	Try5	Adh6a	Fgf15	Muc3	Clec2h
+Eosinophils	PanglaoDB	Ear1	Ear2	Siglecf
+Ependymal_cells	PanglaoDB	Cetn4	Rabl2	Fam183b
+Epiblast_cells	PanglaoDB	Fgf15
+Epithelial_cells	PanglaoDB	Kap	Prss32	Muc3	Oit1	Zfp322a	Zfp704	Saa3	Sprr2a1
+Epsilon_cells	PanglaoDB	Gramd2	Ms4a8a
+Erythroid-like_and_erythroid_precursor_cells	PanglaoDB	Hbb-bs	Gh	Car1	Hist1h2ao	Stfa1	Hba-a2	Hbb-bt	Hba-a1	Hbb-bh1	Hba-x	Cldn13	Cd59a
+Fibroblasts	PanglaoDB	Ms4a4c	Ear2	Adgre4	Cd209a	Ly6i	Akr1c18	Mmp23	Ms4a4d
+Foveolar_cells	PanglaoDB	Gsdma2	Sprr2a1	Sprr2a3
+Germ_cells	PanglaoDB	Cetn4	Fam209	Adam3	Tsga8	Tmco5	Tssk1	Prdx6b	Wbscr25	Tuba3a	Tuba3b	Cmtm2a	Gstt4	Nupr1l	Cmtm2b	Cypt4	Cypt12	Fhl4	Irgc1	Dbil5	Tex19.1	Trap1a	Cyct
+Goblet_cells	PanglaoDB	Muc3	Ccl9
+Granulosa_cells	PanglaoDB	Kitl	Akr1cl
+Hepatocytes	PanglaoDB	Fcna	Serpina1c	Gulo	Cyp2f2	Mup3
+Interneurons	PanglaoDB	Car11	Kitl	Ces1d
+Ionocytes	PanglaoDB	Cyp2f2
+Juxtaglomerular_cells	PanglaoDB	Ren1	Akr1b7
+Kupffer_cells	PanglaoDB	Fcna	Ear2	Adgre4	Siglecf
+Langerhans_cells	PanglaoDB	Defb3
+Leydig_cells	PanglaoDB	Ren1	Akr1cl
+Luteal_cells	PanglaoDB	Dynlt1a
+Macrophages	PanglaoDB	Ccl9	Wfdc17	H2-dma	Mgl2	Clec4a2	Ccl12	Fcgr1	Ccl6	Retnla	Cd209a	Lilr4b	Clec4n	Cd209f	Lyz1	H2-ab1	H2-eb1	Il4ra	Ly6c1	Siglecf	Lyz2	Adgre4	Clec4a3	Clec4a1	Akr1b3
+Mammary_epithelial_cells	PanglaoDB	Csn1s2a	Wap	Wfdc18
+Mast_cells	PanglaoDB	Atp8b5	Csf2rb2	Lilr4b	Mrgprb2	Mrgprb1	Mcpt4	Cd200r3	Cma2	Mcpt9	Mrgpra4	Olfr920	Serpinb1a	Car13	Mcpt2	Zfp9	Zfp521	Olfr918	Olfr917	Olfr915	Mt2
+Melanocytes	PanglaoDB	Serpinb1a
+Mesothelial_cells	PanglaoDB	Oasl2	C1ra	Gstt1	Mmp23	Trim30c
+Microfold_cells	PanglaoDB	Ccl9	Serpinb6a	Ccl6	Zfp553
+Microglia	PanglaoDB	Cbr2	Zeb2os	Il6ra	Fcrls	Siglech	Fcgr1	Cts3	Fcgr3
+Monocytes	PanglaoDB	Ly6c2	Ly6c1	Ly6g
+Motor_neurons	PanglaoDB	Reg2
+Myeloid-derived_suppressor_cells	PanglaoDB	Ly6g
+Myocytes	PanglaoDB	Il4ra	Olfr599
+Müller_cells	PanglaoDB	Abca8a	Car14	Gstt1
+NK_cells	PanglaoDB	Klra1	Fasl	Klre1	Klra4	Klrb1c	Klra8	Klra7	Klra9	Klrb1b	Klrb1a	Klrb1f	Klra3	Ms4a4b	Ctla2a	Klra5	Klra10	Serpinb9b	Car5b
+Natural_killer_T_cells	PanglaoDB	Zfp683
+Neural_stem/precursor_cells	PanglaoDB	Dynlt1c
+Neurons	PanglaoDB	Cd59a	Pnmal1	Ckmt1	Mirg	Zfp445	Ube2d2a	Tac2	Car10
+Neutrophils	PanglaoDB	Ccl6	Defa2	Retnlg	Ngp	Ccl9	Stfa2l1	Trem3	Ly6g	Mrgpra2b	Car1	Chil3
+Olfactory_epithelial_cells	PanglaoDB	Ccpg1os	Ckmt1	Dcdc2a	Tmem74bos	Sult1d1
+Osteoblasts	PanglaoDB	Bglap2
+Paneth_cells	PanglaoDB	Lyz1	Reg3b	Ang4	Il4ra	Defa23	Defa26	Defa17	Mptx2	Defa21	Defa22	Defa24	Defa20
+Pericytes	PanglaoDB	Ang2	Lhfp
+Photoreceptor_cells	PanglaoDB	Zfp365	Car8
+Plasmacytoid_dendritic_cells	PanglaoDB	Zfp521	Cmah	Klra17
+Platelets	PanglaoDB	Lyz2
+Pluripotent_stem_cells	PanglaoDB	Zfp819
+Podocytes	PanglaoDB	Qk
+Principal_cells	PanglaoDB	Gstt1	Tmem178
+Proximal_tubule_cells	PanglaoDB	Slc6a20b	Slco1a6	Eci3	Kap	Slc22a19	Keg1
+Pulmonary_alveolar_type_I_cells	PanglaoDB	Gramd2	Cyp2b10
+Pulmonary_alveolar_type_II_cells	PanglaoDB	Cxcl15	Cbr2	Scd1	Lyz1	Cd59a	H2-q6	Ly6i	Wfdc17
+Purkinje_neurons	PanglaoDB	Car8
+Retinal_ganglion_cells	PanglaoDB	Zfp580
+Salivary_mucous_cells	PanglaoDB	Smgc	Scgb2b27	Scgb1b27	Scgb2b26	Mucl2	Prol1	Car6
+Satellite_cells	PanglaoDB	Zfp423
+Schwann_cells	PanglaoDB	Cd59a
+Sertoli_cells	PanglaoDB	Kitl	Ccl9	Cst12	Defb19	Rhox8	Gstm6	Etd	Tsx	Serpina3n
+T_cells	PanglaoDB	Ccl6	Gimap3	H2-q7	Trbc1	Cd8b1	Ms4a4c	Tcrg-c1	H2-t3	Trdv4
+T_helper_cells	PanglaoDB	Il4ra
+T_memory_cells	PanglaoDB	H2-t23	Gimap3	H2-q7	Mir142hg	Slfn2	Ms4a6b	Trbc1	Ms4a4b
+Tanycytes	PanglaoDB	Cd59a	Fndc3c1
+Thymocytes	PanglaoDB	Ms4a4b
+Transient_cells	PanglaoDB	Car12
+Trigeminal_neurons	PanglaoDB	Prrxl1
+Tuft_cells	PanglaoDB	Siglecf	Tubb5	Cd24a	Nradd	Il4ra
+Undefined_placental_cells	PanglaoDB	Fthl17a	Prl3b1	Rhox5	Rhox6	Rhox9	Serpinb9e	Serpinb9g	Tex19.1	Tpbpa

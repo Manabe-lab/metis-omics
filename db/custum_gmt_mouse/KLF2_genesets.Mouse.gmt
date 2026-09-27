@@ -1,0 +1,4 @@
+KLF2_UP_LINEAGE_MARKERS	Genes_upregulated_by_KLF2_in_endothelial_lineage_markers_(Dekker_et_al._Blood_2006,_Table_1,_FC>1,_P<0.05)	Notch2	Flt1	Ephb4	Eng
+KLF2_DOWN_LINEAGE_MARKERS	Genes_downregulated_by_KLF2_in_endothelial_lineage_markers_(Dekker_et_al._Blood_2006,_Table_1,_FC<-1,_P<0.05)	Gja4	Jag2	Notch3	Fzd4	Kdr	Bmp2	Notch4	Nrp1
+KLF2_UP_FUNCTIONAL	Genes_upregulated_by_KLF2_in_functional_categories_(Dekker_et_al._Blood_2006,_Table_2,_FC>1)	Eln	Vwf	Id1	Itgb5	Adam15	Ptprj	Bcl3	Mapk9	Ccnd3	Ecm1	Sftpd	Mvp	Ccr8	Il1rl1	Pros1	Ndrg1	Thbd	Nos3	Pthlh	Sema3f	Nfkbia	Kcnn4	Hpse	Epas1	Ltc4s	Kitl	Dll1	Lgals9	Igf2	Timp1	Fgr
+KLF2_DOWN_FUNCTIONAL	Genes_downregulated_by_KLF2_in_functional_categories_(Dekker_et_al._Blood_2006,_Table_2,_FC<-1)	Stat1	Traf6	Tfpi	Apln	Lepr	Rgs3	Serpine1	Ace	Edn1	Crp	Fgf5	Thbs1	Cxcr4	Dock2	Ccl12	Adm	Bmp4	Kdr	Id3	Lbp	Ctgf
