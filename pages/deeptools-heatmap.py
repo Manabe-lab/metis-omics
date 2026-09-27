@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from datetime import datetime
-from helper_func import server_file_browser
+from helper_func import server_file_tree_browser
 
 # =============================================================================
 #  Constants
@@ -141,7 +141,7 @@ with tab_run:
     # Input Files
     # -----------------------------------------------------------------
     st.markdown("#### Signal files (BAM or bigWig)")
-    signal_files = server_file_browser(
+    signal_files = server_file_tree_browser(
         label="Select BAM / bigWig files",
         file_extensions=('.bam', '.bw', '.bigwig'),
         key_prefix="dth_sig",
@@ -165,7 +165,7 @@ with tab_run:
     st.markdown("#### Peak / Region files")
     st.caption("Selecting multiple peak files displays them side by side as groups on the heatmap "
                "(e.g. comparing MACS2 vs SEACR vs GoPeaks)")
-    peak_files = server_file_browser(
+    peak_files = server_file_tree_browser(
         label="Select BED / narrowPeak / broadPeak files",
         file_extensions=('.bed', '.narrowPeak', '.broadPeak'),
         key_prefix="dth_peak",

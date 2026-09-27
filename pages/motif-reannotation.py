@@ -116,9 +116,7 @@ with col2:
     thresh = st.number_input("Tomtom q-value threshold", min_value=0.01,
                              max_value=1.0, value=0.5, step=0.05,
                              key="mr_thresh",
-                             help="Only matches at or below this threshold "
-                                  "are reported (you can filter further at "
-                                  "display time)")
+                             help="Only matches at or below this threshold are reported (further filtering at display time)")
 
 all_dbs = available_target_dbs(species)
 if not all_dbs:
@@ -128,10 +126,9 @@ sel_dbs = st.multiselect("Target databases", list(all_dbs.keys()),
                          default=list(all_dbs.keys()), key="mr_dbs")
 
 if species == "mouse":
-    st.caption("Note: the CisBP 3.1 Codebook 2026 motifs are derived from "
-               "human TFs. They should transfer to mouse for TFs with a "
-               "highly conserved DNA-binding domain, but this is not "
-               "guaranteed for every TF.")
+    st.caption("Note: the CisBP 3.1 Codebook 2026 motifs are derived from human TFs. "
+               "They should transfer to mouse for TFs with a highly conserved DNA-binding "
+               "domain, but this is not guaranteed for every TF.")
 
 # --- Run ---
 if st.button("Run Tomtom", type="primary", key="mr_run",
