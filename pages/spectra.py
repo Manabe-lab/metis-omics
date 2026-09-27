@@ -16,6 +16,7 @@ import json
 import glob
 from scipy.sparse import issparse
 from helper_func import clear_old_directories, clear_old_files, check_species_index
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 
 st.set_page_config(page_title="Spectra Gene Program Analysis", page_icon="🎯", layout="wide")
 
@@ -383,6 +384,14 @@ uploaded_h5ad = st.file_uploader(
     key="spectra_h5ad_upload",
     help="h5ad file with a log-normalized count matrix in .X"
 )
+
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="spc_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
@@ -1859,6 +1868,13 @@ For each factor's marker genes, scores are computed against an expression-matche
                 st.download_button("📥 Download h5ad", f.read(),
                                    f"spectra_{uploaded_h5ad.name}", "application/octet-stream",
                                    key="spectra_download_h5ad")
+
+        server_save_file(
+            default_name="spectra_results.h5ad",
+            key_prefix="spc_save",
+            write_fn=lambda p: adata.write_h5ad(p),
+            last_dir_key="last_scrna_save",
+        )
 
 else:
     st.info("👆 Please upload an h5ad file")

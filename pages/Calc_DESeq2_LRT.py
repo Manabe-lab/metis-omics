@@ -15,7 +15,6 @@ import rpy2.robjects as ro
 from rpy2.robjects.packages import importr
 from rpy2.robjects import pandas2ri
 from rpy2.robjects.vectors import StrVector
-import pyper
 import shutil
 from PIL import Image
 import itertools
@@ -26,7 +25,7 @@ from collections import Counter
 
 def remove_common_suffix(strings):
     if not strings or len(strings) == 0:
-        return []
+        return []    
     # Get the length of the shortest string
     min_length = min(len(s) for s in strings)
     # Find the length of the common suffix
@@ -36,10 +35,10 @@ def remove_common_suffix(strings):
         if all(s.endswith(suffix) for s in strings):
             suffix_length = i
         else:
-            break
+            break            
     # Return the original list if no common suffix is found
     if suffix_length == 0:
-        return strings
+        return strings        
     # Create a new list with the common suffix removed
     return [s[:-suffix_length] for s in strings]
 
@@ -98,16 +97,9 @@ def check_excel_autoconversion(dfx):
             st.write(i)
 
 
-def _tnum(x):
-    """Natural-sort key for time/level labels: extract the first numeric
-    substring (e.g. '6h' -> 6.0) so levels sort numerically when possible,
-    falling back to the end of the ordering when no number is present."""
-    m = re.search(r"-?\d+\.?\d*", str(x))
-    return float(m.group()) if m else np.inf
-
-
-r = pyper.R(use_pandas=True)
-f = ro.r("source('pages/deseq2_func.R')") # full path required
+# PypeR was replaced by RBridge (pages/_r_bridge.py) in Phase 1/2.
+# No need to initialize pyper.R(use_pandas=True).
+f = ro.r("source('pages/deseq2_func.R')") # full path is required
 
 st.set_page_config(page_title="DESeq2-LRT", page_icon="📃")
 
@@ -135,18 +127,18 @@ def calc_barplot(data, ylabel):
     return fig
 
 
-# Save in temp directory
+# Save inside temp
 # --- Initialising SessionState ---
 if "temp_dir" not in st.session_state:
     st.session_state.temp_dir = True
-    # Delete old directories and files
+    # Remove old directories and files
     temp_dir = "temp/" + str(round(time.time()))
     if not os.path.exists('temp'):
         os.mkdir('temp')
     else:
         clear_old_directories("temp")
         clear_old_files("temp")
-    os.mkdir(temp_dir)
+    os.makedirs(temp_dir, exist_ok=True)
     st.session_state.temp_dir = temp_dir
     res_dir = temp_dir + '/res_LRT'
     st.session_state.res_dir = res_dir
@@ -165,49 +157,62 @@ else:
 st.sidebar.title("Options")
 with st.sidebar:
     st.markdown("#### Test medhod:")
-    test_method = st.radio("Test method:",
-                         ["DESeq2-LRT", "limma eBayes", "edgeR-QL", "Beta Regression",
-                          "Generalized Linear Model (GLM)", "Generalized Additive Model (GAM)", "maSigPro"],
-                         index=0, label_visibility = 'collapsed')
+    # Internal test_method keeps the legacy name ('limma eBayes' etc.) for
+    # backward compatibility; only the UI label was updated to make the test type explicit.
+    _test_method_label = st.radio("Test method:",
+                         ["DESeq2-LRT", "limma (moderated F-test)", "edgeR-QL",
+                          "Beta Regression",
+                          "Generalized Linear Model (GLM)",
+                          "Generalized Additive Model (GAM)", "maSigPro"],
+                         index=0, label_visibility='collapsed',
+                         help="DESeq2-LRT / edgeR-QL are true likelihood-ratio "
+                              "test / quasi-likelihood F-test. "
+                              "limma (moderated F-test) tests the full vs reduced "
+                              "added coefficient group together via a contrast, as a "
+                              "moderated F-test — an ANOVA-like test "
+                              "(not a true LRT, but used for the same purpose).")
+    # Normalize to keep the downstream if test_method == 'limma eBayes':
+    test_method = ('limma eBayes'
+                   if _test_method_label.startswith('limma')
+                   else _test_method_label)
 
-    st.markdown("##### limma eBayes: Linear model + moderated t/F-test (not LRT)")
-    st.markdown("##### edgeR-QL: GLM + quasi-likelihood F-test")
-    st.markdown("##### limma with logit transformation and beta regression are for proportion data (0-1)")
+    st.markdown("##### `limma (moderated F-test)` with logit transformation and `Beta Regression` are for proportion data.")
+    st.markdown("##### `edgeR-QL` is for RNA-seq count data (quasi-likelihood F-test for LRT-like analysis).")
 
     if test_method == 'DESeq2-LRT':
         st.markdown("---")
-        st.markdown("### DESeq2 Polynomial Options:")
-        add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False,
-                                   help="Adds polynomial terms to detect non-linear changes over time")
+        st.markdown("### DESeq2-LRT Polynomial Options:")
+        add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False, 
+                                   help="Add polynomial terms to detect non-linear changes over time")
 
         
         if add_polynomial:
             st.markdown("#### Using first variable from full model as time variable, which must be numeric.")
 
-            polynomial_term = st.radio("Polynomial degree",
-                                    ['2: Quadratic: U-shaped pattern',
-                                     '3: Cubic: S-shaped pattern'],
-                                    index=0,
-                                    help="Quadratic polynomial: Detects one directional change (e.g., increase then decrease). Cubic polynomial: Detects two directional changes (e.g., increase then decrease then increase)")
+            polynomial_term = st.radio("Polynomial degree", 
+                                    ['2: Quadratic: U-shaped pattern', 
+                                     '3: Cubic: S-shaped pattern'], 
+                                    index=0, 
+                                    help="Quadratic (2nd degree): detects one directional change (e.g., increase→decrease). Cubic (3rd degree): detects two directional changes (e.g., increase→decrease→increase).")
             
-            # Select polynomial implementation method
+            # Selection of polynomial implementation method
             poly_implementation = st.radio("Implementation method",
                                         ["poly() function", "I() function (explicit powers)"],
                                         index=0,
-                                        help="poly() function: Recommended, can use orthogonal polynomials. I() function: Uses simple power terms")
+                                        help="poly() function: supports orthogonal polynomials, recommended. I() function: uses simple power terms.")
             
-            # Additional options when using poly() function
+            # Additional option when using the poly() function
             use_poly_function = poly_implementation.startswith("poly()")
-
+            
             if use_poly_function:
                 # Polynomial type selection option
                 poly_type = st.radio("Polynomial type",
                                    ["Orthogonal", "Raw"],
                                    index=0,
-                                   help="Orthogonal: Recommended to avoid collinearity. Raw: Provides easier-to-interpret coefficients but may have collinearity issues")
+                                   help="Orthogonal: recommended to avoid collinearity. Raw: gives more interpretable coefficients but may have collinearity issues.")
                 use_raw = poly_type.startswith("Raw")
             else:
-                use_raw = False  # Not relevant when using I() function
+                use_raw = False  # Irrelevant when using the I() function, so False
                             
             polynomial_degree = 2 if polynomial_term.startswith('2:') else 3
             
@@ -233,14 +238,16 @@ with st.sidebar:
             apply_logit = True
             limma_count = False
 
-        # Options specific to RNA-seq count
+        # Options specific to RNA-seq count data
         if limma_count:
             st.markdown("---")
             st.markdown("### RNA-seq Count Data Options:")
 
-            # filterByExpr option
+            # Dedicated filterByExpr (applied internally by limma, for count data)
+            # — the generic "Further filtering" UI below is
+            #   hidden for count-data methods, so there's no risk of double-applying it
             use_edgeR_filter = st.checkbox("Use edgeR::filterByExpr()", value=False,
-                                          help="CPM-based statistical filtering (recommended). Performs appropriate low-expression gene removal considering group composition.")
+                                          help="CPM-based statistical filtering (recommended). Removes low-expression genes appropriately, taking group composition into account.")
             if use_edgeR_filter:
                 st.markdown("##### filterByExpr parameters:")
                 filter_min_count = st.number_input("min.count", value=10, min_value=0,
@@ -265,9 +272,9 @@ with st.sidebar:
                 index=2,
                 help="""**voom**: Standard method. Gene-level precision weighting only.
 
-**voomWithQualityWeights**: For datasets with low-quality samples. Downweights low-quality samples using sample-level quality weights. Converges through iterative computation.
+**voomWithQualityWeights**: For datasets containing low-quality samples. Downweights low-quality samples using sample-level quality weights, converging through iteration.
 
-**voomLmFit**: For sparse data (scRNA-seq, etc.). Runs voom and lmFit simultaneously. Efficient. Sample quality weighting available via sample.weights option."""
+**voomLmFit**: For sparse data (e.g., scRNA-seq). Runs voom and lmFit together. Efficient. Sample quality weighting available via the sample.weights option."""
             )
 
             # sample.weights option for voomLmFit
@@ -276,7 +283,7 @@ with st.sidebar:
                 use_sample_weights = st.checkbox(
                     "Use sample quality weights",
                     value=False,
-                    help="Uses sample.weights=TRUE. Sample-level quality weighting. Efficiently achieves similar effect to voomWithQualityWeights."
+                    help="Uses sample.weights=TRUE. Sample-level quality weighting. Achieves an effect similar to voomWithQualityWeights, efficiently."
                 )
 
             st.markdown("---")
@@ -289,13 +296,13 @@ with st.sidebar:
             use_duplicate_correlation = st.checkbox(
                 "Use duplicateCorrelation for repeated measures",
                 value=False,
-                help="""Handles repeated measures and donor correlation. Used for multiple subtype measurements within the same donor, time-course data, etc.
+                help="""Handles repeated measures / donor correlation. Used for multiple subtype measurements within the same donor, time-course data, etc.
 
-Example: When creating pseudo-bulk from multiple subtypes (e.g., Arterial, Capillary) for each donor, estimate intra-donor subtype correlation using duplicateCorrelation(block=donor), then account for it in lmFit(..., block=donor, correlation=rho).
+Example: if you create pseudobulk profiles for multiple subtypes (e.g., Arterial, Capillary) from each donor, estimate the within-donor subtype correlation with duplicateCorrelation(block=donor), then account for it with lmFit(..., block=donor, correlation=ρ).
 
-This allows proper handling of biological variation between donors in a single model across subtypes.
+This lets a single model across subtypes properly handle biological variation between donors.
 
-Note: Blocking variable selection will be displayed after metadata input."""
+Note: the blocking-variable selector appears after metadata is entered."""
             )
         else:
             # Non-count or logit transformation
@@ -319,7 +326,7 @@ Note: Blocking variable selection will be displayed after metadata input."""
         st.markdown("---")
         st.markdown("### Batch Correction (SVA):")
         use_sva = st.checkbox('Use SVA (Surrogate Variable Analysis) for batch correction?', value=False,
-                             help="Uses SVA to estimate unknown batch effects and latent variables, adding them to the design matrix.")
+                             help="Uses SVA to estimate unknown batch effects or latent variables and adds them to the design matrix.")
 
         if use_sva:
             sva_n_sv = st.number_input(
@@ -327,43 +334,43 @@ Note: Blocking variable selection will be displayed after metadata input."""
                 min_value=1,
                 max_value=10,
                 value=2,
-                help="Number of surrogate variables to estimate. Default is 2. Too many may also remove biological signals."
+                help="Number of surrogate variables to estimate. Default is 2. Too many may also remove biological signal."
             )
         else:
             sva_n_sv = 2  # Default value
 
         st.markdown("---")
         st.markdown("### limma Polynomial Options:")
-        limma_add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False,
-                                   help="Adds polynomial terms to detect non-linear changes over time")
+        limma_add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False, 
+                                   help="Add polynomial terms to detect non-linear changes over time")
 
         if limma_add_polynomial:
             st.markdown("#### Using first variable from full model as time variable, which must be numeric.")
 
-            limma_polynomial_term = st.radio("Polynomial degree",
-                                    ['2: Quadratic: U-shaped pattern',
-                                     '3: Cubic: S-shaped pattern'],
-                                    index=0,
-                                    help="Quadratic polynomial: Detects one directional change (e.g., increase then decrease). Cubic polynomial: Detects two directional changes (e.g., increase then decrease then increase)")
-
-            # Select polynomial implementation method
+            limma_polynomial_term = st.radio("Polynomial degree", 
+                                    ['2: Quadratic: U-shaped pattern', 
+                                     '3: Cubic: S-shaped pattern'], 
+                                    index=0, 
+                                    help="Quadratic (2nd degree): detects one directional change (e.g., increase→decrease). Cubic (3rd degree): detects two directional changes (e.g., increase→decrease→increase).")
+            
+            # Selection of polynomial implementation method
             limma_poly_implementation = st.radio("Implementation method",
                                         ["poly() function", "I() function (explicit powers)"],
                                         index=0,
-                                        help="poly() function: Recommended, can use orthogonal polynomials. I() function: Uses simple power terms")
-
-            # Additional options when using poly() function
+                                        help="poly() function: supports orthogonal polynomials, recommended. I() function: uses simple power terms.")
+            
+            # Additional option when using the poly() function
             limma_use_poly_function = limma_poly_implementation.startswith("poly()")
-
+            
             if limma_use_poly_function:
                 # Polynomial type selection option
                 limma_poly_type = st.radio("Polynomial type",
                                    ["Orthogonal", "Raw"],
                                    index=0,
-                                   help="Orthogonal: Recommended to avoid collinearity. Raw: Provides easier-to-interpret coefficients but may have collinearity issues")
+                                   help="Orthogonal: recommended to avoid collinearity. Raw: gives more interpretable coefficients but may have collinearity issues.")
                 limma_use_raw = limma_poly_type.startswith("Raw")
             else:
-                limma_use_raw = False  # Not relevant when using I() function
+                limma_use_raw = False  # Irrelevant when using the I() function, so False
                             
             limma_polynomial_degree = 2 if limma_polynomial_term.startswith('2:') else 3
             
@@ -378,9 +385,11 @@ Note: Blocking variable selection will be displayed after metadata input."""
         st.markdown("---")
         st.markdown("### edgeR-QL Options (RNA-seq count data):")
 
-        # filterByExpr option
+        # Dedicated filterByExpr (applied internally by edgeR-QL)
+        # — when checked, hides the generic Further filtering UI below
+        #   to avoid double-application and confusion
         use_edgeR_filter = st.checkbox("Use edgeR::filterByExpr()", value=True,
-                                      help="CPM-based statistical filtering (recommended). Performs appropriate low-expression gene removal considering group composition.")
+                                      help="CPM-based statistical filtering (recommended). Removes low-expression genes appropriately, taking group composition into account.")
         if use_edgeR_filter:
             st.markdown("##### filterByExpr parameters:")
             filter_min_count = st.number_input("min.count", value=10, min_value=0,
@@ -403,13 +412,13 @@ Note: Blocking variable selection will be displayed after metadata input."""
             "Select test method:",
             ["glmQLFTest (standard)", "glmTreat (minimum fold-change)"],
             index=0,
-            help="""**glmQLFTest (standard)**: Tests log2FC=0. Detects small changes (suitable for GSEA ranking).
+            help="""**glmQLFTest (standard)**: tests log2FC=0. Detects even small changes (suitable for GSEA ranking).
 
-**glmTreat (minimum fold-change)**: Tests for changes exceeding minimum fold-change threshold. Narrows down to biologically meaningful genes (suitable for candidate gene selection and validation).
+**glmTreat (minimum fold-change)**: tests changes exceeding a minimum fold-change threshold. Narrows down to biologically meaningful genes (suitable for candidate gene selection / validation).
 
-Example: With lfc=0.585, only log2FC>0.585 (1.5-fold or greater change) is considered significant. Small changes (e.g., log2FC=0.05) are excluded.
+Example: with lfc=0.585, only log2FC>0.585 (>=1.5-fold change) is called significant; small changes (e.g., log2FC=0.05) are excluded.
 
-Common thresholds: 0.585 (1.5-fold, standard), 1.0 (2-fold, stringent)
+Common thresholds: 0.585 (1.5-fold, standard), 1.0 (2-fold, stricter)
 
 Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
         )
@@ -422,7 +431,7 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
                 value=0.585,
                 min_value=0.0,
                 step=0.1,
-                help="Minimum log2FC threshold. 0.585=1.5-fold change (standard), 1.0=2-fold change, 1.5=3-fold change. Common thresholds: 0.585 (standard), 1.0 (stringent)"
+                help="Minimum log2FC threshold. 0.585 = 1.5-fold change (standard), 1.0 = 2-fold change, 1.5 = 3-fold change. Common thresholds: 0.585 (standard), 1.0 (stricter)"
             )
         else:
             treat_lfc = None
@@ -432,33 +441,28 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
         use_robust_edger = st.checkbox("Use robust estimation", value=True,
                                        help="Uses robust=TRUE in estimateDisp() and glmQLFit(). Performs outlier-robust estimation (recommended)")
 
-        # Polynomial — the same feature as DESeq2/limma/GLM. Since edgeR works
-        # by putting poly() or I() into the `model.matrix` design formula, we
-        # offer the same UI.
+        # Polynomial — same feature as DESeq2/limma/GLM. Since edgeR works by putting
+        # poly() or I() into the `model.matrix` design formula, the same UI is provided.
         st.markdown("---")
         st.markdown("### edgeR-QL Polynomial Options:")
         edger_add_polynomial = st.checkbox(
             "Add polynomial terms for time variable?", value=False,
-            help="Turn ON when you want to capture non-linear (2nd/3rd order) "
-                 "changes in time-course data. Adds a higher-order term via "
-                 "poly() or I() to the 1st term (the time variable) of the "
-                 "full_model. Same implementation as DESeq2/limma/GLM.")
+            help="Turn ON when you want to capture non-linear (2nd/3rd degree) changes in time-course data."
+                 " Adds higher-order terms via poly() or I() to the "
+                 "first term of full_model (the time variable). Same implementation as DESeq2/limma/GLM.")
         if edger_add_polynomial:
             edger_polynomial_term = st.radio(
                 "Polynomial degree",
                 ['2:Quadratic term', '3:Cubic term'], index=0,
                 key='edger_poly_degree',
-                help="2nd order: captures U-shaped / inverted U-shaped patterns. "
-                     "3rd order: captures more complex changes (e.g. a sharp rise "
-                     "followed by a plateau then a decline, or a wave shape)")
+                help="2nd degree: U-shaped / inverted U-shaped pattern."
+                     "3rd degree: more complex changes (e.g., sharp rise then plateau→decline, wave-like patterns)")
             edger_poly_implementation = st.radio(
                 "Implementation method",
                 ['poly() function (recommended)', 'I() explicit powers'],
                 index=0, key='edger_poly_impl',
-                help="poly(): R's recommended orthogonal polynomial (harder to "
-                     "interpret the coefficients but numerically stable). "
-                     "I(x^2)/I(x^3): explicit powers, easier to interpret but "
-                     "more prone to collinearity.")
+                help="poly(): R-recommended orthogonal polynomial (coefficients are hard to interpret but numerically stable)."
+                     " I(x^2)/I(x^3): explicit power terms, easier to interpret but prone to collinearity.")
             edger_use_poly_function = edger_poly_implementation.startswith("poly()")
             if edger_use_poly_function:
                 edger_poly_type = st.radio(
@@ -467,7 +471,7 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
                     index=0, key='edger_poly_type',
                     help="Orthogonal: poly(time, degree=N) — an orthogonalized "
                          "polynomial basis. Raw: poly(time, degree=N, raw=TRUE) "
-                         "= the same as I(time) + I(time^2) ...")
+                         "is the same as = I(time) + I(time^2) ...")
                 edger_use_raw = edger_poly_type.startswith("Raw")
             else:
                 edger_use_raw = False
@@ -478,15 +482,22 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
             edger_use_raw = False
             edger_use_poly_function = True
 
-    # Options specific to beta regression
+    # Options specific to Beta Regression
     if test_method == 'Beta Regression':
         st.markdown("### Beta Regression Options:")
-        epsilon = st.number_input("Epsilon for boundary adjustment (0-1 data)", 
+        epsilon = st.number_input("Epsilon for boundary adjustment (0-1 data)",
                                 min_value=0.0000001, max_value=0.01, value=0.000001, format="%.7f")
+        beta_normalize_time = st.checkbox(
+            "Normalize time variable to [0, 1] (divide by max)",
+            value=True,
+            help="ON (default): for betareg's numerical stability, divides the "
+                 "time variable by its maximum to scale it to [0, 1]. OFF: keeps the original scale "
+                 "(useful if the time variable is already standardized, or if you want to "
+                 "interpret coefficients on the original scale).")
         add_higher = st.checkbox("Add polynomial terms?", value=False, help="Add polynomial terms to capture non-linear changes")
         beta_polynomial_degree = 1
         if add_higher:
-            polynomial_term = st.radio("Degree", ['2:Quadratic term','3:Cubic term'], index = 0, help = "Adding quadratic term captures U-shaped/inverted U-shaped patterns. Adding cubic term captures more complex expression patterns. For example: patterns with rapid increase followed by plateau then decrease, wave-like patterns.")
+            polynomial_term = st.radio("Degree", ['2:Quadratic term','3:Cubic term'], index = 0, help = "Adding a 2nd-degree term captures U-shaped/inverted U-shaped patterns. Adding a 3rd-degree term captures more complex expression patterns, e.g. a sharp rise followed by a plateau and then a decline, or wave-like patterns.")
             st.markdown("#### The first item in full model will be used for polynominal term.")
             if polynomial_term == "2:Quadratic term":
                 beta_polynomial_degree = 2
@@ -497,14 +508,14 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
     # Options specific to GLM
     if test_method == 'Generalized Linear Model (GLM)':
         st.markdown("### GLM Options:")
-        # Probability distribution family selection option
-        glm_dist_family = st.radio("Probability distribution",
-                              ["Beta (0-1)",
-                               "Gaussian",
-                               "Poisson",
+        # Distribution family selection option
+        glm_dist_family = st.radio("Probability distribution", 
+                              ["Beta (0-1)", 
+                               "Gaussian", 
+                               "Poisson", 
                                "Negative Binomial"],
                               index=0,
-                              help="Select probability distribution according to data type. Beta: 0-1 values (proportions, etc.), Gaussian: continuous value data, Poisson: simple count data, Negative Binomial: overdispersed count data (RNA-seq, scRNA-seq, etc.)")
+                              help="Select the probability distribution matching your data type. Beta: values in 0-1 (e.g. proportions), Gaussian: continuous data, Poisson: simple count data, Negative Binomial: overdispersed count data (RNA-seq, scRNA-seq, etc.)")
 
         if glm_dist_family == "Beta (0-1)":
             glm_dist_short = "beta"
@@ -523,64 +534,64 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
             glm_link = st.radio("Link function for Beta distribution",
                                ["logit", "probit", "cloglog"],
                                index=0,
-                               help="logit: most common, probit: based on normal distribution, cloglog: based on extreme value distribution")
-            glm_epsilon = st.number_input("Epsilon for boundary adjustment",
+                               help="logit: most common, probit: normal-distribution-based, cloglog: extreme-value-distribution-based")
+            glm_epsilon = st.number_input("Epsilon for boundary adjustment", 
                                    min_value=0.0000001, max_value=0.01, value=0.000001, format="%.7f")
         elif glm_dist_family == "Gaussian":
             glm_link = st.radio("Link function for Gaussian distribution",
                                ["identity", "log", "inverse"],
                                index=0,
-                               help="identity: linear relationship, log: positive values only, inverse: reciprocal transformation")
+                               help="identity: linear relationship, log: positive values only, inverse: reciprocal transform")
         elif glm_dist_family == "Poisson":
             glm_link = st.radio("Link function for Poisson distribution",
                                ["log", "identity", "sqrt"],
                                index=0,
-                               help="log: most common (count data), identity: linear, sqrt: square root transformation")
+                               help="log: most common (count data), identity: linear, sqrt: square-root transform")
         elif glm_dist_family == "Negative Binomial":
             glm_link = st.radio("Link function for Negative Binomial distribution",
                                ["log", "identity", "sqrt"],
                                index=0,
-                               help="log: most common (overdispersed count data), identity: linear, sqrt: square root transformation")
-            glm_nb_theta = st.number_input("Overdispersion parameter (theta)",
+                               help="log: most common (overdispersed count data), identity: linear, sqrt: square-root transform")
+            glm_nb_theta = st.number_input("Overdispersion parameter (theta)", 
                                      min_value=0.1, max_value=100.0, value=10.0,
-                                     help="Smaller values indicate greater overdispersion. Typically around 5-10 for RNA-seq. scRNA: 0.5-3 (10x: 1-2)")
+                                     help="Smaller values mean greater overdispersion. Typically 5-10 for RNA-seq. scRNA: 0.5-3 (10x: 1-2)")
 
         # Polynomial options for GLM
         st.markdown("---")
         st.markdown("### GLM Polynomial Options:")
-        glm_add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False,
-                                   help="Adds polynomial terms to detect non-linear changes over time")
+        glm_add_polynomial = st.checkbox("Add polynomial terms for time variable?", value=False, 
+                                   help="Add polynomial terms to detect non-linear changes over time")
 
         if glm_add_polynomial:
             st.markdown("#### Using first variable from full model as time variable, which must be numeric.")
 
-            glm_polynomial_term = st.radio("Polynomial degree",
-                                    ['2: Quadratic: U-shaped pattern',
-                                     '3: Cubic: S-shaped pattern'],
-                                    index=0,
-                                    help="Quadratic polynomial: Detects one directional change (e.g., increase then decrease). Cubic polynomial: Detects two directional changes (e.g., increase then decrease then increase)")
-
-            # Select polynomial implementation method
+            glm_polynomial_term = st.radio("Polynomial degree", 
+                                    ['2: Quadratic: U-shaped pattern', 
+                                     '3: Cubic: S-shaped pattern'], 
+                                    index=0, 
+                                    help="Quadratic (2nd degree): detects one directional change (e.g., increase→decrease). Cubic (3rd degree): detects two directional changes (e.g., increase→decrease→increase).")
+            
+            # Selection of polynomial implementation method
             glm_poly_implementation = st.radio("Implementation method",
                                         ["poly() function", "I() function (explicit powers)"],
                                         index=0,
-                                        help="poly() function: Recommended, can use orthogonal polynomials. I() function: Uses simple power terms")
-
-            # Additional options when using poly() function
+                                        help="poly() function: supports orthogonal polynomials, recommended. I() function: uses simple power terms.")
+            
+            # Additional option when using the poly() function
             glm_use_poly_function = glm_poly_implementation.startswith("poly()")
-
+            
             if glm_use_poly_function:
                 # Polynomial type selection option
                 glm_poly_type = st.radio("Polynomial type",
                                    ["Orthogonal", "Raw"],
                                    index=0,
-                                   help="Orthogonal: Recommended to avoid collinearity. Raw: Provides easier-to-interpret coefficients but may have collinearity issues")
+                                   help="Orthogonal: recommended to avoid collinearity. Raw: gives more interpretable coefficients but may have collinearity issues.")
                 glm_use_raw = glm_poly_type.startswith("Raw")
             else:
-                glm_use_raw = False  # Not relevant when using I() function
-
+                glm_use_raw = False  # Irrelevant when using the I() function, so False
+                            
             glm_polynomial_degree = 2 if glm_polynomial_term.startswith('2:') else 3
-
+            
         else:
             glm_polynomial_variable = None
             glm_polynomial_degree = 1
@@ -590,14 +601,14 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
     # Options specific to GAM
     if test_method == 'Generalized Additive Model (GAM)':
         st.markdown("### GAM Options:")
-        # Add probability distribution family selection option
-        dist_family = st.radio("Probability distribution",
-                              ["Beta (0-1)",
-                               "Gaussian",
-                               "Poisson",
+        # Add distribution family selection option
+        dist_family = st.radio("Probability distribution", 
+                              ["Beta (0-1)", 
+                               "Gaussian", 
+                               "Poisson", 
                                "Negative Binomial"],
                               index=0,
-                              help="Select probability distribution according to data type. Beta: 0-1 values (proportions, etc.), Gaussian: continuous value data, Poisson: simple count data, Negative Binomial: overdispersed count data (RNA-seq, scRNA-seq, etc.)")
+                              help="Select the probability distribution matching your data type. Beta: values in 0-1 (e.g. proportions), Gaussian: continuous data, Poisson: simple count data, Negative Binomial: overdispersed count data (RNA-seq, scRNA-seq, etc.)")
 
         if dist_family == "Beta (0-1)":
             dist_short = "beta"
@@ -614,25 +625,25 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
         nb_theta = None
 
 
-        # Parameter settings based on distribution
+        # Parameter settings depending on the distribution
         if dist_family == "Beta (0-1)":
-            epsilon = st.number_input("Epsilon for boundary adjustment",
+            epsilon = st.number_input("Epsilon for boundary adjustment", 
                                    min_value=0.0000001, max_value=0.01, value=0.000001, format="%.7f")
         elif dist_family == "Negative Binomial":
-            nb_theta = st.number_input("Overdispersion parameter (theta)",
+            nb_theta = st.number_input("Overdispersion parameter (theta)", 
                                      min_value=0.1, max_value=100.0, value=10.0,
-                                     help="Smaller values indicate greater overdispersion. Typically around 5-10 for RNA-seq. scRNA: 0.5-3 (10x: 1-2)")
+                                     help="Smaller values mean greater overdispersion. Typically 5-10 for RNA-seq. scRNA: 0.5-3 (10x: 1-2)")
 
 
-        gam_k = st.slider("Spline basis dimension (k)", min_value=3, max_value=20, value=4, help = "Parameter controlling the flexibility (complexity) of smoothing functions for modeling non-linear relationships. Larger k values allow the model to capture more complex non-linear patterns. Typically 'number of time points + 0-1'")
-        gam_method = st.radio("Smoothing parameter estimation method",
+        gam_k = st.slider("Spline basis dimension (k)", min_value=3, max_value=20, value=4, help = "Parameter controlling the flexibility (complexity) of the smoothing function used to model non-linear relationships. Larger k lets the model capture more complex non-linear patterns. Rule of thumb: 'number of time points + 0-1'")
+        gam_method = st.radio("Smoothing parameter estimation method", 
                             ["REML", "GCV.Cp", "ML"], index=0,
-                            help="REML (Restricted Maximum Likelihood): Estimates variance and smoothing parameters simultaneously. Less biased and more reliable estimation. Relatively stable even with small sample sizes. ML (Maximum Likelihood): Suitable for model comparison (AIC, BIC, etc.). May have bias with small sample sizes. GCV.Cp (Generalized Cross Validation / Mallows' Cp): Based on cross-validation. Optimizes model prediction capability. Useful when prediction is the goal.")
+                            help="REML (Restricted Maximum Likelihood): estimates variance and smoothing parameters simultaneously. Less biased, more reliable estimates. Relatively stable even for small sample sizes.   ML (Maximum Likelihood): maximum likelihood estimation. Suited for model comparison (AIC, BIC, etc.). May be biased for small sample sizes.  GCV.Cp (Generalized Cross Validation / Mallows' Cp): based on cross-validation. Optimizes the model's predictive performance. Useful when prediction is the goal.")
 
         selected_spline = st.radio("Spline type",
                         ['Thin Plate Regression Splines (tp)', 'Cubic Regression Splines (cr)', 'Cubic Smoothing Splines (cs)'],
-                        index =1, help="tp: Most versatile spline type. Generally the default. cr: Piecewise combination of cubic polynomials. May be suitable when time points are few. cs: Places knots at observation data points. Very flexible, smoothly interpolates between data points. Can be useful when data points are few.")
-        # Set variable based on selection
+                        index =1, help="tp: most general-purpose spline type. Typically the default.  cr: piecewise combination of cubic polynomials. Can be well suited when there are few time points.  cs: places knots at the observed data points. Very flexible, interpolates smoothly between data points. Can be useful when there are few data points.")
+        # Set the variable based on the selection
         if selected_spline == 'Thin Plate Regression Splines (tp)':
             spline_type = "tp"
         elif selected_spline == 'Cubic Regression Splines (cr)':
@@ -641,7 +652,7 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
             spline_type = "cs"
 
     #    beta_norm = st.checkbox("Normalization by maximum value of time variable", value = False,
-    #        help='Normalization by maximum value. Try when convergence fails with time variable') # Seems to have no effect
+    #        help='Normalization by maximum value. Try this if convergence fails when including time') # doesn't seem to help
 
 #        beta_normalization = "TRUE" if beta_norm else "FALSE"
         beta_normalization = "FALSE"
@@ -653,58 +664,80 @@ Reference: McCarthy & Chen (2012) Nucleic Acids Res"""
 
     if test_method == 'maSigPro':
         st.markdown("### maSigPro Options:")
-
+        
         # Data type selection
         data_type = st.radio(
             "Data type:",
             ["RNA-seq count data (GLM)", "qPCR/continuous data (Gaussian)", "0-1 data (logit transformation)"],
             index=0
         )
-
-        # Parameter settings based on data type
+        
+        # Parameter settings depending on the data type
         if data_type == "0-1 data (logit transformation)":
             st.markdown("##### Boundary adjustment for 0-1 data:")
-            epsilon = st.number_input("Epsilon",
-                                    min_value=1e-8,
-                                    max_value=0.01,
+            epsilon = st.number_input("Epsilon", 
+                                    min_value=1e-8, 
+                                    max_value=0.01, 
                                     value=1e-6,
                                     format="%.8f")
         elif data_type == "qPCR/continuous data (Gaussian)":
             st.markdown("##### qPCR/Continuous data options:")
-            log_transform = st.checkbox("Log2 transform data", value=True,
-                                      help="For qPCR data, log2 transformation is typically applied (delta Ct values, etc.)")
+            log_transform = st.checkbox("Log2 transform data", value=True, 
+                                      help="For qPCR data, log2 transformation is usually applied (e.g. ΔCt values)")
             normalization = st.checkbox("Z-score normalization across samples", value=False,
-                                       help="Usually not needed for qPCR")
-
+                                       help="Usually unnecessary for qPCR")
+        
         # Common parameters
         degree = st.slider("Polynomial degree", min_value=1, max_value=3, value=2)
         rsq = st.number_input("R-squared cutoff", min_value=0.1, max_value=0.9, value=0.7, step=0.05)
         q_value = st.number_input("Q-value (FDR)", min_value=0.001, max_value=0.5, value=0.05, step=0.01)
-
+        
         # Clustering options
         st.markdown("##### Clustering options:")
-        cluster_method = st.radio("Clustering method",
+        cluster_method = st.radio("Clustering method", 
                                 ["hclust", "kmeans", "clara"], index=0)
         k = st.slider("Number of clusters", min_value=2, max_value=15, value=9)
-
+        
         # Visualization options
         st.markdown("##### Visualization:")
         plot_top_n = st.slider("Number of genes to plot", min_value=5, max_value=50, value=20)
 
     st.markdown("---")
 
-st.markdown("### Time-course and ANOVA-like Differential Expression Analysis")
-st.markdown("### maSigPro for time-course test")
-st.markdown("""
-##### Statistical Methods:
-- **DESeq2-LRT**: Negative binomial GLM + Likelihood Ratio Test (RNA-seq count data)
-- **edgeR-QL**: Negative binomial GLM + Quasi-likelihood F-test (RNA-seq count data)
-- **limma eBayes**: Linear model + moderated t/F-test (voom-transformed counts or continuous data)
-- **Beta Regression**: Beta distribution GLM (proportion data 0-1)
-- **GAM**: Generalized Additive Model (flexible non-linear relationships)
+st.markdown("### Nested model comparison — LRT / moderated F-test / ANOVA-like testing")
+st.caption(
+    '*Compares a "full model" vs a "reduced model" and tests whether the '
+    'coefficient group for the difference is jointly zero. **Not limited to time-course** — used for omnibus tests of factors with 3+ levels, '
+    'presence/absence of interactions, multi-factor designs, effects of continuous covariates, and any '
+    'nested-model comparison.*'
+)
+
+with st.expander("📘 Use-case / method selection guide", expanded=False):
+    st.markdown("""
+**Typical use cases**:
+- **Omnibus test for a multi-level factor** (genotype with 3+ levels, treatment with 4 groups, etc. — "is there a difference anywhere")
+- **Interaction test** (`time × group`, `treatment × tissue`, etc.)
+- **Multi-factor / multi-covariate design** (extracting the `condition` effect from `~ batch + age + sex + condition`)
+- **Effect of a continuous covariate** (the effect of score in `~ score + condition`)
+- **Time-course** (see trend modeling below)
+
+**Recommended method by input data type**:
+
+| Input data | Methods |
+|---|---|
+| **RNA-seq raw count** | **DESeq2-LRT** (true LRT χ²) / **edgeR-QL** (QL F-test) / **limma + voom** (moderated F) / **maSigPro** (time-course specific) |
+| **Non-count / continuous** (log-TPM, AUC, qPCR Ct, methylation β, etc.) | **limma** (moderated F) / **GAM** / **GLM** |
+| **0-1 proportion** | **Beta Regression** / **GLM** (Beta family) / **GAM** (Beta family) / **limma + logit** |
+
+**Trend modeling for time-course** (choose when working with time-course data):
+- **Parametric polynomial (2nd/3rd degree)**: DESeq2-LRT / edgeR-QL / limma / GLM / Beta Regression — all support switching to polynomial via `poly()` or `I()` in the UI
+- **Non-parametric smooth**: **GAM** (spline, `s(time)`)
+- **Time-course specialized**: **maSigPro** (built-in `degree`, stepwise selection)
 """)
-st.markdown("##### DESeq2-LRT, beta regression can use polynomial terms for time-course analysis")
-st.markdown("##### limma uses empirical Bayes moderated statistics, NOT likelihood ratio test")
+
+st.markdown("---")
+st.markdown("##### DESeq2-LRT, beta regression can use polynomial terms that help time-course analysis")
+# (The old 2-line caption was removed and consolidated into the expander above.)
 st.markdown("##### See left sidebar for options")
 st.write(" ")
 use_upload = 'Yes'
@@ -724,12 +757,57 @@ if 'df' in st.session_state:
 if use_upload == 'Yes':
     st.markdown("##### Data format:")
     file_type = st.radio(
-        "",    ('Homer','tsv','csv','excel'), index = 1, label_visibility = 'collapsed')
+        "",    ('auto', 'Homer','tsv','csv','excel'), index = 0, label_visibility = 'collapsed',
+        help=("auto: pandas auto-detects the delimiter + auto-detects Homer format (Annotation/Divergence)."
+              " Falls back to reading as excel on failure"))
 
 
     uploaded_file = st.file_uploader("Choose a file", type=['txt','tsv', 'csv', 'xls','xlsx'])
     if uploaded_file is not None:
-        if file_type is not 'excel':
+        if file_type == 'auto':
+            try:
+                df = read_csv(uploaded_file, sep=None)
+                st.write("Uploaded file:")
+                st.write(df.head())
+                content = df.columns.tolist()
+                if "Annotation/Divergence" in content:
+                    search_word = '([^\ \(]*)\ \(.*'
+                    for i in range(1, len(content)):
+                        m = re.search(search_word, content[i])
+                        if m:
+                            content[i] = m.group(1).replace(' ', '_')
+                    df.columns = content
+                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str)
+                    repatter = re.compile("([^|]*)")
+                    df.loc[:, 'Annotation/Divergence'] = df.loc[:, 'Annotation/Divergence'].apply(
+                        lambda x: repatter.match(x).group(1))
+                    df = df.loc[:, 'Annotation/Divergence':]
+                    st.write("Converted Annotation/Divergence to gene symbols.")
+                content = df.columns.tolist()
+                content[0] = 'Gene'
+                df.columns = content
+            except Exception:   # excel fallback
+                df = read_excel(uploaded_file)
+                content = df.columns.tolist()
+                if "Annotation/Divergence" in content:
+                    search_word = '([^\ \(]*)\ \(.*'
+                    for i in range(1, len(content)):
+                        m = re.search(search_word, content[i])
+                        if m:
+                            content[i] = m.group(1).replace(' ', '_')
+                    df.columns = content
+                    df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str)
+                    repatter = re.compile("([^|]*)")
+                    df.loc[:, 'Annotation/Divergence'] = df.loc[:, 'Annotation/Divergence'].apply(
+                        lambda x: repatter.match(x).group(1))
+                    df = df.loc[:, 'Annotation/Divergence':]
+                    content = df.columns.tolist()
+                    content[0] = 'Gene'
+                    df.columns = content
+                    st.write("Converted Annotation/Divergence to gene symbols.")
+                else:
+                    cn = df.columns.tolist(); cn[0] = 'Gene'; df.columns = cn
+        elif file_type != 'excel':
             if file_type == 'csv':
                 df = read_csv(uploaded_file)
             else:
@@ -740,7 +818,7 @@ if use_upload == 'Yes':
                 df = df.iloc[:,7:]
                 colnames = df.columns.tolist()
                 colnames[0] = 'Gene'
-                # Convert column names
+                # Convert colnames
                 search_word = '([^\ \(]*)\ \(.*'
                 for i in range(1, len(colnames)):
                     match = re.search(search_word, colnames[i])
@@ -763,20 +841,20 @@ if use_upload == 'Yes':
             df = read_excel(uploaded_file, index_col = 0)
             content = df.columns.tolist()
             if "Annotation/Divergence" in content:
-                 # Convert column names
+                 # Convert colnames
                 search_word = '([^\ \(]*)\ \(.*'
 
                 for i in range(1, len(content)):
                     match = re.search(search_word, content[i])
                     if match:
                         content[i] = match.group(1).replace(' ', '_')
-                df.columns = content # Temporarily rename columns
-                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # Excel compatibility
+                df.columns = content # Temporarily rename
+                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # excel compatibility
                 pattern = "([^|]*)"
                 repatter = re.compile(pattern)
                 f_annotation = lambda x: repatter.match(x).group(1)
                 df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
-                # Remove columns before annotation/divergence
+                # Remove everything before annotation/divergence
                 df = df.loc[:,'Annotation/Divergence':]
                 content = df.columns.tolist()
                 content[0] = 'Gene'
@@ -794,42 +872,42 @@ if use_upload == 'Yes':
 
 if df is not None:
 
-############ Fix characters in sample names that cannot be used in R
+############ Fix characters in sample names that are invalid in R
     def make_valid_r_names(names):
         """Function to convert to valid R variable names"""
         valid_names = []
         changes_made = False
-
+        
         for name in names:
             original_name = name
-
+            
             # 1. Replace special characters
-            name = re.sub(r'[ ]+', '.', name)  # Replace spaces with .
-            name = re.sub(r'[-]+', '_', name)  # Replace hyphens with _
-            name = re.sub(r'[^\w.]', '_', name)  # Replace non-alphanumeric/period/underscore with _
-
-            # 2. Add X if starts with a number
+            name = re.sub(r'[ ]+', '.', name)  # Spaces to .
+            name = re.sub(r'[-]+', '_', name)  # Hyphens to _
+            name = re.sub(r'[^\w.]', '_', name)  # Anything other than alphanumeric, period, underscore to _
+            
+            # 2. Prepend X if it starts with a digit
             if re.match(r'^\d', name):
                 name = 'X' + name
-
-            # 3. Add X if starts with period followed by a number
+            
+            # 3. Prepend X if it starts with a period followed by a digit
             if re.match(r'^\.\d', name):
                 name = 'X' + name
-
-            # 4. Check for reserved words (basic ones)
-            r_reserved = ['if', 'else', 'repeat', 'while', 'function', 'for', 'in', 'next', 'break',
-                         'TRUE', 'FALSE', 'NULL', 'Inf', 'NaN', 'NA', 'NA_integer_', 'NA_real_',
+            
+            # 4. Reserved word check (basic ones)
+            r_reserved = ['if', 'else', 'repeat', 'while', 'function', 'for', 'in', 'next', 'break', 
+                         'TRUE', 'FALSE', 'NULL', 'Inf', 'NaN', 'NA', 'NA_integer_', 'NA_real_', 
                          'NA_complex_', 'NA_character_']
             if name in r_reserved:
                 name = name + '_'
-
+            
             if original_name != name:
                 changes_made = True
-
+            
             valid_names.append(name)
-
+        
         return valid_names, changes_made
-
+    
     # Fix sample names
     new_columns, changes_made = make_valid_r_names(df.columns.tolist())
     if changes_made:
@@ -846,16 +924,15 @@ if df is not None:
     # Convert to float
     df = df.astype(float)
 
-    if not float.is_integer(df.iloc[:,0].sum()*1000):
-        if test_method == "DESeq2-LRT":
-            st.markdown("## It is likely that your data are normalized. Please upload unnormalized raw count data.")
+    if (df.iloc[:50,:2] % 1 != 0).any().any():
+        st.warning("Data contains non-integer values. If this is Salmon output, fractional counts are expected and will be rounded for DESeq2/edgeR. If this is normalized data (TPM, FPKM, etc.), please upload unnormalized raw counts instead.")
 
-    if test_method == "DESeq2-LRT": # DESeq2 requires integers
+    if test_method == "DESeq2-LRT": #DESeq2 requires integers
         df = df.round(0)
 
-    df = df.loc[~(df==0).all(axis=1)] # Remove rows where all values are 0
+    df = df.loc[~(df==0).all(axis=1)] #Remove rows that are all zero
 
-########## Excel compatibility?
+########## excel compatibility?
     st.write("All zero count genes are removed.")
     if df.isnull().values.sum() > 0:
         st.write("There are " + str(df.isnull().values.sum()) + " NaN in :")
@@ -866,7 +943,7 @@ if df is not None:
             df = df.fillna(0)
         else:
             df = df.dropna(how='any')
-############ Convert hyphen in sample names to underscore, as R causes errors
+############ If sample names contain -, convert to underscore; R would error otherwise
     if "-" in "".join(df.columns.values):
         st.write("Minus in sample name will be converted to _.")
         new_columns = [x.replace('-','_') for x in df.columns.values]
@@ -904,31 +981,157 @@ if df is not None:
             sample_threshold = st.number_input("Minimum total cout", value = 0, label_visibility = 'collapsed')
             st.markdown("---")
 
+        # results_alpha specifies the independent-filtering optimization
+        # target (FDR), same as DE_count, also on the LRT path.
+        results_alpha = 0.05
         if test_method == 'DESeq2-LRT':
-            st.markdown("### Filter out weakly-expressed genes before multiple test correction:",help = "independentFiltering default:TRUE. Filters genes based on mean normalized counts, improving statistical power by reducing the burden of multiple testing correction")
+            st.markdown("### Filter out weakly-expressed genes before multiple test correction:",help = "independentFiltering default: TRUE. Filters genes based on mean normalized counts, improving statistical power by reducing the multiple-testing correction burden")
             independentFiltering = st.checkbox('Yes', value=True)
+
+            if independentFiltering:
+                # alpha is the FDR target that the filter optimizes for. As with DE_count,
+                # it's recommended to match "the FDR cutoff used to call DEGs" (stated explicitly in the vignette).
+                results_alpha = st.number_input(
+                    "FDR cutoff (alpha) for independent filtering",
+                    value=0.05, max_value=0.20, min_value=0.00,
+                    help="alpha for results(). The FDR cutoff used both to optimize "
+                         "independent filtering and for the significance call in summary(). "
+                         " The DESeq2 function default is 0.1; this app defaults to 0.05. "
+                         " Vignette: 'if you use an adj.p cutoff other than 0.1, "
+                         "set alpha to that value too' → if you change the significance threshold, adjust this too.")
             st.markdown("---")
         else:
             # For other methods, independentFiltering is not applicable
             independentFiltering = False
 
-        st.markdown("### Furhter filtering of genes")
-        st.markdown("""#### Removing low-expression genes improves FDR calculation""")
+        # Default values (always define these)
+        min_threshold = 0
+        max_threshold = 0
+        rowsums_threshold = 0
+        use_generic_edgeR_filter = False
+        fbe_min_count, fbe_min_total_count = 10, 15
+        fbe_min_prop, fbe_large_n = 0.7, 10
 
-        st.markdown("#### Filter the genes > counts in all samples:")
-        min_threshold = st.number_input("count minimum", value = 0, label_visibility = 'collapsed')
-        min_threshold = int(min_threshold)
-        st.markdown("#### Filter the genes > counts in at least one sample:")
-        max_threshold = st.number_input("count max", value = 0, label_visibility = 'collapsed')
-        max_threshold = int(max_threshold)
+        # For test_methods with a dedicated filterByExpr (limma+count / edgeR-QL),
+        # if that checkbox is checked, hide Further filtering to avoid
+        # double-application and confusion.
+        _dedicated_fbe_active = (
+            (test_method == 'limma eBayes'
+             and locals().get('limma_count', False)
+             and locals().get('use_edgeR_filter', False))
+            or (test_method == 'edgeR-QL'
+                and locals().get('use_edgeR_filter', False))
+        )
+
+        if _dedicated_fbe_active:
+            st.markdown("### Further filtering of genes")
+            st.info(
+                "ℹ️ Because the dedicated **`Use edgeR::filterByExpr()`** above is checked, "
+                " Further filtering here is disabled "
+                "(to avoid double-application/confusion). The dedicated UI's settings are used instead."
+            )
+            filter_method = "None"
+        else:
+            st.markdown("### Further filtering of genes (choose only one)")
+            st.markdown("""#### Removing low-expression genes improves the FDR calculation""")
+            filter_method = st.radio(
+                "Filter method",
+                (
+                    "None",
+                    "min(all samples) >= N",
+                    "max(any sample) >= N",
+                    "rowSums(counts) >= N (recommended by the DESeq2 vignette)",
+                    "filterByExpr (edgeR, CPM-based, group-aware)",
+                ),
+                index=0,
+                label_visibility='collapsed',
+                key='lrt_generic_filter_method',
+                help=(
+                    "None: no filtering (leave it entirely to DESeq2's independent filtering)\n"
+                    "min/max >= N: a simple cross-sample threshold\n"
+                    "rowSums >= N: recommended by Love et al. 2014 / the Bioconductor vignette. "
+                    "A light pre-filter for speed/memory purposes (default 10)\n"
+                    "filterByExpr: Chen, Lun, Smyth 2014 (F1000Res). "
+                    "CPM-based, automatically accounts for library size and group; the most academically recommended"
+                ),
+            )
+
+            if filter_method == "min(all samples) >= N":
+                min_threshold = int(st.number_input(
+                    "count minimum (every sample must be >= N)", value=4, min_value=0, step=1))
+            elif filter_method == "max(any sample) >= N":
+                max_threshold = int(st.number_input(
+                    "count max (at least one sample must be >= N)", value=10, min_value=0, step=1))
+            elif filter_method.startswith("rowSums"):
+                rowsums_threshold = int(st.number_input(
+                    "rowSums(counts) >= N",
+                    value=10, min_value=0, step=1,
+                    help=(
+                        "The Love et al. 2014 / Bioconductor vignette default is 10. "
+                        " Raise it (e.g. to n×5) when there are many samples (n≥10), "
+                        "and also raise it when sequencing depth is high."
+                    ),
+                ))
+            elif filter_method.startswith("filterByExpr"):
+                use_generic_edgeR_filter = True
+                fbe_min_count = int(st.number_input(
+                    "min.count", value=10, min_value=0, step=1,
+                    help="Minimum count per sample (default 10)"))
+                fbe_min_total_count = int(st.number_input(
+                    "min.total.count", value=15, min_value=0, step=1,
+                    help="Minimum total count across all samples (default 15)"))
+                fbe_min_prop = float(st.number_input(
+                    "min.prop", value=0.7, min_value=0.0, max_value=1.0,
+                    step=0.05, format="%.2f",
+                    help="Proportion of the smallest group size (default 0.7)"))
+                fbe_large_n = int(st.number_input(
+                    "large.n", value=10, min_value=0, step=1,
+                    help="Group size considered 'large' (default 10)"))
+
         st.markdown("---")
 
         if test_method == 'DESeq2-LRT':
-            st.markdown("### Batch correction:")
-            sva = st.checkbox('SVA batch removal?')
+            st.markdown("### Batch correction (latent factor):")
+            lrt_latent = st.radio(
+                'Latent factor method (unwanted variation removal):',
+                ['None', 'SVA', 'iSVA', 'RUVs', 'RUVg', 'RUV-III'],
+                index=0, key='lrt_latent_method',
+                help="Estimates unknown batch effects / latent variables and adds them as covariates to both the full and reduced models before running the LRT."
+                     "Loops over k=1..the specified number, letting you check each k's results separately.\n\n"
+                     "- **SVA** (svaseq): general-purpose, first choice\n"
+                     "- **iSVA** (DoISVA): ICA-based, suited to heterogeneous tissue\n"
+                     "- **RUVs**: based on replicate structure\n"
+                     "- **RUVg**: based on control genes\n"
+                     "- **RUV-III**: replicate + control gene (most robust)\n\n"
+                     "※ If you want to match the factors used for visualization in normalization, you can instead load "
+                     "the same factors via 'Upload precomputed covariates' below.")
+            # Default values for variables referenced later
+            sva = (lrt_latent == 'SVA')
             sva_calc = True
-            if sva:
-                sva_calc = st.checkbox('Calculate only 2 surrogate variables? Deselect if want to calculate up to the recommended number.', value = True)
+            lrt_latent_method = None  # For calc_latent_LRT (isva/ruvs/ruvg/ruv3)
+            isva_ncomp = 2; ruv_k_input = 2; ruvs_scidx_mode = 'all_groups'
+            ruvg_ctl_source = 'empirical'; ruvg_species = 'mouse'
+            if lrt_latent == 'SVA':
+                sva_calc = st.checkbox('Calculate only 2 surrogate variables? Deselect to use the recommended number.', value=True)
+            elif lrt_latent == 'iSVA':
+                lrt_latent_method = 'isva'
+                isva_ncomp = int(st.number_input('Number of ISVs (k)', min_value=1, max_value=10, value=2))
+            elif lrt_latent == 'RUVs':
+                lrt_latent_method = 'ruvs'
+                ruv_k_input = int(st.number_input('Number of factors (k)', min_value=1, max_value=10, value=2, key='lrt_ruvs_k'))
+                ruvs_scidx_mode = st.radio('Replicate structure', ['all_groups', 'control_only'], index=0,
+                                           help="all_groups: use replicates across all groups (Risso 2014). control_only: reference group only (conservative).")
+            elif lrt_latent == 'RUVg':
+                lrt_latent_method = 'ruvg'
+                ruv_k_input = int(st.number_input('Number of factors (k)', min_value=1, max_value=10, value=2, key='lrt_ruvg_k'))
+                ruvg_ctl_source = st.selectbox('Control gene source', ['empirical', 'ribosomal', 'housekeeping'], index=0, key='lrt_ruvg_src')
+                ruvg_species = st.radio('Species', ['mouse', 'human'], index=0, key='lrt_ruvg_sp')
+            elif lrt_latent == 'RUV-III':
+                lrt_latent_method = 'ruv3'
+                ruv_k_input = int(st.number_input('Number of factors (k)', min_value=1, max_value=10, value=2, key='lrt_ruv3_k'))
+                ruvg_ctl_source = st.selectbox('Control gene source', ['ribosomal', 'empirical', 'housekeeping'], index=0, key='lrt_ruv3_src')
+                ruvg_species = st.radio('Species', ['mouse', 'human'], index=0, key='lrt_ruv3_sp')
+            if lrt_latent != 'None':
                 st.markdown("---")
 
     if any(df.sum() <= sample_threshold): # Remove columns with count 0
@@ -939,28 +1142,72 @@ if df is not None:
 
     st.write(df.head())
 
+    _n_pre_filter = len(df)
     if min_threshold > 0:
-        df = df[df.apply(min, axis=1) > min_threshold]
+        df = df[df.apply(min, axis=1) >= min_threshold]
+        st.caption(f"  min(all-sample) >= {min_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
     if max_threshold > 0:
-        df = df[df.apply(max, axis=1) > max_threshold]
+        df = df[df.apply(max, axis=1) >= max_threshold]
+        st.caption(f"  max(any-sample) >= {max_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
+    if rowsums_threshold > 0:
+        df = df[df.sum(axis=1) >= rowsums_threshold]
+        st.caption(f"  rowSums >= {rowsums_threshold}: {_n_pre_filter} → {len(df)}")
+        _n_pre_filter = len(df)
+    if use_generic_edgeR_filter:
+        # ※ PypeR's `r.assign(name, list_of_str)` crashes on Python 3.11 with
+        #   `NameError: StringType`, so RBridge (rpy2 + TSV) is used instead.
+        try:
+            from pages._r_bridge import RBridge
+            _grp = remove_common_suffix(list(df.columns))
+            _grp = [remove_sample_num(x).rstrip('.') for x in _grp]
+            rb = RBridge(temp_dir=temp_dir)
+            rb.assign_df(df, 'df_filter_in')
+            rb.assign_vector(_grp, 'grp_filter_in')
+            rb.run("""
+            suppressMessages(library(edgeR))
+            y_fbe <- DGEList(counts = as.matrix(df_filter_in),
+                              group  = factor(grp_filter_in))
+            keep_fbe <- filterByExpr(
+                y_fbe,
+                min.count       = %d,
+                min.total.count = %d,
+                min.prop        = %f,
+                large.n         = %d
+            )
+            df_filter_out <- df_filter_in[keep_fbe, , drop=FALSE]
+            cat('filterByExpr kept', sum(keep_fbe), 'of', length(keep_fbe), 'genes\\n')
+            """ % (fbe_min_count, fbe_min_total_count, fbe_min_prop, fbe_large_n))
+            df_filtered = rb.get_df('df_filter_out')
+            if df_filtered is not None and len(df_filtered) > 0:
+                df = df_filtered
+            st.caption(
+                f"  filterByExpr "
+                f"(min.count={fbe_min_count}, min.total.count={fbe_min_total_count}, "
+                f"min.prop={fbe_min_prop}, large.n={fbe_large_n}): "
+                f"{_n_pre_filter} → {len(df)}"
+            )
+        except Exception as _e:
+            st.error(f"Error while running filterByExpr: {_e}")
 
     st.markdown(f'#### Filtered gene number: {str(len(df))}')
 
 
-    condition = [str(i) for i in df.columns.tolist()[:]] # Prevent error
-    group_condition = remove_common_suffix(condition) # Remove common suffix elements
-  #  group_condition = [remove_after_space(x) for x in condition] # Remove everything after space
-    group_condition = [remove_sample_num(x) for x in group_condition] # Remove trailing numbers
+    condition = [str(i) for i in df.columns.tolist()[:]] # error prevention
+    group_condition = remove_common_suffix(condition) # Remove the common trailing element
+  #  group_condition = [remove_after_space(x) for x in condition] # remove everything after the space
+    group_condition = [remove_sample_num(x) for x in group_condition] # Remove the trailing number
 
 
     st.markdown("##### Add conditions other than group, such as genotype (comma, space, CR separated):")
     genes = st.text_input("genes",label_visibility = 'collapsed')
     gene_list = []
     if len(genes) > 0:
-        gene_list = genes.split(' ') # First split by spaces
-        gene_list = list(filter(lambda a: a != '', gene_list)) # Remove empty elements
+        gene_list = genes.split(' ') # First split on whitespace
+        gene_list = list(filter(lambda a: a != '', gene_list)) # Remove whitespace-only elements
         if ',' in genes:
-            gene_list = sum([x.split(',') for x in gene_list],[]) # Flatten using sum(x, [])
+            gene_list = sum([x.split(',') for x in gene_list],[]) # Flatten with sum: sum(x, [])
         if '\t' in genes:
             gene_list = sum([x.split('\t') for x in gene_list],[])
         if '\n' in genes:
@@ -982,7 +1229,7 @@ if df is not None:
     for i in df_e.columns.values:
         st.write(' '.join(df_e.loc[:,i].tolist()))
 
-    # Section for selecting variable types
+    # Section for selecting each variable's type
     st.write('Select variable types:')
     var_types = {}
     cols = st.columns(len(condition_col))
@@ -994,35 +1241,35 @@ if df is not None:
                 index=0,  # Default is categorical
                 key=f"type_{col}"
             )
-
-# Create list of elements for building model
+   
+# Turn the elements for building the model into a list
     comb = [':'.join(x) for x in  list(itertools.combinations(condition_col, 2))]
-# Using ':'.join(x) here means interaction terms are created, to be handled when building the model later
+# Using ':'.join(x) here would drop everything after ':' when the model is built later
     selections = selections = sum([condition_col, comb],[])
 
-    # Select blocking variable for duplicateCorrelation (only for limma eBayes + RNA-seq count)
+    # Blocking-variable selection for duplicateCorrelation (limma eBayes + RNA-seq count only)
     block_variable = None
     if test_method == 'limma eBayes' and limma_count and use_duplicate_correlation:
         st.markdown("---")
         st.markdown("### Select Blocking Variable for duplicateCorrelation:")
         st.markdown("""
-**Important**: Select a variable indicating the unit of repeated measurements (donor ID, individual ID, etc.).
+**Important**: select the variable indicating the unit of repeated measurement (donor ID, subject ID, etc.).
 
 **How to use**:
-1. Ensure you have added a donor ID column in the metadata input above
-   - Example: Add "Donor" to "Add conditions other than group"
-   - Enter donor IDs for each sample in the metadata table
+1. Confirm you've already added a donor ID column in the metadata input above
+   - e.g. add "Donor" under "Add conditions other than group"
+   - enter a donor ID for each sample in the metadata table
 2. Select that column name below
 
-**Notes**:
-- This variable will NOT be included in the design matrix, only used for blocking
-- Use when there are multiple samples from the same donor (e.g., different subtypes)
-- Include other variables (batch, subtype, sex, etc.) in the Full model
+**Note**:
+- This variable is not included in the design matrix; it's used only for blocking
+- Use this when there are multiple samples from the same donor (e.g. different subtypes)
+- Include other variables (batch, subtype, sex, etc.) in the full model
         """)
         block_variable = st.selectbox(
             "Blocking variable (column name from metadata):",
             options=["None"] + list(df_e.columns),
-            help="Select the name of the donor ID column entered in the metadata table. Example: Donor, donor_id, patient_id, individual"
+            help="Select the name of the donor ID column entered in the metadata table. e.g. Donor, donor_id, patient_id, individual"
         )
         if block_variable == "None":
             block_variable = None
@@ -1032,12 +1279,76 @@ if df is not None:
             st.write(f"Selected column values: {', '.join(df_e[block_variable].unique())}")
         st.markdown("---")
 
-    null_model = st.checkbox("Null model as reduced model?", value = False, help="Use null model as reduced model. This means detecting expression changes associated with any/all factors set in the full model.")
+    null_model = st.checkbox("Null model as reduced model?", value = False, help="Sets the null model as the reduced model — i.e. detects expression changes associated with any/all of the factors specified in the full model.")
+
+    # --- (Optional) Upload precomputed covariates (SV/ISV/RUV, etc.) ---
+    # Load the file exported from normalization's "Download latent covariates"
+    # (rows=samples, columns=SV1..) and use the same latent factors used for visualization (batch removal) as DE covariates.
+    # Works the same way not just for SVA but for any latent factor from iSVA / RUVs / RUVg / RUV-III.
+    st.markdown("##### (Optional) Upload precomputed covariates (SV/ISV/RUV from normalization):")
+    cov_file = st.file_uploader(
+        "covariates", type=['tsv', 'txt', 'csv'], key='lrt_cov_upload',
+        label_visibility='collapsed',
+        help="A table with rows=samples (1st column), columns=SV1, SV2... The file exported "
+             "from normalization's 'Download latent covariates'. Works for the latent factors "
+             "of iSVA / RUVs / RUVg / RUV-III as well, not just SVA. Adding these as covariates to both "
+             "full and reduced makes the visualization's batch removal consistent with the DE analysis correction (turn OFF the built-in SVA checkbox).")
+    cov_df = None
+    if cov_file is not None:
+        try:
+            _sep = ',' if cov_file.name.endswith('.csv') else '\t'
+            cov_df = pd.read_csv(cov_file, sep=_sep, index_col=0)
+            cov_df.columns = [re.sub(r'\W+', '_', str(c)) for c in cov_df.columns]
+            cov_df = cov_df.apply(pd.to_numeric, errors='coerce')
+            st.caption(f"Loaded covariates: {', '.join(cov_df.columns)} "
+                       f"({cov_df.shape[0]} samples × {cov_df.shape[1]} factors)")
+        except Exception as _e:
+            st.error(f"Failed to load the covariates file: {_e}")
+            cov_df = None
+
+    # Integrate the uploaded covariates (SV/ISV/RUV) into df_e / model (as continuous covariates)
+    if cov_df is not None and cov_df.shape[1] > 0:
+        idx = [str(i) for i in df_e.index]
+        aligned = cov_df.copy()
+        aligned.index = [str(i) for i in aligned.index]
+        # 1) First try matching by sample name
+        res_align = aligned.reindex(idx)
+        if res_align.isna().all(axis=1).any():
+            # 2) Then try matching after normalizing to R-compatible names (non-alphanumeric → .)
+            # Collapse delimiters ('-'/'_'/'.' etc.) to '_' to build the matching key (matching only — the output name
+            # stays as-is). This matches an R-sanitized 'pre_1' (converted '-'→'_') with the raw 'pre-1'
+            # by aligning both to 'pre_1'; using only '\W+' would fail to match.
+            norm_map = {re.sub(r'[\W_]+', '_', str(i)): i for i in aligned.index}
+            res_align = aligned.reindex(
+                [norm_map.get(re.sub(r'[\W_]+', '_', s)) for s in idx])
+            res_align.index = idx
+        if res_align.isna().all(axis=1).any():
+            # 3) If names don't match → align by order when row counts match; otherwise raise an error
+            if len(aligned) == len(idx):
+                res_align = aligned.copy()
+                res_align.index = idx
+                st.warning("Covariate sample names didn't match, so they were aligned by **row order** instead."
+                           "Please make sure the sample order in the data and covariates is the same.")
+            else:
+                st.error("The covariate samples don't match the data, and the row counts also differ."
+                         "Please align the sample names or order.")
+                res_align = None
+        if res_align is not None:
+            for c in res_align.columns:
+                df_e[c] = pd.to_numeric(res_align[c], errors='coerce').values
+                if c not in condition_col:
+                    condition_col.append(c)
+                var_types[c] = "continuous"
+                if c not in selections:
+                    selections.append(c)
+            st.success(f"Covariates {', '.join(res_align.columns)} were added as continuous covariates. "
+                       "Please include it in **both full and reduced** to adjust for it "
+                       "(e.g. full=`~poly(time,2)+SV1+SV2`, reduced=`~SV1+SV2`). Turn the built-in SVA OFF.")
 
     st.markdown("##### Select conditions for full model:")
     full = st.multiselect('fullmodel',selections, label_visibility = 'collapsed')
 
-    # Save the first variable as time variable
+    # Save the first variable as the time variable
     time_var = None
     if len(full) > 0:
         time_var = full[0]
@@ -1048,7 +1359,7 @@ if df is not None:
         reduced = st.multiselect('reducedmodel',selections, label_visibility = 'collapsed')
     else:
         reduced = []
-    # Polynomial application logic (when polynomial is True for DESeq2-LRT, limma, or GLM)
+    # Logic for applying the polynomial (when polynomial is True for DESeq2-LRT, limma, or GLM)
     polynomial_enabled = False
     if test_method == 'DESeq2-LRT' and add_polynomial and len(full) > 0 and time_var is not None:
         polynomial_enabled = True
@@ -1070,35 +1381,29 @@ if df is not None:
         poly_degree = edger_polynomial_degree
         poly_use_raw = edger_use_raw
         poly_use_poly_function = edger_use_poly_function
-
-    # Whether to also apply the polynomial basis to the reduced model's lone time
-    # term (to keep an interaction x polynomial consistent).
-    #  - linear:     full=poly(time) vs reduced=time  -> tests "non-linear deviation from a straight line"
-    #  - polynomial: align both full and reduced to the same polynomial basis -> for
-    #                testing the time effect under an interaction poly(time):group
-    #                or after adjusting for other factors (keeps the basis consistent between reduced and full)
+    
+    # Whether to also polynomialize the standalone time term in the reduced model (to keep it consistent with the interaction × polynomial in the full model).
+    #  - linear:     full=poly(time) vs reduced=time  → tests "non-linear deviation from a straight line"
+    #  - polynomial: aligns both full and reduced to the same polynomial basis → for testing an interaction poly(time):group
+    #                or a time effect adjusted for other factors (keeps the basis consistent between reduced and full)
     reduced_time_poly = True
     if polynomial_enabled and any(t.split(':') == [time_var] for t in reduced):
         reduced_time_mode = st.radio(
-            f"How to treat the lone '{time_var}' term in the reduced model",
-            ["polynomial (test under interaction/adjustment for other factors; align to the same basis as full)",
-             "linear (test for non-linear deviation from a straight line)"],
+            f"Reduced model's '{time_var}' standalone-term handling",
+            ["polynomial (test under interaction / adjustment for other factors; matches the same basis as full)",
+             "linear (tests for non-linear deviation from a straight line)"],
             index=0,
-            help="Setting full=poly(time) vs reduced=linear time tests for a "
-                 "'non-linear deviation from a straight line'. If you are "
-                 "testing the time effect under an interaction poly(time):group "
-                 "or after adjusting for a batch, choose polynomial, since full "
-                 "and reduced then need to share the same polynomial basis.",
+            help="Setting full=poly(time) vs reduced=linear time tests for a 'non-linear deviation from a straight line'."
+                 " When testing an interaction poly(time):group or a time effect adjusted for batch, "
+                 " full and reduced must share the same polynomial basis, so choose polynomial.",
             key="reduced_time_mode",
         )
         reduced_time_poly = reduced_time_mode.startswith("polynomial")
 
     if polynomial_enabled:
         def _poly_basis(var, degree=None):
-            # Return the formula string (poly() or explicit I()) for the target
-            # variable's polynomial basis. When degree is omitted, use the
-            # selected degree; degree=k gives a k-th degree basis (used for one
-            # degree lower in the reduced model).
+            # Return the polynomial-basis formula string (poly() or explicit I()) for the target variable.
+            # When degree is omitted, uses the selected degree. degree=k gives the k-th degree basis (for the reduced model one degree lower).
             deg = poly_degree if degree is None else degree
             if poly_use_poly_function:
                 raw_param = ", raw=TRUE" if poly_use_raw else ""
@@ -1110,18 +1415,14 @@ if df is not None:
             return f"({var} + I({var}^2) + I({var}^3))"
 
         def _transform_term(term, in_reduced=False):
-            # If term contains the target variable alone or in an interaction,
-            # replace it with the polynomial basis. Using the same basis for
-            # both the main effect and any interaction keeps poly(x):group from
-            # collapsing to linear.
+            # If the term is the target variable alone or contains it in an interaction, substitute the polynomial basis.
+            # Using the same basis for the main effect and the interaction keeps poly(x):group from collapsing to linear.
             parts = term.split(':')
             if parts == [time_var]:
                 if in_reduced and not reduced_time_poly:
-                    # For testing non-linearity: use the same basis one degree
-                    # below full's (even with orthogonal poly, the columns are
-                    # nested, satisfying DESeq2 LRT's nesting requirement — using
-                    # plain ~time can produce columns that don't match the
-                    # orthogonal poly, causing a "less than one df" error)
+                    # Test for non-linearity: use the same basis one degree lower than full (even with orthogonal poly, the columns
+                    # stay nested, satisfying DESeq2 LRT's nesting requirement. With ~time, the columns wouldn't
+                    # match the orthogonal poly and could trigger "less than one df")
                     return _poly_basis(time_var, degree=poly_degree - 1)
                 return _poly_basis(time_var)
             if time_var in parts:
@@ -1136,10 +1437,10 @@ if df is not None:
         else:
             basis_desc = f"explicit I() powers up to degree {poly_degree}"
         st.markdown(f"##### Polynomial basis applied to **{time_var}** ({basis_desc}). "
-                    "The same basis is also expanded in any interaction terms.")
+                    "The same basis is also expanded into the interaction term.")
 
 
-    full = [x.replace(':','\:') for x in full] # String disappears if : remains as is
+    full = [x.replace(':','\:') for x in full] # Leaving it as : would drop the string
     reduced = [x.replace(':','\:') for x in reduced]
 
     if len(reduced) > 0 and not null_model:
@@ -1148,23 +1449,34 @@ if df is not None:
     full_model = "~ " + " + ".join(full)
     if null_model:
         reduced_model = "~ 1"
-    elif len(reduced) == 0: # Use null model when reduced is not specified
+    elif len(reduced) == 0: #Use the null model when reduced isn't specified
         reduced_model = "~ 1"
         st.markdown("#### Null model is uses as reduced model.")
     else:
         reduced_model = "~ " + " + ".join(reduced)
     st.markdown("##### Full model:  " + full_model)
     st.markdown("##### Reduced model:  " + reduced_model)
+    # If full and reduced are identical, the LRT degrees of freedom become 0, triggering "less than one degree of
+    # freedom" (with SVA, this happens when the full SV count fails → fallback). Detected before running.
+    if full_model.replace(" ", "") == reduced_model.replace(" ", ""):
+        st.error("⚠️ The full model and reduced model are identical. Since the LRT tests the difference between them, "
+                 "it cannot be tested when there is no difference (with SVA, this happens when the full SV count fails).\n\n"
+                 "- To see the overall effect → set Reduced to the **null model (~1)**\n"
+                 "- To see non-linearity (when using poly) → select the target variable in Reduced, then choose "
+                 "**linear** below (full=poly(time,2) vs reduced=poly(time,1))")
+    if polynomial_enabled and time_var is not None:
+        st.caption(f"📐 Polynomial target variable = **{time_var}** (the 1st term of the full model, treated as a continuous covariate"
+                   "(e.g. time, dose, concentration). To polynomialize a different variable, put it first in the full model.")
     st.markdown("""
-Time should be the first term.\n
-The difference between Full model and Reduced model is tested.
-For example, with genotype and time-series data, to detect genes that change over time regardless of genotype,
-compare ~ time + genotype vs ~ genotype.\n
-If you want to detect genes that change over time in a genotype-specific manner,
-compare ~ time + genotype + genotype:time vs ~ time + genotype.\n
+time is used as the 1st term.\n
+The difference between the full model and reduced model is tested.
+For example, with genotype and time-series data, if you want to detect genes that change over time regardless of genotype,
+this compares ~ time + genotype vs ~ genotype.\n
+If you want to detect genes that change over time in a genotype-specific way,
+this compares ~ time + genotype + genotype\:time vs ~ time + genotype.\n
 \n
-Setting a null model as the Reduced model detects genes that change due to factors in the Full model.\n
-For example, with only WT cell time-series data, set time as Full model and Null model as Reduced model.\n
+Setting the reduced model to the null model detects genes that change due to the factors in the full model.\n
+For example, with only time-series data from WT cells, set time as the full model and the null model as the reduced model.\n
         """)
 
     if (len(condition) != len(df.columns)):
@@ -1173,7 +1485,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
 #    df_condition = pd.DataFrame(condition)
 #    df_batch = pd.DataFrame(batch)
 
-# Handle incorrect conversions like 1-Mar
+# Handling of mis-conversions such as 1-Mar
     check_excel_autoconversion(df)
 
     if len(df.index.values) != len(set(df.index.values)):
@@ -1184,64 +1496,55 @@ For example, with only WT cell time-series data, set time as Full model and Null
         df = rename_duplicates(df)
 
 
-    # Check time variable when polynomial degree is greater than 1
-    if (test_method == 'Beta Regression' and 'beta_polynomial_degree' in locals() and beta_polynomial_degree > 1) or (test_method == 'DESeq2-LRT' and 'add_polynomial' in locals() and add_polynomial) or (test_method == 'limma eBayes' and 'limma_add_polynomial' in locals() and limma_add_polynomial) or (test_method == 'Generalized Linear Model (GLM)' and 'glm_add_polynomial' in locals() and glm_add_polynomial):
-        if len(full) > 0:
-          #  st.write("Using polynomial")
-            try:
-                coldata_file = os.path.join(temp_dir, 'coldata.tsv')
-                df_e.to_csv(coldata_file, sep='\t', index=False)
-                coldata = pd.read_table(coldata_file)
-                if time_var in coldata.columns:
-                    # Check type of time variable
-                    time_col = coldata[time_var]
-                    is_numeric = pd.api.types.is_numeric_dtype(time_col)
+    # When using a polynomial: numericize the time variable and reflect it in df_e (updating the actual data sent to R),
+    # treating it as continuous. The old code only updated the local variable, never reaching R, so the message and
+    # actual behavior were inconsistent ("6h" etc. would make coerce_coldata_types on the R side call stop()).
+    _poly_active = False
+    _poly_deg = 1
+    if polynomial_enabled:
+        _poly_active = True
+        _poly_deg = poly_degree
+    elif (test_method == 'Beta Regression' and 'beta_polynomial_degree' in locals()
+          and beta_polynomial_degree > 1):
+        _poly_active = True
+        _poly_deg = beta_polynomial_degree
 
-                    if not is_numeric:
-                        # Check if convertible to numeric
-                        try:
-                            # Regex pattern to extract only numbers
-                            numeric_values = time_col.str.extract(r'(\d+\.?\d*)')[0].astype(float)
-                            st.info(f"Info: Time variable '{time_var}' is a string but can be extracted as numeric. It will be automatically converted during analysis.")
-                            coldata[time_var] = numeric_values # Update coldata
-
-                            # Check number of unique points
-                            unique_points = len(numeric_values.unique())
-
-                            # Check polynomial degree
-                            current_poly_degree = None
-                            if test_method == 'Beta Regression' and 'beta_polynomial_degree' in locals():
-                                current_poly_degree = beta_polynomial_degree
-                            elif test_method == 'DESeq2-LRT' and 'polynomial_degree' in locals():
-                                current_poly_degree = polynomial_degree
-                            elif test_method == 'limma eBayes' and 'limma_polynomial_degree' in locals():
-                                current_poly_degree = limma_polynomial_degree
-                            elif test_method == 'Generalized Linear Model (GLM)' and 'glm_polynomial_degree' in locals():
-                                current_poly_degree = glm_polynomial_degree
-
-                            if current_poly_degree and current_poly_degree >= unique_points:
-                                st.error(f"Error: Polynomial degree ({current_poly_degree}) is greater than or equal to the number of unique time points ({unique_points}).")
-                                st.error(f"Maximum degree available for your data: {unique_points - 1}")
-                                st.error(f"Time points: {sorted(numeric_values.unique())}")
-                                st.stop()
-
-                        except:
-                            current_poly_degree = None
-                            if test_method == 'Beta Regression' and 'beta_polynomial_degree' in locals():
-                                current_poly_degree = beta_polynomial_degree
-                            elif test_method == 'DESeq2-LRT' and 'polynomial_degree' in locals():
-                                current_poly_degree = polynomial_degree
-                            elif test_method == 'limma eBayes' and 'limma_polynomial_degree' in locals():
-                                current_poly_degree = limma_polynomial_degree
-                            elif test_method == 'Generalized Linear Model (GLM)' and 'glm_polynomial_degree' in locals():
-                                current_poly_degree = glm_polynomial_degree
-
-                            if current_poly_degree:
-                                st.warning(f"Warning: Time variable '{time_var}' is not numeric. Numeric values are required for polynomial model (degree {current_poly_degree}). Model may not converge.")
-                else:
-                    st.warning(f"Warning: Time variable '{time_var}' not found in experimental design file.")
-            except Exception as e:
-                st.warning(f"Error occurred while reading experimental design file: {str(e)}")
+    if _poly_active and time_var is not None:
+        if time_var not in df_e.columns:
+            st.warning(f"Warning: polynomial target variable '{time_var}' was not found in the experimental design table.")
+        else:
+            time_col = df_e[time_var]
+            numeric_values = pd.to_numeric(time_col, errors='coerce')
+            if numeric_values.isna().any():
+                # Extract a number from a string label (e.g. "6h")
+                extracted = time_col.astype(str).str.extract(r'(-?\d+\.?\d*)')[0]
+                numeric_values = pd.to_numeric(extracted, errors='coerce')
+                if numeric_values.isna().any():
+                    bad = sorted(set(time_col[numeric_values.isna()].astype(str)))
+                    st.error(f"Error: a polynomial model requires a numeric covariate, but '{time_var}' has"
+                             f"values that cannot be converted to numbers: {bad}")
+                    st.error("Numericize the target variable (e.g. 0, 24, 72, 168 for time), or turn off the polynomial and"
+                             "analyze it as a categorical variable instead.")
+                    st.stop()
+                mapping = (pd.DataFrame({time_var: time_col.astype(str).values,
+                                         '-> numeric': numeric_values.values})
+                           .drop_duplicates().reset_index(drop=True))
+                st.info(f"Variable '{time_var}' was converted to numeric (this numeric value is used for the analysis). "
+                        "Please double-check that the order/units are correct (e.g. '1w' is extracted as '1' and sorted "
+                        "before 24h/72h — if it's in weeks you'll need to enter e.g. 168 manually):")
+                st.dataframe(mapping, hide_index=True)
+            # Overwrite df_e (which is sent to R) with the numeric values (this reflection was missing from the old code)
+            df_e[time_var] = numeric_values.values
+            # A polynomial requires a continuous variable → force it to be treated as continuous
+            if var_types.get(time_var) != "continuous":
+                var_types[time_var] = "continuous"
+                st.info(f"Because a polynomial model is used, '{time_var}' is treated as continuous.")
+            # Check that degree < number of unique time points
+            unique_points = int(pd.Series(numeric_values).nunique())
+            if _poly_deg >= unique_points:
+                st.error(f"Error: the polynomial degree ({_poly_deg}) is greater than or equal to the number of unique time points ({unique_points}).")
+                st.error(f"Maximum usable degree: {unique_points - 1}  time points: {sorted(pd.unique(numeric_values))}")
+                st.stop()
 
     st.markdown("""
 --------------------------------------------------------------------------
@@ -1284,26 +1587,29 @@ For example, with only WT cell time-series data, set time as Full model and Null
         )
 
     if st.button('Run analysis'):
-        # First convert to R dataframe
+        # If leftover result files from a previous run remain in res_dir (the zip source),
+        # stale files would get mixed into the new zip, so clear it and rebuild at the start of each run.
+        try:
+            if os.path.exists(res_dir):
+                shutil.rmtree(res_dir)
+            os.makedirs(res_dir, exist_ok=True)
+        except Exception:
+            os.makedirs(res_dir, exist_ok=True)
+        #First convert to an R df
         if test_method == 'DESeq2-LRT':
-    #        ro.r.assign('cts',cts) # Save to file first as errors occur
-            r.assign('df',df)
-            r.assign('df_e',df_e)
+            # Send df and df_e to the R side via RBridge (rpy2 + TSV).
+            # Old: PypeR assign + saveRDS + rpy2 readRDS, a 2-stage bridge
+            # New: rb.assign_df, one row at a time (via TSV, stable types/column names)
+            from pages._r_bridge import RBridge
+            _rb_lrt = RBridge(temp_dir=temp_dir)
+            _rb_lrt.assign_df(df,   'cts')
+            _rb_lrt.assign_df(df_e, 'coldata')
 
-            # Pass variable type information to R
+            # Pass variable type information to the R side
             continuous_vars = [col for col in condition_col if var_types[col] == "continuous"]
             r_continuous_vars = ro.StrVector(continuous_vars)
             ro.r.assign('continuous_vars', r_continuous_vars)
-
-            pyper_df_path = "saveRDS(df, '" + temp_dir + "/pyper_df.RDS')"
-            r(pyper_df_path)
-            pyper_df_e_path = "saveRDS(df_e, '" + temp_dir + "/pyper_df_e.RDS')"
-            r(pyper_df_e_path)
-            read_pyper_df = "cts <- readRDS('" + temp_dir + "/pyper_df.RDS')"
-            read_pyper_df_e = "coldata <- readRDS('" + temp_dir + "/pyper_df_e.RDS')"
-            ro.r(read_pyper_df)
-            ro.r(read_pyper_df_e)
-            # First convert to vector
+            #First convert to a vector
             r_condition =  ro.StrVector(condition)
             ro.r.assign('condition', r_condition)
             full_model = full_model.replace('\:',':')
@@ -1312,14 +1618,29 @@ For example, with only WT cell time-series data, set time as Full model and Null
             ro.r.assign('reduced_model', reduced_model)
             ro.r.assign('sva',sva)
             ro.r.assign('sva_calc', sva_calc)
+            # Parameters for iSVA/RUV (for calc_latent_LRT)
+            _lat = lrt_latent_method if 'lrt_latent_method' in locals() else None
+            ro.r.assign('latent_method_lrt', _lat if _lat else '')
+            ro.r.assign('isva_ncomp', int(isva_ncomp) if 'isva_ncomp' in locals() else 2)
+            ro.r.assign('ruv_k_input', int(ruv_k_input) if 'ruv_k_input' in locals() else 2)
+            ro.r.assign('ruvs_scidx_mode', ruvs_scidx_mode if 'ruvs_scidx_mode' in locals() else 'all_groups')
+            ro.r.assign('ruvg_ctl_source', ruvg_ctl_source if 'ruvg_ctl_source' in locals() else 'empirical')
+            ro.r.assign('ruvg_species', ruvg_species if 'ruvg_species' in locals() else 'mouse')
+            ro.r.assign('ref_group', str(condition[0]) if len(condition) else '')
             ro.r.assign('independentFiltering', independentFiltering)
+            ro.r.assign('results_alpha', float(results_alpha))
             ro.r.assign('res_dir', res_dir)
             ro.r.assign('temp_dir', temp_dir)
+            # Pass the time variable name to R (used to reorder categorical time's factor levels into real chronological order)
+            ro.r.assign('time_var', time_var if time_var is not None else '')
 
             if 'add_polynomial' in locals() and add_polynomial:
-                # Pass variables to R
+                # Pass the variable to R
                 if len(full) > 0:
-                    polynomial_variable = full[0]
+                    # Pass the original variable name (time_var). full[0] has already been
+                    # converted to "poly(time,...)", and using this as polynomial_variable would fail
+                    # column-name matching on the R side, leaving time un-numericized on the SVA path and causing a rank deficiency.
+                    polynomial_variable = time_var if time_var is not None else full[0]
                     ro.r.assign('add_polynomial', True)
                     ro.r.assign('polynomial_degree', polynomial_degree)
                     ro.r.assign('polynomial_variable', polynomial_variable)
@@ -1344,72 +1665,145 @@ For example, with only WT cell time-series data, set time as Full model and Null
             res_df = pd.read_csv(res_dir + '/DESeq2_LRT_res.tsv', sep = '\t', index_col= 0)
 
             st.warning("""
-            **Important note about log2FoldChange in LRT results:**
-            The log2FoldChange column displays the coefficient of the last variable in the full model.
-            This may not match the effect that LRT is actually testing.
-            - **LRT tests**: Model improvement (may test multiple effects simultaneously)
-            - **log2FC shows**: Only the effect of the last coefficient
+            ⚠️ **Important note about log2FoldChange in LRT results:**
+            The log2FoldChange column shows the coefficient of the last variable in the full model.
+            This may not correspond to the effect being tested by the LRT.
+            - **What the LRT tests**: improvement between models (may test multiple effects jointly)
+            - **What log2FC shows**: only the effect of the last coefficient
 
-            - baseMean: Mean normalized counts across all samples
-            - log2FoldChange: Effect size of the last variable in the design formula (may differ from LRT test target!)
-            - lfcSE: Standard error of log2FoldChange
-            - stat: LRT test statistic (chi-square value)
-            - pvalue: LRT P-value (full model vs reduced model test)
-            - padj: P-value after multiple testing correction
+            - baseMean: mean normalized count across all samples
+            - log2FoldChange: effect size of the last variable in the design formula (may differ from what the LRT is testing!)
+            - lfcSE: standard error of log2FoldChange
+            - stat: LRT test statistic (chi-squared value)
+            - pvalue: LRT p-value (test of full model vs reduced model)
+            - padj: multiple-testing-corrected p-value
 
             """)
 
-            # Create explanation file
-            with open(os.path.join(res_dir, 'README_LRT_results.txt'), 'w', encoding='utf-8') as f:
+            if 'add_polynomial' in locals() and add_polynomial:
+                st.warning(
+                    "🧮 **Using a polynomial model:** log2FoldChange is the highest-degree"
+                    "polynomial coefficient and does not have the usual meaning of a fold-change. Check the shape of the trend (monotonic/U-shaped/"
+                    "transient) using the 'expression profile' heatmap below or the normalized counts.")
+
+            # Create a Japanese-language explanation file
+            with open(os.path.join(res_dir, 'READ_ME.txt'), 'w', encoding='utf-8') as f:
                 f.write("""
-            Important Information About DESeq2 LRT Results
-            ===============================================
+            Important notes on the DESeq2 LRT results
+            =====================================
 
             Meaning of each column in DESeq2_LRT_res.tsv:
-            - baseMean: Mean normalized counts across all samples
-            - log2FoldChange: Effect size of the last variable in the design formula (may differ from LRT test target!)
-            - lfcSE: Standard error of log2FoldChange
-            - stat: LRT test statistic (chi-square value)
-            - pvalue: LRT P-value (full model vs reduced model test)
-            - padj: P-value after multiple testing correction
+            - baseMean: mean normalized count across all samples ✓
+            - log2FoldChange: effect size of the last variable in the design formula (may differ from what the LRT is testing!)
+            - lfcSE: standard error of log2FoldChange
+            - stat: LRT test statistic (chi-squared value) ✓
+            - pvalue: LRT p-value (test of full model vs reduced model) ✓
+            - padj: multiple-testing-corrected p-value ✓
 
-            [Note] log2FoldChange may differ from the effect that LRT is testing.
+            [Note] log2FoldChange can differ from the effect the LRT is testing.
 
             Example:
-            - If testing for time effect but genotype is the last variable
-              -> LRT tests time effect, log2FC shows genotype effect
+            - if you're testing a time effect but genotype is the last variable,
+              → the LRT tests the time effect, but log2FC shows the genotype effect
 
-            For correct interpretation:
+            To interpret this correctly:
             1. Check which models were compared (full vs reduced)
-            2. The difference is what LRT is testing
-            3. log2FC is a reference value and may be misleading
+            2. That difference is what the LRT is testing
+            3. log2FC is only a reference value and can be misleading
 
-            [Recommendations]
-            - If directionality (up/down) is needed, run Wald test separately
-            - Or restructure the model to place the variable of interest last
+            [Recommendation]
+            - If you need directionality (up/down), run a separate Wald test
+            - Or rebuild the model with the variable of interest placed last
             """)
 
             st.write("FDR < 0.05: " + str(len(res_df.loc[(res_df['padj']<0.05),])))
 
             res_df= res_df.loc[(res_df['padj']<0.1),'padj']
             st.dataframe(res_df)
+            # Run the latent-factor correction: SVA uses calc_svseq_LRT, iSVA/RUV use calc_latent_LRT
+            _latent_prefix = None  # Prefix for result files (SVA/ISVA/RUVS/RUVG/RUVIII)
             if sva:
-                st.markdown("#### =======SVA=======")
+                st.markdown("#### ======= SVA =======")
                 with st.spinner('Preparing SVAseq...'):
                     sva_n = ro.r("sv_n <- calc_sva_n()")
                 st.write("Recommended number of SVA covariates: " + str(int(sva_n[0])))
                 with st.spinner('Calculating SVAseq...'):
                     ro.r("calc_svseq_LRT()")
+                _latent_prefix = "SVA"
+            elif _lat:  # isva / ruvs / ruvg / ruv3
+                _label  = {'isva':'iSVA','ruvs':'RUVs','ruvg':'RUVg','ruv3':'RUV-III'}[_lat]
+                _latent_prefix = {'isva':'ISVA','ruvs':'RUVS','ruvg':'RUVG','ruv3':'RUVIII'}[_lat]
+                st.markdown(f"#### ======= {_label} =======")
+                with st.spinner(f'Calculating {_label} (k=1..)...'):
+                    ro.r("calc_latent_LRT()")
 
-            if sva:
-                st.session_state.deseq2lrt = read_csv(res_dir + "/SVA_LRT_res.tsv", sep = '\t', index_col=0)
+            # Collect results from the normal analysis (No correction) and each k ({PREFIX}1,{PREFIX}2,..)
+            import glob as _glob
+            lrt_results = {}
+            if os.path.exists(res_dir + "/DESeq2_LRT_res.tsv"):
+                lrt_results["No correction"] = pd.read_csv(res_dir + "/DESeq2_LRT_res.tsv", sep='\t', index_col=0)
+            sv_exports = {}  # "{PREFIX}k" -> latent factor matrix: for sharing with normalization
+            if _latent_prefix:
+                _pat = re.compile(rf'{_latent_prefix}(\d+)_')
+                _files = sorted(
+                    _glob.glob(res_dir + f"/{_latent_prefix}[0-9]*_DESeq2_LRT_res.tsv"),
+                    key=lambda p: int(_pat.search(p).group(1)))
+                for _f in _files:
+                    _kn = _pat.search(_f).group(1)
+                    _k = _latent_prefix + _kn
+                    lrt_results[_k] = pd.read_csv(_f, sep='\t', index_col=0)
+                    _cov_f = res_dir + f"/{_latent_prefix}{_kn}_covariates.tsv"
+                    if os.path.exists(_cov_f):
+                        sv_exports[_k] = pd.read_csv(_cov_f, sep='\t', index_col=0)
+            st.session_state.deseq2lrt_sv_exports = sv_exports
+
+            # Summary of the number of FDR<0.05 genes (normal analysis + each k)
+            _summary = {k: int((v['padj'] < 0.05).sum())
+                        for k, v in lrt_results.items() if 'padj' in v.columns}
+            if _summary:
+                st.markdown("##### Significant genes (FDR < 0.05) — normal analysis and each k")
+                st.dataframe(pd.DataFrame.from_dict(
+                    _summary, orient='index', columns=['FDR<0.05 genes']))
+
+            # Default display: the largest k if a correction succeeded, otherwise No correction
+            _lat_keys = [k for k in lrt_results if _latent_prefix and k.startswith(_latent_prefix)]
+            if _latent_prefix and not _lat_keys:
+                st.warning("⚠️ The model could not be fit for any k (rank deficiency, insufficient control genes, "
+                           "insufficient replicates, etc.), so no corrected result could be produced. Showing the uncorrected result."
+                           "(reducing k, dropping an interaction, or revisiting confounder/control-gene settings may help)")
+            default_key = _lat_keys[-1] if _lat_keys else ("No correction" if "No correction" in lrt_results else None)
+            st.session_state.deseq2lrt_all = lrt_results
+            st.session_state.deseq2lrt_default_key = default_key
+            st.session_state.deseq2lrt = lrt_results.get(default_key) if default_key else None
+
+            # Keep the normalized counts (expression table) in session_state.
+            # Stored as a DataFrame so it can still be downloaded after temp_dir is later cleared.
+            norm_counts_path = res_dir + "/DESeq2_LRT_normalized_counts.tsv"
+            if os.path.exists(norm_counts_path):
+                st.session_state.deseq2lrt_norm_counts = pd.read_csv(
+                    norm_counts_path, sep='\t', index_col=0)
             else:
-                st.session_state.deseq2lrt = read_csv(res_dir + "/DESeq2_LRT_res.tsv", sep = '\t', index_col=0)
+                st.session_state.deseq2lrt_norm_counts = None
+
+            # Keep the coldata (sample → time mapping) and time-variable name for the time-course profile plot
+            try:
+                st.session_state.deseq2lrt_coldata = df_e.copy()
+            except Exception:
+                st.session_state.deseq2lrt_coldata = None
+            st.session_state.deseq2lrt_time_var = time_var
 
 
             file_name = file_name_head + full_model.replace(" + ", "_").replace(" ", "") + "_vs_" + reduced_model.replace(" + ", "_").replace(" ", "")
 
+            # res_dir contains the result tsv + figures + latent factors (latent_covariates / {PREFIX}{k}_covariates),
+            # so zip it all together. Keep the zip bytes in session_state so they survive re-runs.
             shutil.make_archive("res", format='zip',root_dir= res_dir)
+            try:
+                with open("res.zip", "rb") as _zf:
+                    st.session_state.deseq2lrt_zip = _zf.read()
+                st.session_state.deseq2lrt_zip_name = file_name + "_DESeq2-LRT.zip"
+            except Exception:
+                pass
 
         elif test_method == 'limma eBayes':
             # Check if collinearity was detected and user hasn't bypassed
@@ -1441,7 +1835,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 ro.r.assign('use_sva', False)
                 ro.r.assign('sva_n_sv', 2)
 
-            # Pass variable type information to R
+            # Pass variable type information to the R side
             continuous_vars = [col for col in condition_col if var_types[col] == "continuous"]
             r_continuous_vars = ro.StrVector(continuous_vars)
             ro.r.assign('continuous_vars', r_continuous_vars)
@@ -1524,7 +1918,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 options(bitmapType='cairo')
                 pdf(NULL)
 
-                # Redirect to log file
+                # Redirect output to the log file
                 sink('{log_file}', append=FALSE, split=TRUE)
                 library(edgeR)
                 library(limma)
@@ -1830,7 +2224,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
 
                 add_coefs <- setdiff(colnames(design_full), colnames(design_reduced))
 
-                # Skip voom for non-count data
+                # voom is skipped since this is non-count data
                 fit_full <- lmFit(counts, design_full)
                 fit_full <- eBayes(fit_full, robust={robust_param})
                 cat('Used eBayes with robust={robust_param} for non-count data\\n')
@@ -2102,7 +2496,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
             full_model = full_model.replace('\\:', ':')
             reduced_model = reduced_model.replace('\\:', ':')
 
-            # File saving and settings
+            # File saving and settings are the same
             counts_file = os.path.join(temp_dir, 'counts.tsv')
             df.to_csv(counts_file, sep='\t')
             coldata_file = os.path.join(temp_dir, 'coldata.tsv')
@@ -2121,15 +2515,15 @@ For example, with only WT cell time-series data, set time as Full model and Null
             counts <- read.table('{counts_file}', header=TRUE, row.names=1, sep='\t')
             coldata <- read.table('{coldata_file}', header=TRUE, sep='\t')
 
-            # Adjust 0-1 boundaries
+            # Adjust the 0-1 boundary
             eps <- {epsilon}
             counts <- pmax(pmin(counts, 1-eps), eps)
 
-            # Set up parallel processing cluster
+            # Set up the parallel-processing cluster
             n_cores <- {n_cores}
             cl <- makeCluster(n_cores)
 
-            # Load required packages to cluster for parallel processing
+            # Load the packages needed for parallel processing into the cluster
             clusterEvalQ(cl, {{
               library(betareg)
               library(lmtest)
@@ -2139,16 +2533,27 @@ For example, with only WT cell time-series data, set time as Full model and Null
             cat("time_var")
             cat(time_var)
 
-            # Check and convert time variable
+            # Check and convert the time variable
             if(time_var %in% colnames(coldata)) {{
               cat("Time variable exists in coldata. Values:", "\\n")
               print(coldata[[time_var]])
-
-              # Convert if time variable is not numeric
+              
+              # Convert the time variable if it is not numeric
+              # Bug fix: the old code used gsub("[^0-9.]", "", x) to strip everything
+              # that isn't a numeral, but this also strips the minus sign (-) and exponent notation (e-),
+              # corrupting the value (e.g. "-1.5" -> 1.5, "1.5e-3" -> 15.3).
+              # as.numeric(as.character(x)) instead parses any parseable string as-is
+              # and yields NA + a warning when it can't be parsed (same policy as
+              # coerce_coldata_types in calc_dds_LRT).
               if(!is.numeric(coldata[[time_var]])) {{
                 cat("Converting time variable to numeric\\n")
-                # Extract and convert numbers
-                coldata[[time_var]] <- as.numeric(gsub("[^0-9.]", "", as.character(coldata[[time_var]])))
+                coldata[[time_var]] <- suppressWarnings(
+                    as.numeric(as.character(coldata[[time_var]]))
+                )
+                if (any(is.na(coldata[[time_var]]))) {{
+                    stop("Non-numeric values in time variable '",
+                         time_var, "'. Check the column for unparseable entries.")
+                }}
                 cat("After conversion:", "\\n")
                 print(coldata[[time_var]])
               }}
@@ -2156,9 +2561,16 @@ For example, with only WT cell time-series data, set time as Full model and Null
               cat("WARNING: Time variable not found in coldata!\\n")
             }}
 
-            coldata[[time_var]] <- coldata[[time_var]] / max(coldata[[time_var]]) # Normalization by max value
+            # Auto 0-1 normalize: only when beta_normalize_time is TRUE.
+            # If OFF, keep the scale specified by the user.
+            if ({"TRUE" if beta_normalize_time else "FALSE"}) {{
+                coldata[[time_var]] <- coldata[[time_var]] / max(coldata[[time_var]])
+                cat("Time variable normalized to [0, 1] (divided by max)\\n")
+            }} else {{
+                cat("Time variable kept as-is (no normalization)\\n")
+            }}
 
-            # Build polynomial terms based on degree
+            # Build terms based on the polynomial degree
             polynomial_terms <- ""
             if ({beta_polynomial_degree} >= 2) {{
               polynomial_terms <- paste0(polynomial_terms, " + I(", time_var, "^2)")
@@ -2167,100 +2579,100 @@ For example, with only WT cell time-series data, set time as Full model and Null
               polynomial_terms <- paste0(polynomial_terms, " + I(", time_var, "^3)")
             }}
 
-            # Send variables to cluster
+            # Send variables to the cluster
             clusterExport(cl, c("counts", "coldata", "eps", "time_var", "polynomial_terms"))
 
             # Processing start message
             cat("Starting parallel beta regression on", n_cores, "cores for", nrow(counts), "genes\\n")
 
-            # Run test model
+            # Run a test model
             test_model_result <- tryCatch({{
-              # Test data
+              # Data for the test
               test_gene_data <- data.frame(y=as.numeric(counts[1,]), coldata)
-
-              # Build formula
+              
+              # Build the formula
               full_formula <- paste("{full_model.replace('~', '')}", polynomial_terms)
-
-              # Attempt model fitting
+              
+              # Try fitting the model
               test_fit <- betareg(as.formula(paste("y ~", full_formula)), data=test_gene_data)
               "success"
             }}, error=function(e) {{
-              # Return error message
+              # Return the error message
               return(conditionMessage(e))
             }})
 
-            # Initialize error counter
+            # Initialize the error counter
             error_counter <- 0
             error_message <- ""
 
-            # Parallel processing function
+            # Parallel-processing function
             process_gene <- function(i) {{
               gene_data <- data.frame(y=as.numeric(counts[i,]), coldata)
-
+              
               full_formula <- paste("{full_model.replace('~', '')}", polynomial_terms)
               reduced_formula <- "{reduced_model.replace('~', '')}"
-
+              
               tryCatch({{
-                # Fit full model and reduced model
+                # Fit the full and reduced models
                 full_fit <- betareg(as.formula(paste("y ~", full_formula)), data=gene_data)
                 reduced_fit <- betareg(as.formula(paste("y ~", reduced_formula)), data=gene_data)
-
-                # Likelihood ratio test
+                
+                # Likelihood-ratio test
                 lr_test <- lrtest(reduced_fit, full_fit)
-
-                # Return results
+                
+                # Return the result
                 c(statistic = lr_test$Chisq[2],
                   df = lr_test$Df[2],
                   p_value = lr_test$`Pr(>Chisq)`[2],
                   logLik_diff = lr_test$LogLik[2] - lr_test$LogLik[1])
               }}, error=function(e) {{
-                # Return NA if error occurs
+                # Return NA if an error occurs
                 if (i <= 5) cat("Gene", i, "Error:", conditionMessage(e), "\\n")
                 c(statistic = NA, df = NA, p_value = NA, logLik_diff = NA)
               }})
             }}
 
-            # Execute parallel processing
+            # Run the parallel processing
             system.time(
               results_list <- parLapply(cl, 1:nrow(counts), process_gene)
             )
 
-            # Stop cluster
+            # Shut down the cluster
             stopCluster(cl)
 
-            # Convert results to matrix
+            # Convert the results to a matrix
             results_matrix <- do.call(rbind, results_list)
             rownames(results_matrix) <- rownames(counts)
 
-            # Count NAs
+            # Count the number of NULLs
             na_count <- sum(is.na(results_matrix[, "statistic"]))
             total_genes <- nrow(results_matrix)
             na_percent <- round(100 * na_count / total_genes, 2)
 
-            # Add model information to results file
-            cat("\\n### Model Convergence Information ###\\n", file='{res_dir}/model_convergence_info.txt')
+            # Append model info to the results file
+            cat("\\n### Model convergence info ###\\n", file='{res_dir}/model_convergence_info.txt')
             cat("Polynomial degree:", {beta_polynomial_degree}, "\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
             cat("Full model formula:", paste("y ~", paste("{full_model.replace('~', '')}", polynomial_terms)), "\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
             cat("Reduced model formula:", paste("y ~", "{reduced_model.replace('~', '')}"), "\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
 
             if (na_count > 0) {{
-              cat("Warning: ", na_count, " genes (", na_percent, "%) did not converge.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
-
+              cat("Warning: ", na_count, " genes (", na_percent, "%) failed to converge.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
+              
               if (na_count == total_genes) {{
-                cat("Model did not converge for any genes. Consider reducing polynomial degree, scaling time variable (currently scaled by max value), or equalizing unequal time intervals.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
+                cat("All genes failed to converge. Consider lowering the polynomial degree, scaling the time variable (currently scaled by its maximum), or evening out unevenly spaced time points.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
                 cat("Test model error: ", test_model_result, "\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
               }} else {{
                 cat(total_genes - na_count, " genes (", 100 - na_percent, "%) were analyzed successfully.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
               }}
             }} else {{
-              cat("Model converged successfully for all genes.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
+              cat("All genes converged successfully.\\n", file='{res_dir}/model_convergence_info.txt', append=TRUE)
             }}
 
-            # Multiple testing correction
-            results_matrix <- cbind(results_matrix,
+            # Multiple-testing correction
+            results_matrix <- cbind(results_matrix, 
                                   adj.P.Val = p.adjust(results_matrix[, "p_value"], method="BH"))
 
-            # Save results
+            # Save the results
             res_df <- as.data.frame(results_matrix)
             res_df <- res_df[order(res_df$p_value), ]
             write.table(res_df, file='{res_dir}/betareg_res.tsv', sep='\\t', quote=FALSE, col.names=NA)
@@ -2279,12 +2691,12 @@ For example, with only WT cell time-series data, set time as Full model and Null
             df_e.to_csv(coldata_file, sep='\t', index=False)
 
             ro.r.assign('temp_dir', temp_dir)
-
-            # Pass variable type information to R
+            
+            # Pass variable type information to the R side
             continuous_vars = [col for col in condition_col if var_types[col] == "continuous"]
             r_continuous_vars = ro.StrVector(continuous_vars)
             ro.r.assign('continuous_vars', r_continuous_vars)
-
+            
             # Pass polynomial-related variables to R
             if 'glm_add_polynomial' in locals() and glm_add_polynomial and len(full) > 0:
                 polynomial_variable = full[0]
@@ -2318,7 +2730,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
                                 coldata[[col_name]] <- factor(coldata[[col_name]])
                             }} else {{
                                 coldata[[col_name]] <- numeric_values
-                                cat(paste0("Converted '", col_name, "' to numeric values: ",
+                                cat(paste0("Converted '", col_name, "' to numeric values: ", 
                                          paste(head(numeric_values), collapse=", "), "...\\n"))
                             }}
                         }}
@@ -2326,7 +2738,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 }}
             }}
 
-            # Convert remaining variables to factor (except continuous variables)
+            # Convert the remaining variables to factors (other than continuous ones)
             for (i in c(1:dim(coldata)[2])) {{
                 col_name <- colnames(coldata)[i]
                 if (!exists("continuous_vars") || !(col_name %in% continuous_vars)) {{
@@ -2335,22 +2747,22 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 }}
             }}
 
-            # Data preprocessing based on distribution family
+            # Data preprocessing depending on the distribution family
             if ("{glm_dist_short}" == "beta") {{
-                # Adjust 0-1 boundaries
+                # Adjust the 0-1 boundary
                 eps <- {glm_epsilon}
                 counts <- pmax(pmin(counts, 1-eps), eps)
             }} else if ("{glm_dist_short}" == "gaussian") {{
-                # No special preprocessing for Gaussian
+                # No special preprocessing needed for Gaussian
             }} else if ("{glm_dist_short}" == "poisson" || "{glm_dist_short}" == "nb") {{
-                # Poisson and NB assume count data (convert to integers)
+                # Poisson and NB assume count data (round to integers)
                 counts <- round(counts)
             }}
 
-            # Function to set distribution family
+            # Function to configure the distribution family
             get_family <- function() {{
                 if ("{glm_dist_short}" == "beta") {{
-                    # Use betareg package for Beta distribution
+                    # Use the betareg package for Beta
                     library(betareg)
                     if ("{glm_link}" == "logit") {{
                         return(list(family = "beta", link = "logit"))
@@ -2387,11 +2799,11 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 }}
             }}
 
-            # Set up parallel cluster
+            # Set up the parallel cluster
             n_cores <- {n_cores}
             cl <- makeCluster(n_cores)
 
-            # Send required packages and data to cluster
+            # Send the packages and data needed to the cluster
             clusterEvalQ(cl, {{
                 library(MASS)
                 if ("{glm_dist_short}" == "beta") {{
@@ -2406,85 +2818,85 @@ For example, with only WT cell time-series data, set time as Full model and Null
             process_gene <- function(i) {{
                 gene_data <- data.frame(y=as.numeric(counts[i,]), coldata)
                 family_to_use <- get_family()
-
+                
                 result <- tryCatch({{
                     if ("{glm_dist_short}" == "beta") {{
-                        # Use betareg package for Beta regression
+                        # Use the betareg package for Beta regression
                         library(betareg)
-                        full_fit <- betareg(as.formula("{full_model}"),
-                                          data=gene_data,
+                        full_fit <- betareg(as.formula("{full_model}"), 
+                                          data=gene_data, 
                                           link=family_to_use$link)
-                        reduced_fit <- betareg(as.formula("{reduced_model}"),
-                                             data=gene_data,
+                        reduced_fit <- betareg(as.formula("{reduced_model}"), 
+                                             data=gene_data, 
                                              link=family_to_use$link)
-
-                        # Likelihood ratio test
+                        
+                        # Likelihood-ratio test
                         library(lmtest)
                         lr_test <- lrtest(reduced_fit, full_fit)
-
-                        # Return results
+                        
+                        # Return the result
                         c(statistic = lr_test$Chisq[2],
                           df = lr_test$Df[2],
                           p_value = lr_test$`Pr(>Chisq)`[2],
                           logLik_diff = lr_test$LogLik[2] - lr_test$LogLik[1])
                     }} else {{
-                        # Standard GLM
+                        # For a standard GLM
                         full_fit <- glm(as.formula("{full_model}"), family=family_to_use, data=gene_data)
                         reduced_fit <- glm(as.formula("{reduced_model}"), family=family_to_use, data=gene_data)
-
-                        # Likelihood ratio test
+                        
+                        # Likelihood-ratio test
                         anova_result <- anova(reduced_fit, full_fit, test="LRT")
-
-                        # Return results
+                        
+                        # Return the result
                         c(statistic = anova_result$Deviance[2],
                           df = anova_result$Df[2],
                           p_value = anova_result$`Pr(>Chi)`[2],
                           logLik_diff = logLik(full_fit) - logLik(reduced_fit))
                     }}
                 }}, error=function(e) {{
-                    # Return NA if error occurs
+                    # Return NA on error
                     if (i <= 5) cat("Gene", i, "Error:", conditionMessage(e), "\\n")
                     c(statistic = NA, df = NA, p_value = NA, logLik_diff = NA)
                 }})
-
+                
                 return(result)
             }}
 
-            # Execute parallel processing
+            # Run the parallel processing
             cat("Starting parallel GLM regression on", n_cores, "cores for", nrow(counts), "genes\\n")
             cat("Using distribution family:", "{glm_dist_family}", "\\n")
             system.time(
                 results_list <- parLapply(cl, 1:nrow(counts), process_gene)
             )
 
-            # Stop cluster
+            # Shut down the cluster
             stopCluster(cl)
 
-            # Convert results to dataframe
+            # Convert the results to a data frame
             results_matrix <- do.call(rbind, results_list)
             results <- as.data.frame(results_matrix)
             rownames(results) <- rownames(counts)
 
-            # Count NAs
+            # Count the number of NAs
             na_count <- sum(is.na(results$statistic))
             if (na_count > 0) {{
-                cat("Warning:", na_count, "genes did not converge (",
+                cat("Warning:", na_count, "genes failed to converge (", 
                     round(100 * na_count / nrow(results), 2), "%)\\n")
             }}
 
-            # Multiple testing correction
+            # Multiple-testing correction
             results$adj.P.Val <- p.adjust(results$p_value, method="BH")
 
-            # Save model information
-            cat("\\n### GLM Model Information ###\\n", file='{res_dir}/glm_model_info.txt')
+            # Save model info
+            cat("\\n### GLM model info ###\\n", file='{res_dir}/glm_model_info.txt')
             cat("Distribution family:", "{glm_dist_family}", "\\n", file='{res_dir}/glm_model_info.txt', append=TRUE)
             cat("Link function:", "{glm_link}", "\\n", file='{res_dir}/glm_model_info.txt', append=TRUE)
             cat("Full GLM model formula:", "{full_model}", "\\n", file='{res_dir}/glm_model_info.txt', append=TRUE)
             cat("Reduced GLM model formula:", "{reduced_model}", "\\n", file='{res_dir}/glm_model_info.txt', append=TRUE)
 
-            # Save results
-            write.table(results[order(results$p_value), ],
-                        file='{res_dir}/glm_{glm_dist_short}_{glm_link}_res.tsv',
+            # Save the results
+            write.table(results[order(results$p_value), ], 
+                        file='{res_dir}/glm_{glm_dist_short}_{glm_link}_res.tsv', 
                         sep='\\t', quote=FALSE, col.names=NA)
 
             cat("GLM regression analysis completed\\n")
@@ -2520,28 +2932,28 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 counts <- read.table('{counts_file}', header=TRUE, row.names=1, sep='\\t')
                 coldata <- read.table('{coldata_file}', header=TRUE, sep='\\t')
 
-                # Data preprocessing based on distribution family
+                # Data preprocessing depending on the distribution family
                 if ("{dist_short}" == "beta") {{
-                    # Adjust 0-1 boundaries
+                    # Adjust the 0-1 boundary
                     eps <- {epsilon}
                     counts <- pmax(pmin(counts, 1-eps), eps)
                 }} else if ("{dist_short}" == "gaussian") {{
-                    # No special preprocessing for Gaussian
+                    # No special preprocessing needed for Gaussian
                 }} else if ("{dist_short}" == "poisson" || "{dist_short}" == "nb") {{
-                    # Poisson and NB assume count data (convert to integers)
+                    # Poisson and NB assume count data (round to integers)
                     counts <- round(counts)
                 }}
 
-                # Identify time variable and create formula
+                # Identify the time variable and build the formula
                 time_var <- "{full[0]}"
                 cat("Time variable:", time_var, "\\n")
 
-                # Check and convert time variable
+                # Check and convert the time variable
                 if(time_var %in% colnames(coldata)) {{
                   cat("Time variable exists in coldata. Values:", "\\n")
                   print(coldata[[time_var]])
-
-                  # Convert if time variable is not numeric
+                  
+                  # Convert the time variable if it is not numeric
                   if(!is.numeric(coldata[[time_var]])) {{
                     cat("Converting time variable to numeric\\n")
                     coldata[[time_var]] <- as.numeric(gsub("[^0-9.]", "", as.character(coldata[[time_var]])))
@@ -2552,28 +2964,28 @@ For example, with only WT cell time-series data, set time as Full model and Null
                   cat("WARNING: Time variable not found in coldata!\\n")
                 }}
 
-                # Normalization (can be used for distributions other than Beta)
+                # Normalization (also usable for non-Beta distributions)
                 if ({beta_normalization} == "TRUE"){{
                     coldata[[time_var]] <- coldata[[time_var]] / max(coldata[[time_var]])
                     cat("Time is normalized by max value.")
                 }}
 
-                # Create GAM model formula
+                # Build the GAM model formula
                 gam_full_formula <- "{full_model.replace('~', '')}"
                 gam_reduced_formula <- "{reduced_model.replace('~', '')}"
 
-                # Add smoothing term (for time variable)
+                # Add a smoothing term (for the time variable)
                 if(time_var %in% colnames(coldata)) {{
-                  if(length(unique(coldata[[time_var]])) >= 3) {{  # At least 3 unique values required
-                    # Add smoothing term only to full model
+                  if(length(unique(coldata[[time_var]])) >= 3) {{  # requires at least 3 distinct values
+                    # Add the smoothing term only to the full model
                     if(grepl(time_var, gam_full_formula)) {{
                       gam_full_formula <- gsub(
-                        paste0("\\\\b", time_var, "\\\\b"),
-                        paste0("s(", time_var, ", k={gam_k}, bs='{spline_type}')"),
+                        paste0("\\\\b", time_var, "\\\\b"), 
+                        paste0("s(", time_var, ", k={gam_k}, bs='{spline_type}')"), 
                         gam_full_formula
                       )
                     }} else {{
-                      # Add if time_var is not explicitly included
+                      # Add it if time_var is not explicitly included
                       gam_full_formula <- paste(gam_full_formula, "+", paste0("s(", time_var, ", k={gam_k}, bs='{spline_type}')"))
                     }}
                     cat("Full GAM formula:", gam_full_formula, "\\n")
@@ -2585,7 +2997,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
 
                 cat("{dist_short}")
 
-                # Function to set distribution family
+                # Function to configure the distribution family
                 get_family <- function() {{
                     if ("{dist_short}" == "beta") {{
                         return(betar())
@@ -2595,91 +3007,91 @@ For example, with only WT cell time-series data, set time as Full model and Null
                         return(poisson())
                     }} else if ("{dist_short}" == "nb") {{
                         library(mgcv)
-                        # mgcv nb function accepts theta parameter
+                        # mgcv's nb function takes a theta parameter
                         return(negbin(theta = {nb_theta}))
                     }}
                 }}
 
-                # Set up parallel cluster
+                # Set up the parallel cluster
                 n_cores <- {n_cores}
                 cl <- makeCluster(n_cores)
 
-                # Send required packages and data to cluster
+                # Send the packages and data needed to the cluster
                 clusterEvalQ(cl, {{
                   library(mgcv)
                   library(lmtest)
                 }})
 
-                clusterExport(cl, c("counts", "coldata", "gam_full_formula",
+                clusterExport(cl, c("counts", "coldata", "gam_full_formula", 
                                     "gam_reduced_formula", "get_family"))
 
                 # Processing function
                 process_gene <- function(i) {{
                   gene_data <- data.frame(y=as.numeric(counts[i,]), coldata)
                   family_to_use <- get_family()
-
+                  
                   result <- tryCatch({{
-                    # Fit full model and reduced model
-                    full_fit <- gam(as.formula(paste("y ~", gam_full_formula)),
+                    # Fit the full and reduced models
+                    full_fit <- gam(as.formula(paste("y ~", gam_full_formula)), 
                                     family=family_to_use, data=gene_data, method="{gam_method}")
-
-                    reduced_fit <- gam(as.formula(paste("y ~", gam_reduced_formula)),
+                    
+                    reduced_fit <- gam(as.formula(paste("y ~", gam_reduced_formula)), 
                                        family=family_to_use, data=gene_data, method="{gam_method}")
-
-                    # Likelihood ratio test
+                    
+                    # Likelihood-ratio test
                     lr_test <- lrtest(reduced_fit, full_fit)
-
-                    # Return results
+                    
+                    # Return the result
                     c(statistic = lr_test$Chisq[2],
                       df = lr_test$Df[2],
                       p_value = lr_test$`Pr(>Chisq)`[2],
                       logLik_diff = lr_test$LogLik[2] - lr_test$LogLik[1])
                   }}, error=function(e) {{
-                    # Return NA if error occurs
+                    # Return NA on error
                     if (i <= 5) cat("Gene", i, "Error:", conditionMessage(e), "\\n")
                     c(statistic = NA, df = NA, p_value = NA, logLik_diff = NA)
                   }})
-
+                  
                   return(result)
                 }}
 
-                # Execute parallel processing
+                # Run the parallel processing
                 cat("Starting parallel GAM regression on", n_cores, "cores for", nrow(counts), "genes\\n")
                 cat("Using distribution family:", "{dist_family}", "\\n")
                 system.time(
                   results_list <- parLapply(cl, 1:nrow(counts), process_gene)
                 )
 
-                # Stop cluster
+                # Shut down the cluster
                 stopCluster(cl)
 
-                # Convert results to dataframe
+                # Convert the results to a data frame
                 results_matrix <- do.call(rbind, results_list)
                 results <- as.data.frame(results_matrix)
                 rownames(results) <- rownames(counts)
 
-                # Save model information
-                cat("\\n### Model Information ###\\n", file='{res_dir}/gam_model_info.txt')
+                # Save model info
+                cat("\\n### Model info ###\\n", file='{res_dir}/gam_model_info.txt')
                 cat("Distribution family:", "{dist_family}", "\\n", file='{res_dir}/gam_model_info.txt', append=TRUE)
                 cat("GAM smoothing parameter k:", {gam_k}, "\\n", file='{res_dir}/gam_model_info.txt', append=TRUE)
                 cat("Estimation method:", "{gam_method}", "\\n", file='{res_dir}/gam_model_info.txt', append=TRUE)
                 cat("Full GAM model formula:", paste("y ~", gam_full_formula), "\\n", file='{res_dir}/gam_model_info.txt', append=TRUE)
                 cat("Reduced GAM model formula:", paste("y ~", gam_reduced_formula), "\\n", file='{res_dir}/gam_model_info.txt', append=TRUE)
 
-                # Count NAs
+                # Count the number of NAs
                 na_count <- sum(is.na(results$statistic))
                 if (na_count > 0) {{
-                  cat("Warning:", na_count, "genes did not converge (",
-                      round(100 * na_count / nrow(results), 2), "%) - consider adjusting k, spline, or normalizing unequal time series",
+                  cat("Warning:", na_count, "genes failed to converge (", 
+                      round(100 * na_count / nrow(results), 2), "%)  consider k, spline, or normalizing uneven time spacing", 
                       file='{res_dir}/gam_model_info.txt', append=TRUE)
                 }}
 
-                # Multiple testing correction
+                # Multiple-testing correction
                 results$adj.P.Val <- p.adjust(results$p_value, method="BH")
 
-                # Save results
-                write.table(results[order(results$p_value), ],
-                            file='{res_dir}/gam_{dist_short}_{spline_type}_res.tsv',
+                # Save the results
+                write.table(results[order(results$p_value), ], 
+                            file='{res_dir}/gam_{dist_short}_{spline_type}_res.tsv', 
                             sep='\\t', quote=FALSE, col.names=NA)
 
                 cat("GAM regression analysis completed\\n")
@@ -2693,50 +3105,50 @@ For example, with only WT cell time-series data, set time as Full model and Null
             full_model = full_model.replace('\\:', ':')
             reduced_model = reduced_model.replace('\\:', ':')
 
-            # File saving settings
+            # File save settings
             counts_file = os.path.join(temp_dir, 'counts.tsv')
             df.to_csv(counts_file, sep='\t')
             coldata_file = os.path.join(temp_dir, 'coldata.tsv')
             df_e.to_csv(coldata_file, sep='\t', index=False)
 
 
-            # R code to create proper edesign dataframe with time information
+            # R code to build an appropriate edesign data frame that includes time information
             r_code = f"""
             library(maSigPro)
-
-            # Load data
+            
+            # Load the data
             cat("Loading data...\\n")
             counts <- read.table("{counts_file}", header=TRUE, row.names=1, sep="\\t")
             coldata <- read.table("{coldata_file}", header=TRUE, sep="\\t")
             print(coldata)
 
-            # Create proper design dataframe for maSigPro
+            # Create an appropriate design data frame for maSigPro
             cat("Creating proper design matrix for maSigPro...\\n")
-
-            # Get group information ("Group" column)
+            
+            # Get the group information (the "Group" column)
             time_col <- as.character(coldata${full[0]})
+            
 
-
-            # Extract time information (e.g., convert "0w", "1w", "4w" to numeric)
+            # Extract the time information (e.g. convert "0w", "1w", "4w" to numbers)
             time_values <- as.numeric(gsub("[^0-9.]", "", time_col))
             cat("time_values")
             cat(time_values)
-
-            # Create replicate information
-            # Assign unique numbers to samples with the same time value
+            
+            # Create the replicate information
+            # Assign a unique number to samples that share the same time value
             replicates <- numeric(length(time_values))
             for (t in unique(time_values)) {{
                 idx <- which(time_values == t)
                 replicates[idx] <- 1:length(idx)
             }}
-
-            # Create proper edesign dataframe for maSigPro
+            
+            # Create the correct edesign data frame for maSigPro
             edesign <- data.frame(
                 Time = time_values,
                 Replicate = replicates
             )
             rownames(edesign) <- colnames(counts)
-
+            
       #      # Add other experimental conditions if present
       #      if (ncol(coldata) > 1) {{
       #          for (i in 2:ncol(coldata)) {{
@@ -2746,21 +3158,21 @@ For example, with only WT cell time-series data, set time as Full model and Null
       #      }}
 
             # Add Group column (all 1s for single condition)
-            edesign$Group <- rep(1, nrow(edesign)) # Set all to 1 to match tutorial
-
+            edesign$Group <- rep(1, nrow(edesign)) #set to all 1s, matching the tutorial
+            
             # Check data types
             cat("Time values:", paste(time_values, collapse=", "), "\\n")
             cat("Time values are numeric:", is.numeric(edesign$Time), "\\n")
             cat("edesign")
             print(edesign)
-
+            
             # Preprocessing
             """
             
-            # Add processing based on data type
+            # Add processing depending on the data type
             if data_type == "0-1 data (logit transformation)":
                 r_code += f"""
-            # Process 0-1 data
+            # Processing for 0-1 data
             eps <- {epsilon}
             counts <- pmax(pmin(counts, 1-eps), eps)
             counts <- log(counts/(1-counts))
@@ -2769,22 +3181,22 @@ For example, with only WT cell time-series data, set time as Full model and Null
             """
             elif data_type == "qPCR/continuous data (Gaussian)":
                 r_code += f"""
-            # Process qPCR/continuous data
+            # Processing for qPCR/continuous data
             use_counts_param <- FALSE
             cat("Using Gaussian model for continuous data\\n")
-
+            
             # Data preprocessing
             original_counts <- counts
             """
-
-                # Log transformation option
+                
+                # Log-transform option
                 if log_transform:
                     r_code += """
-            # Apply Log2 transformation
-            counts <- log2(counts + 1)  # Add +1 to avoid zero values
+            # Apply log2 transformation
+            counts <- log2(counts + 1)  # add 1 to avoid zero values
             cat("Applied log2(x+1) transformation\\n")
             """
-
+                
                 # Normalization option
                 if normalization:
                     r_code += """
@@ -2792,53 +3204,53 @@ For example, with only WT cell time-series data, set time as Full model and Null
             counts <- t(scale(t(counts)))
             cat("Applied z-score normalization across samples\\n")
             """
-
+                
                 r_code += """
             cat("qPCR data preprocessing completed\\n")
             """
             else:  # RNA-seq count data
                 r_code += """
-            # Process RNA-seq data
+            # Handling of RNA-seq data
             use_counts_param <- TRUE
             cat("Using GLM for count data\\n")
             """
-
-            # Analysis using design matrix
+            
+            # Analysis using the design matrix
             r_code += f"""
-            # Analyze using design matrix
+            # Analyze using the design matrix
             cat("Running maSigPro analysis...\\n")
-
-            # Create design matrix with specified degree
+            
+            # Create the design matrix with the specified degree
             design <- make.design.matrix(edesign, degree={degree})
-
-            # Run regression analysis
+            
+            # Run the regression analysis
             cat("Running p.vector...\\n")
             fit <- p.vector(counts, design$edesign, Q={q_value}, MT.adjust="none", counts=use_counts_param)
            # fit <- p.vector(counts, design$edesign, Q={q_value}, MT.adjust="BH", counts=use_counts_param)
-
-            # Check number of significant genes
+            
+            # Check the number of significant genes
             sig_count <- sum(fit$p < {q_value}, na.rm=TRUE)
             cat("Genes with p <", {q_value}, ":", sig_count, "\\n")
 
             # After running p.vector() and finding no significant genes
 
-
-            # Proceed to next step only if significant genes exist
+            
+            # Proceed to the next step only if there are significant genes
             if (sig_count > 0) {{
                 cat("Running T.fit...\\n")
                 tstep <- T.fit(fit, step.method="backward", alfa={q_value})
-
+                
                 cat("Getting significant genes...\\n")
                 sigs <- get.siggenes(tstep, rsq={rsq}, vars="each")
-
-                # Save results
+                
+                # Save the results
                 if (!is.null(sigs) && !is.null(sigs$sig.genes) && !is.null(sigs$sig.genes$sig.profiles) && nrow(sigs$sig.genes$sig.profiles) > 0) {{
                     cat("Found", nrow(sigs$sig.genes$sig.profiles), "significant genes\\n")
-
-                    # Save profiles and coefficients
+                    
+                    # Save the profiles and coefficients
                     write.table(sigs$sig.genes$sig.profiles, file="{res_dir}/maSigPro_sig_profiles.tsv", sep="\\t", quote=FALSE)
                     write.table(sigs$coefficients, file="{res_dir}/maSigPro_coefficients.tsv", sep="\\t", quote=FALSE)
-
+                    
                     # Save summary information
                     cat("maSigPro Analysis Results\\n",
                         "------------------------\\n",
@@ -2855,46 +3267,46 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 cat("No significant genes found at Q-value", {q_value}, "\\n", file="{res_dir}/maSigPro_summary.txt")
             }}
             """
-
-            # Execute R code
+            
+            # Execute the R code
             with st.spinner('Calculating maSigPro... This may take a while.'):
                 try:
-                    # Save R code for debugging
+                    # Save the R code for debugging
                     with open(os.path.join(temp_dir, 'debug_maSigPro.R'), 'w') as f:
                         f.write(r_code)
-
+                    
                     # Execute R code
                     ro.r(r_code)
-
-                    # Create empty dataframe for results (error prevention)
+                    
+                    # Create an empty result data frame (to avoid errors)
                     res_df = pd.DataFrame()
-
-                    # Display results
+                    
+                    # Display the results
                     st.markdown("### maSigPro Analysis Results")
-
-                    # Check and display results file
+                    
+                    # Check and display the result file
                     summary_file = os.path.join(res_dir, 'maSigPro_summary.txt')
                     if os.path.exists(summary_file):
                         with open(summary_file, 'r') as f:
                             summary = f.read()
                         st.text(summary)
-
-                    # Display significant gene results
+                    
+                    # Display the significant gene results
                     sig_profiles_file = os.path.join(res_dir, 'maSigPro_sig_profiles.tsv')
                     if os.path.exists(sig_profiles_file):
                         res_df = pd.read_csv(sig_profiles_file, sep='\t', index_col=0)
                         if not res_df.empty:
                             st.write("### Top significant genes:")
                             st.dataframe(res_df.head(10))
-
-                            # Display coefficients
+                            
+                            # Display the coefficients
                             coef_file = os.path.join(res_dir, 'maSigPro_coefficients.tsv')
                             if os.path.exists(coef_file):
                                 st.write("### Regression coefficients:")
                                 coef = pd.read_csv(coef_file, sep='\t', index_col=0)
                                 st.dataframe(coef.head(10))
-
-                            # Download results
+                            
+                            # Download the results
                             data_type_short = ""
                             if data_type == "RNA-seq count data (GLM)":
                                 data_type_short = "RNAseq"
@@ -2902,20 +3314,20 @@ For example, with only WT cell time-series data, set time as Full model and Null
                                 data_type_short = "qPCR"
                             elif data_type == "0-1 data (logit transformation)":
                                 data_type_short = "logit"
-
+                            
                             file_name = file_name_head + f"_maSigPro_{data_type_short}"
                             shutil.make_archive("res", format='zip', root_dir=res_dir)
                     else:
                         st.info("No significant genes were found. Try adjusting the Q-value or R-squared threshold.")
-
+                
                 except Exception as e:
                     st.error(f"Error executing R code: {str(e)}")
-                    # Create empty DataFrame on error
+                    # Create an empty DataFrame on error too
                     res_df = pd.DataFrame()
-
-
-
-            # Generate results ZIP
+            
+     
+            
+            # Generate the results ZIP
             data_type_short = ""
             if data_type == "RNA-seq count data (GLM)":
                 data_type_short = "RNAseq"
@@ -2927,7 +3339,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
             file_name = file_name_head + f"_maSigPro_{data_type_short}"
             shutil.make_archive("res", format='zip', root_dir=res_dir)
 
-        # Display and save results
+        # Display and save the results
         if test_method == 'Beta Regression':
             ro.r(r_code)
             res_df = pd.read_csv(os.path.join(res_dir, 'betareg_res.tsv'), sep='\t', index_col=0)
@@ -2939,9 +3351,9 @@ For example, with only WT cell time-series data, set time as Full model and Null
             if os.path.exists(convergence_file):
                 with open(convergence_file, 'r') as f:
                     convergence_info = f.read()
-
-            # Check for convergence issues
-            if "Warning" in convergence_info:
+        
+            # Check whether there are convergence issues
+            if "warning" in convergence_info:
                 st.warning(convergence_info)
             else:
                 st.success(convergence_info)
@@ -2954,7 +3366,7 @@ For example, with only WT cell time-series data, set time as Full model and Null
             res_df = pd.read_csv(os.path.join(res_dir, f'glm_{glm_dist_short}_{glm_link}_res.tsv'), sep='\t', index_col=0)
             st.write(f"Significant (FDR<0.05): {(res_df['adj.P.Val']<0.05).sum()}")
             st.dataframe(res_df)
-
+            
             # Display model information
             model_info_file = os.path.join(res_dir, 'glm_model_info.txt')
             if os.path.exists(model_info_file):
@@ -2980,9 +3392,9 @@ For example, with only WT cell time-series data, set time as Full model and Null
             if os.path.exists(convergence_file):
                 with open(convergence_file, 'r') as f:
                     convergence_info = f.read()
-
-            # Check for convergence issues
-            if "Warning" in convergence_info:
+        
+            # Check whether there are convergence issues
+            if "warning" in convergence_info:
                 st.warning(convergence_info)
             else:
                 st.success(convergence_info)
@@ -3003,7 +3415,147 @@ For example, with only WT cell time-series data, set time as Full model and Null
                 pass
 
 
-# All-zero data should be removed before sending data
+# ============================================================================
+# Download an expression table thresholded by adjusted P (padj/FDR)
+# ----------------------------------------------------------------------------
+# This section sits outside the "Run analysis" button block (at module level).
+# That way, changing the cutoff or pressing the download button can trigger a re-run
+# without re-running the DESeq2 computation — the expression table is built
+# instantly from the result already kept in session_state.
+# ============================================================================
+if st.session_state.get("deseq2lrt_zip") is not None:
+    st.markdown("---")
+    st.download_button(
+        "⬇️ Download Results (zip — result tsv + figures + latent factors)",
+        data=st.session_state.deseq2lrt_zip,
+        file_name=st.session_state.get("deseq2lrt_zip_name", "DESeq2-LRT.zip"),
+        mime="application/zip", key="lrt_zip_persist")
+
+if st.session_state.get("deseq2lrt") is not None:
+    st.markdown("---")
+    # Switch between normal analysis / SVA1 / SVA2 ... (lets you pick any result from the SVA loop)
+    _all = st.session_state.get("deseq2lrt_all") or {}
+    if len(_all) > 1:
+        _keys = list(_all.keys())
+        _default = st.session_state.get("deseq2lrt_default_key")
+        _idx = _keys.index(_default) if _default in _keys else 0
+        _sel = st.selectbox(
+            "Result to display (normal analysis / each latent-factor count k)", _keys, index=_idx, key="lrt_result_sel",
+            help="No correction = uncorrected. SVA/ISVA/RUVS/RUVG/RUVIII + a number = the corrected version with"
+                 "that many of that latent factor added to both full and reduced.")
+        res_full = _all[_sel]
+        _sel_label = str(_sel)
+        if "padj" in res_full.columns:
+            st.caption(f"**{_sel}** — FDR<0.05: {int((res_full['padj']<0.05).sum())} genes")
+        # The latent factors (SV/ISV/RUV) are already bundled into the Download Results (zip) above
+        # as {PREFIX}{k}_covariates.tsv / latent_covariates.tsv,
+        # so no separate download button is provided (use the file inside the zip to share with normalization, etc.).
+    else:
+        res_full = st.session_state.deseq2lrt
+        _sel_label = str(st.session_state.get("deseq2lrt_default_key") or "")
+    if "padj" in res_full.columns:
+        st.markdown("### 🔎 Download expression table filtered by adjusted P")
+
+        c1, c2 = st.columns([1, 1])
+        with c1:
+            padj_cutoff = st.number_input(
+                "Adjusted P (padj / FDR) cutoff",
+                min_value=0.0, max_value=1.0, value=0.05, step=0.01,
+                format="%.3f", key="lrt_padj_cutoff",
+            )
+
+        # Exclude genes with NA padj, then extract those below the cutoff
+        sig = res_full[res_full["padj"].notna() & (res_full["padj"] < padj_cutoff)].copy()
+
+        # Build the expression table from expression data (normalized counts) only (exclude the statistics columns)
+        norm_counts = st.session_state.get("deseq2lrt_norm_counts")
+        if norm_counts is not None:
+            expr_table = norm_counts.reindex(sig.index).dropna(how="all")
+        else:
+            expr_table = sig
+            st.info("No normalized counts were found, so the table only contains statistics."
+                    "(This may be an older result — recomputing will add the expression values.)")
+
+        with c2:
+            st.metric(f"Genes with padj < {padj_cutoff}", f"{len(sig)}")
+
+        st.dataframe(expr_table)
+        # Append the selected result name (No correction / SVA1 / RUVS2 etc.) to the file name
+        _sel_tag = re.sub(r'[^A-Za-z0-9]+', '_', _sel_label).strip('_')
+        _fname = (f"DESeq2-LRT_{_sel_tag}_padj{padj_cutoff:g}_expression.tsv"
+                  if _sel_tag else f"DESeq2-LRT_padj{padj_cutoff:g}_expression.tsv")
+        st.download_button(
+            label="⬇️ Download filtered expression table (TSV)",
+            data=convert_df(expr_table),
+            file_name=_fname,
+            mime="text/tab-separated-values",
+            key="lrt_filtered_download",
+        )
+
+        # ---- Expression profile (heatmap by level of the 1st variable) ----
+        # log2FoldChange only shows a single endpoint contrast, which can look monotonic-increasing.
+        # Plotting the z-scored mean expression by level of the 1st variable (time/dose/group etc.)
+        # also reveals non-monotonic/multi-group patterns such as U-shapes or transient peaks — useful beyond time-course too.
+        norm_for_plot = st.session_state.get("deseq2lrt_norm_counts")
+        coldata_plot = st.session_state.get("deseq2lrt_coldata")
+        tvar = st.session_state.get("deseq2lrt_time_var")
+        if (norm_for_plot is not None and coldata_plot is not None and tvar
+                and tvar in getattr(coldata_plot, "columns", []) and len(sig) >= 2):
+            with st.expander(f"📈 Expression profile ({tvar} levels, heatmap of significant genes)", expanded=False):
+                st.caption(f"full model's 1st variable '{tvar}' — a per-gene z-scored heatmap of mean expression by level"
+                           "A heatmap. Lets you check not just monotonic increases but also non-monotonic patterns like U-shapes"
+                           "or transient peaks, and multi-group differences (the test is a shape-agnostic omnibus test, so these are also detected via padj).")
+                top_n = st.slider("Number of genes to display (top by padj)", 5, 100, 30, key="lrt_profile_topn")
+                try:
+                    import re as _re
+                    import numpy as _np
+                    import matplotlib
+                    matplotlib.use("Agg")
+                    import matplotlib.pyplot as _plt
+                    import seaborn as _sns
+
+                    sig_sorted = sig.sort_values("padj")
+                    genes = [g for g in sig_sorted.index if g in norm_for_plot.index][:top_n]
+                    samples = [s for s in norm_for_plot.columns if s in coldata_plot.index]
+                    if len(genes) < 2 or len(samples) < 2:
+                        st.info("Not enough genes/samples available to plot.")
+                    else:
+                        expr = norm_for_plot.loc[genes, samples]
+                        times = coldata_plot.loc[samples, tvar].astype(str)
+
+                        # Sort levels in natural order (numeric order if numbers can be parsed, otherwise order of appearance)
+                        def _tnum(x):
+                            m = _re.search(r"-?\d+\.?\d*", str(x))
+                            return float(m.group()) if m else _np.inf
+                        uniq_sorted = sorted(dict.fromkeys(times.tolist()), key=_tnum)
+
+                        if len(uniq_sorted) < 2:
+                            st.info("Only one level exists, so a profile cannot be drawn.")
+                        else:
+                            # Mean expression by level (gene × level) → z-score per gene
+                            prof = pd.DataFrame(
+                                {t: expr.loc[:, (times == t).values].mean(axis=1)
+                                 for t in uniq_sorted})
+                            zmat = prof.sub(prof.mean(axis=1), axis=0)
+                            zmat = zmat.div(prof.std(axis=1).replace(0, _np.nan), axis=0).fillna(0.0)
+
+                            cg = _sns.clustermap(
+                                zmat, col_cluster=False, cmap="vlag", center=0,
+                                figsize=(max(4, 0.5 * len(uniq_sorted) + 2),
+                                         max(4, 0.18 * len(genes) + 2)),
+                                xticklabels=True, yticklabels=(len(genes) <= 60),
+                                cbar_kws={"label": "z-score"})
+                            cg.ax_heatmap.set_xlabel(f"{tvar}")
+                            cg.ax_heatmap.set_ylabel("Genes (clustered)")
+                            st.pyplot(cg.figure)
+                            _plt.close(cg.figure)
+                except ModuleNotFoundError as _e:
+                    st.info(f"Plotting library not found ({_e}). Install seaborn/matplotlib to display this.")
+                except Exception as _e:
+                    st.warning(f"Failed to plot the expression profile: {_e}")
 
 
-# Adjust filename when ref is specified?
+# Rows that are all zero should be removed before sending the data
+
+
+# Adjust the file name when a ref is specified?

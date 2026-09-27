@@ -24,10 +24,10 @@ import shutil
 import zipfile
 from datetime import datetime
 
-# Omnipeak requires Java and the omnipeak JAR.
-# Set OMNIPEAK_JAR environment variable to point to the JAR file.
-JAVA = "java"
-JAR = os.environ.get("OMNIPEAK_JAR", "omnipeak.jar")
+_HOME = os.path.expanduser("~")
+JAVA = os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin", "java")
+JAR = os.path.join(_HOME, "Programs", "omnipeak", "build", "libs",
+                    "omnipeak-1.3.build.jar")
 
 
 def now_iso():
@@ -58,7 +58,7 @@ def build_command(config):
 
     # Output peak file name
     first_name = os.path.basename(treatment_files[0]).split(".")[0]
-    output_file = os.path.join(save_dir, f"{first_name}_omnipeak.broadPeak")
+    output_file = os.path.join(save_dir, f"{first_name}.broadPeak")
 
     mem = opts.get("xmx", 8)
     cmd = [
@@ -232,64 +232,81 @@ def main(job_dir):
 
         os.makedirs(save_dir, exist_ok=True)
 
-        # Build and run command
-        update_status(job_dir, step="Running Omnipeak...", progress_pct=10)
+        total = len(treatment_files)
+        all_output_files = []
+        grand_total_peaks = 0
 
-        cmd, output_file = build_command(config)
-        cmd_str = " ".join(cmd)
-        logger.info(f"Running: {cmd_str}")
+        for i, treat_file in enumerate(treatment_files):
+            sample_name = os.path.basename(treat_file).split(".")[0]
 
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        logger.info(f"stdout: {result.stdout}")
-        if result.stderr:
-            # Filter out the JDK incubator warning
-            stderr_lines = [
-                line for line in result.stderr.splitlines()
-                if "incubator" not in line.lower()
-            ]
-            if stderr_lines:
-                logger.info(f"stderr: {chr(10).join(stderr_lines)}")
+            update_status(job_dir,
+                          step=f"Running Omnipeak ({i+1}/{total}): "
+                               f"{sample_name}...",
+                          progress_pct=10 + int(70 * i / total))
 
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"Omnipeak failed (exit {result.returncode}): "
-                f"{result.stderr[-2000:]}")
+            # Build per-sample config
+            sample_cfg = dict(config)
+            sample_cfg["treatment_files"] = [treat_file]
 
-        # Count peaks
-        update_status(job_dir, step="Counting peaks...", progress_pct=90)
+            if total > 1:
+                sample_dir = os.path.join(save_dir, sample_name)
+            else:
+                sample_dir = save_dir
+            os.makedirs(sample_dir, exist_ok=True)
+            sample_cfg["save_dir"] = sample_dir
 
-        total_peaks = 0
-        output_files = []
+            cmd, output_file = build_command(sample_cfg)
+            logger.info(f"Running: {' '.join(cmd)}")
 
-        if os.path.isfile(output_file):
-            total_peaks = count_peaks(output_file)
-            output_files.append(output_file)
-            logger.info(f"Peaks: {total_peaks}")
-        else:
-            logger.warning(f"Output file not created: {output_file}")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            logger.info(f"stdout: {result.stdout}")
+            if result.stderr:
+                stderr_lines = [
+                    line for line in result.stderr.splitlines()
+                    if "incubator" not in line.lower()
+                ]
+                if stderr_lines:
+                    logger.info(f"stderr: {chr(10).join(stderr_lines)}")
 
-        # Collect BigWig if generated
-        for f in os.listdir(save_dir):
-            full = os.path.join(save_dir, f)
-            if f.endswith(".bw") or f.endswith(".bigwig"):
-                if full not in output_files:
-                    output_files.append(full)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Omnipeak failed for {sample_name} "
+                    f"(exit {result.returncode}): "
+                    f"{result.stderr[-2000:]}")
+
+            if os.path.isfile(output_file):
+                pk = count_peaks(output_file)
+                grand_total_peaks += pk
+                all_output_files.append(output_file)
+                logger.info(f"Sample {sample_name}: {pk} peaks")
+            else:
+                logger.warning(f"Output not created: {output_file}")
+
+            # Collect BigWig if generated
+            for f in os.listdir(sample_dir):
+                full = os.path.join(sample_dir, f)
+                if (f.endswith(".bw") or f.endswith(".bigwig")) \
+                        and full not in all_output_files:
+                    all_output_files.append(full)
 
         # Create ZIP
         update_status(job_dir, step="Creating ZIP archive...",
                       progress_pct=95)
         zip_path = os.path.join(save_dir, "omnipeak_results.zip")
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for fp in output_files:
-                zf.write(fp, os.path.basename(fp))
+            for fp in all_output_files:
+                arcname = os.path.relpath(fp, save_dir)
+                zf.write(fp, arcname)
 
         update_status(job_dir, status="done",
-                      step=f"Complete: {total_peaks} peaks",
+                      step=f"Complete: {grand_total_peaks} peaks "
+                           f"({total} samples)",
                       progress_pct=100, finished_at=now_iso(),
-                      output_files=output_files,
+                      output_files=all_output_files,
                       zip_path=zip_path,
-                      total_peaks=total_peaks)
-        logger.info(f"Done: {total_peaks} peaks -> {save_dir}")
+                      total_peaks=grand_total_peaks)
+        logger.info(f"Done: {grand_total_peaks} peaks "
+                    f"({total} samples) → {save_dir}")
 
     except Exception as e:
         tb = traceback.format_exc()
