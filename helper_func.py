@@ -353,138 +353,28 @@ def server_file_browser(
     key_prefix="fb",
     multiple=True,
     default_pattern=None,
+    accumulate=False,
 ):
-    """Browse and select files from a local directory.
+    """Select files from a local directory (tree view).
 
-    Args:
-        label: Section label
-        root_dir: Root directory
-        file_extensions: Tuple of allowed extensions
-        key_prefix: session_state key prefix (unique per app)
-        multiple: True=multi-select, False=single-select
-        default_pattern: Pre-select files matching these patterns (list[str])
-                         e.g.: ["igg", "input"] -> auto-select IgG/Input
+    Compatibility wrapper for the old folder-navigation UI; the work is delegated
+    to server_file_tree_browser (a checkbox tree). Because the tree can select
+    across folders, the old accumulate ("cart") argument is accepted and ignored.
 
     Returns:
         multiple=True: list[str] (absolute paths)
         multiple=False: str | None
     """
-    import streamlit as st
+    return server_file_tree_browser(
+        label=label,
+        root_dir=root_dir,
+        file_extensions=tuple(file_extensions),
+        key_prefix=f'{key_prefix}_fb',
+        multiple=multiple,
+        default_pattern=default_pattern,
+        compact=False,
+    )
 
-    base_key = f'{key_prefix}_fb'
-    st.markdown(f"##### {label}")
-
-    if not os.path.isdir(root_dir):
-        st.warning(f"Directory not found: {root_dir}")
-        return [] if multiple else None
-
-    # --- Directory navigation ---
-    cur_key = f'{base_key}_cur'
-    if cur_key not in st.session_state or \
-       not st.session_state[cur_key].startswith(root_dir):
-        st.session_state[cur_key] = root_dir
-    cur_path = st.session_state[cur_key]
-
-    if not os.path.isdir(cur_path):
-        st.session_state[cur_key] = root_dir
-        cur_path = root_dir
-
-    try:
-        subdirs = sorted([d for d in os.listdir(cur_path)
-                          if os.path.isdir(os.path.join(cur_path, d))
-                          and not d.startswith('.')])
-    except PermissionError:
-        st.warning("Permission denied.")
-        return [] if multiple else None
-
-    choices = ["(Current folder)"]
-    if cur_path != root_dir:
-        choices.append("Parent folder")
-    choices.extend(subdirs)
-
-    # Breadcrumb
-    rel = os.path.relpath(cur_path, root_dir)
-    if rel == ".":
-        rel = "/"
-    else:
-        rel = "/" + rel
-    root_label = os.path.basename(root_dir)
-    st.caption(f"{root_label}{rel}")
-
-    # Subfolder tree
-    if subdirs:
-        cur_name = os.path.basename(cur_path) or root_label
-        tree = f"{cur_name}/\n" + "\n".join([f"  {d}/" for d in subdirs[:-1]] +
-                                             [f"  {subdirs[-1]}/"])
-        st.code(tree, language="text")
-
-    nav = st.selectbox("Folder", choices, key=f'{base_key}_nav')
-    if nav == "Parent folder" and cur_path != root_dir:
-        st.session_state[cur_key] = os.path.dirname(cur_path)
-        st.rerun()
-    elif nav not in ("(Current folder)", "Parent folder"):
-        st.session_state[cur_key] = os.path.join(cur_path, nav)
-        st.rerun()
-
-    # --- File listing ---
-    def _match(fname):
-        return any(fname.lower().endswith(ext.lower()) for ext in file_extensions)
-
-    try:
-        matched = sorted([f for f in os.listdir(cur_path)
-                          if os.path.isfile(os.path.join(cur_path, f)) and _match(f)])
-    except PermissionError:
-        st.warning("Cannot list files.")
-        return [] if multiple else None
-
-    if not matched:
-        ext_str = ", ".join(file_extensions)
-        st.info(f"No matching files ({ext_str}) in this folder.")
-        return [] if multiple else None
-
-    # File labels (name + size)
-    file_labels = {}
-    for f in matched:
-        fp = os.path.join(cur_path, f)
-        size = os.path.getsize(fp)
-        if size >= 1024 * 1024 * 1024:
-            size_str = f"{size / (1024**3):.1f} GB"
-        elif size >= 1024 * 1024:
-            size_str = f"{size / (1024**2):.0f} MB"
-        else:
-            size_str = f"{size / 1024:.0f} KB"
-        file_labels[f] = f"{f}  ({size_str})"
-
-    # default_pattern: determine default index by filename match
-    _default_idx = None
-    if default_pattern and matched:
-        for i, f in enumerate(matched):
-            fl = f.lower()
-            if any(pat.lower() in fl for pat in default_pattern):
-                _default_idx = i
-                break
-
-    if multiple:
-        _default_sel = []
-        if _default_idx is not None:
-            _sel_key = f'{base_key}_files'
-            if _sel_key not in st.session_state:
-                _default_sel = [matched[_default_idx]]
-        selected = st.multiselect(
-            "Files", matched,
-            default=_default_sel,
-            format_func=lambda f: file_labels[f],
-            key=f'{base_key}_files',
-        )
-        return [os.path.join(cur_path, f) for f in selected]
-    else:
-        sel = st.selectbox(
-            "File", matched,
-            index=_default_idx if _default_idx is not None else 0,
-            format_func=lambda f: file_labels[f],
-            key=f'{base_key}_file',
-        )
-        return os.path.join(cur_path, sel) if sel else None
 
 
 def server_folder_saver(

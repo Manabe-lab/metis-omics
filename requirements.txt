@@ -70,8 +70,8 @@ liana>=1.0.0
 SEACells>=0.3.0
 
 # RNA velocity specialized
-# TFvelo      # Install from GitHub
-# noSpliceVelo # Install from GitHub
+# TFvelo      # git clone into a TFvelo/ directory beside metis.py (imported as TFvelo)
+# noSpliceVelo # Install from GitHub (run in its own conda env; see the page for setup)
 
 # Memento
 # memento  # Install from GitHub: pip install memento-mori
