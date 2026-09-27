@@ -30,7 +30,7 @@ _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOME = str(Path.home())
 JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "homer_quant_jobs")
 WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "homer_quantification_worker.py")
-PYTHON_PATH = "python3"
+PYTHON_PATH = os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin", "python3")
 NGS_ROOT_DIR = os.environ.get("NGS_DATA_DIR", os.path.expanduser("~/ngs_data"))
 
 os.makedirs(JOBS_DIR, exist_ok=True)
@@ -195,6 +195,13 @@ def submit_job(config):
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     env = os.environ.copy()
+    extra_paths = [os.path.join(_HOME, "bin"),
+                   os.path.join(_HOME, "Programs", "NGStools"),
+                   os.path.join(_HOME, "Programs", "scripts"),
+                   os.path.join(_HOME, "Programs", "homer", "bin"),
+                   os.path.join(_HOME, "Programs", "subread", "bin"),
+                   os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin")]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
         [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
@@ -220,10 +227,10 @@ with tab_run:
     # --- Input type ---
     input_type = st.radio(
         "Input type",
-        ["Homer tag directories", "BAM files"],
+        ["BAM files", "Homer tag directories"],
         horizontal=True,
         key="hq_input_type")
-    is_homer = (input_type == "Homer tag directories")
+    is_homer = (input_type != "BAM files")
 
     st.markdown("---")
 
@@ -256,11 +263,18 @@ with tab_run:
     if peak_source_key == "file":
         peak_input_method = st.radio(
             "Peak file input",
-            ["Upload", "Server file browser"],
+            ["Server file browser", "Upload"],
             horizontal=True,
             key="hq_peak_input_method")
 
-        if peak_input_method == "Upload":
+        if peak_input_method == "Server file browser":
+            peak_file_path = server_file_browser(
+                label="Select peak/BED file",
+                root_dir=NGS_ROOT_DIR,
+                file_extensions=('.txt', '.bed', '.narrowPeak', '.broadPeak', '.tsv', '.peaks'),
+                key_prefix="hq_peak",
+                multiple=False)
+        else:
             uploaded = st.file_uploader(
                 "Upload peak/BED file",
                 type=["txt", "bed", "narrowPeak", "broadPeak", "tsv"],
@@ -272,13 +286,6 @@ with tab_run:
                 with open(peak_file_path, "wb") as f:
                     f.write(uploaded.getvalue())
                 st.caption(f"Uploaded: {uploaded.name}")
-        else:
-            peak_file_path = server_file_browser(
-                label="Select peak/BED file",
-                root_dir=NGS_ROOT_DIR,
-                file_extensions=('.txt', '.bed', '.narrowPeak', '.broadPeak', '.tsv', '.peaks'),
-                key_prefix="hq_peak",
-                multiple=False)
 
     elif peak_source_key == "tss":
         st.info("TSS mode: uses annotatePeaks.pl tss <genome>")

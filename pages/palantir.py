@@ -14,6 +14,7 @@ import seaborn as sns
 import os
 import time
 from helper_func import clear_old_directories, clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 
 st.set_page_config(page_title="Palantir Trajectory Analysis", page_icon="🔮", layout="wide")
 
@@ -56,6 +57,14 @@ uploaded_h5ad = st.file_uploader(
     key="palantir_h5ad_upload",
     help="h5ad file preprocessed with Seurat/Scanpy (must contain embeddings such as PCA)"
 )
+
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="pal_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 if uploaded_h5ad is not None:
     st.success("✓ File uploaded")
@@ -814,6 +823,13 @@ if uploaded_h5ad is not None:
                     "application/octet-stream",
                     key="palantir_download_h5ad"
                 )
+
+        server_save_file(
+            default_name="palantir_results.h5ad",
+            key_prefix="pal_save",
+            write_fn=lambda p: adata.write_h5ad(p),
+            last_dir_key="last_scrna_save",
+        )
 
 else:
     st.info("👆 Please upload an h5ad file")
