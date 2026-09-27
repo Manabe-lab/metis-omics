@@ -343,19 +343,63 @@ if uploaded_h5ad is not None:
             st.subheader("Vector Field Basis")
 
             st.info("""
-            **High-dimensional spaces** (PCA, MNN, etc.) are used for Jacobian computation.
+            **High-dimensional spaces** are used for Jacobian computation.
             Low-dimensional embeddings such as UMAP/tSNE are excluded.
+
+            ⚠️ **Basis selection constraints (same as Dynamo Analysis):**
+            - **Recommended**: PCA, scVI, Harmony (PCA-based)
+              - Have a loading matrix, so inverse transform to gene expression space is possible
+            - **Not recommended**: FastMNN (mnn)
+              - Creates a new corrected space with no loading matrix, so gene-level
+                perturbations cannot be correctly inverse-transformed
+              - Also, since velocity is not batch-corrected, the Jacobian (derivative)
+                is distorted under mnn's local non-linear warping
+            - 💡 Please run perturbation analysis on a **PCA or scVI-based** Vector Field
             """)
+
+            # Flag raw FastMNN-like spaces (no loading matrix) as not recommended
+            def _is_not_recommended_basis(b):
+                bl = b.lower()
+                return 'mnn' in bl and not any(k in bl for k in ['pca', 'harmony', 'scvi'])
+
+            recommended_bases = [b for b in vf_bases_for_jacobian if not _is_not_recommended_basis(b)]
+            not_recommended_bases = [b for b in vf_bases_for_jacobian if _is_not_recommended_basis(b)]
+
+            # Order the selectbox so recommended (PCA/scVI/Harmony) come first
+            ordered_bases = recommended_bases + not_recommended_bases
+
+            def _format_basis(b):
+                return f"{b} ⚠️ not recommended (mnn: no loadings)" if _is_not_recommended_basis(b) else b
 
             vf_basis = st.selectbox(
                 "Vector Field basis for Jacobian calculation:",
-                vf_bases_for_jacobian,
-                help="High-dimensional space (e.g., rna.mnn, pca). Jacobian will be computed in this space."
+                ordered_bases,
+                format_func=_format_basis,
+                help="High-dimensional space (e.g., rna.pca, pca). "
+                     "PCA/scVI/Harmony-based is recommended. FastMNN (mnn) is not recommended."
             )
 
             # Use the selected basis directly
-            # e.g., "rna.mnn" will use VecFld_rna.mnn
+            # e.g., "rna.pca" will use VecFld_rna.pca
             jacobian_basis = vf_basis
+
+            # Live warning when a not-recommended (raw mnn) basis is selected
+            if _is_not_recommended_basis(jacobian_basis):
+                st.warning(f"""
+                ⚠️ **The selected basis '{jacobian_basis}' is not recommended for perturbation analysis.**
+
+                FastMNN space has no loading matrix, so it cannot be inverse-transformed to gene
+                expression space. Also, since velocity is not batch-corrected, the Jacobian
+                computation may be distorted.
+                Please select a **PCA / scVI / Harmony**-based Vector Field if possible.
+                (If no loadings are found, PCA will be automatically recomputed, making the
+                results harder to interpret.)
+                """)
+                if not recommended_bases:
+                    st.info(
+                        "💡 No non-mnn (PCA/scVI/Harmony) high-dimensional Vector Field was found for this data. "
+                        "We recommend going back to Dynamo Analysis and recomputing a **PCA-based Vector Field**."
+                    )
 
             # Embedding basis for visualization
             streamline_basis = st.selectbox(

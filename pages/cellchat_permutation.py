@@ -12,6 +12,7 @@ import re
 import time
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+import matplotlib.colors as mcolors
 import seaborn as sns
 import zipfile
 import io
@@ -45,7 +46,111 @@ logger.disabled = True
 #import warnings
 #warnings.filterwarnings("ignore", message=".*missing ScriptRunContext.*")
 
-# GPU initialization function: if gpu_precision is True, use float64; if False, use float32
+import json
+import subprocess
+from pathlib import Path
+from datetime import datetime
+from helper_func import clear_old_directories, server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
+
+# =============================================================================
+#  Job infrastructure constants
+# =============================================================================
+
+_STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "cellchat_perm_jobs")
+WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "cellchat_perm_worker.py")
+PYTHON_PATH = os.path.join(str(Path.home()), "anaconda3", "envs", "shiny", "bin", "python3")
+
+STATUS_COLORS = {
+    "queued": "gray",
+    "loading_data": "blue",
+    "splitting_data": "blue",
+    "loading_db": "blue",
+    "filtering": "orange",
+    "deg_analysis": "orange",
+    "permutation": "violet",
+    "saving": "violet",
+    "done": "green",
+    "error": "red",
+}
+
+os.makedirs(JOBS_DIR, exist_ok=True)
+
+
+def load_job_status(job_dir):
+    path = os.path.join(job_dir, "status.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {"status": "unknown"}
+
+
+def load_job_config(job_dir):
+    path = os.path.join(job_dir, "config.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def get_all_perm_jobs():
+    if not os.path.isdir(JOBS_DIR):
+        return []
+    jobs = []
+    for name in os.listdir(JOBS_DIR):
+        job_dir = os.path.join(JOBS_DIR, name)
+        if os.path.isdir(job_dir):
+            status = load_job_status(job_dir)
+            config = load_job_config(job_dir)
+            jobs.append({"name": name, "dir": job_dir, "status": status, "config": config})
+    jobs.sort(key=lambda x: x["name"], reverse=True)
+    return jobs
+
+
+def submit_perm_job(config, adata):
+    """Save h5ad + config to job_dir and launch background worker."""
+    job_id = str(int(time.time()))
+    job_dir = os.path.join(JOBS_DIR, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+
+    # Save h5ad
+    h5ad_path = os.path.join(job_dir, "input.h5ad")
+    adata.write_h5ad(h5ad_path)
+
+    # Save config
+    config["job_id"] = job_id
+    config["created_at"] = datetime.now().isoformat(timespec="seconds")
+    with open(os.path.join(job_dir, "config.json"), "w") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+
+    # Initial status
+    with open(os.path.join(job_dir, "status.json"), "w") as f:
+        json.dump({
+            "status": "queued", "step": "Waiting to start",
+            "progress_pct": 0, "started_at": None, "finished_at": None, "error": None,
+        }, f, indent=2)
+
+    # Launch worker
+    log_file = open(os.path.join(job_dir, "nohup.out"), "w")
+    env = os.environ.copy()
+    _home = str(Path.home())
+    extra_paths = [
+        os.path.join(_home, "bin"),
+        os.path.join(_home, "Programs", "NGStools"),
+        os.path.join(_home, "Programs", "scripts"),
+    ]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
+    subprocess.Popen(
+        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
+        env=env,
+    )
+    return job_id
+
+
+# GPU initialization helper: use float64 if gpu_precision is True, else float32
 def init_gpu(use_gpu, gpu_precision):
     has_gpu = False
     cp = None
@@ -54,7 +159,7 @@ def init_gpu(use_gpu, gpu_precision):
         try:
             import cupy as cp
             has_gpu = True
-            # If gpu_precision is True, use float64; if False, use float32
+            # float64 if gpu_precision is True, else float32
             gpu_dtype = cp.float64 if gpu_precision else cp.float32
             st.write("GPU available for permutation testing")
         except (ImportError, ModuleNotFoundError):
@@ -69,26 +174,27 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
                         gene_use,
                         complex_input,
                         cofactor_input,
-                        resource, 
-                        cell_types, n_perm=100, n_jobs=4, 
+                        resource,
+                        cell_types, n_perm=100, n_jobs=4,
                         use_gpu=False, gpu_precision=True, hybrid_mode=True, do_every_deg=True,
-                        union_mode="individual",feature_list_g1=None, feature_list_g2=None, r_patcher=False, **kwargs):
-    # GPU initialization: gpu_precision is a bool type
+                        union_mode="individual",feature_list_g1=None, feature_list_g2=None, r_patcher=False,
+                        deg_params=None, **kwargs):
+    # GPU initialization: gpu_precision is a bool
     use_gpu, has_gpu, cp, gpu_dtype = init_gpu(use_gpu, gpu_precision)
 
 
-    # Combine two AnnData objects and create group labels
-    adata_combined = adata1_filtered.concatenate(adata2)
+    # Concatenate the two AnnData objects and create group labels
+    adata_combined = adata1_filtered.concatenate(adata2_filtered)
     group_labels = np.zeros(adata_combined.n_obs)
     group_labels[:adata1_filtered.n_obs] = 0  # Group 1
     group_labels[adata1_filtered.n_obs:] = 1  # Group 2
 
 
 
-    # Execute actual analysis (on real data)
+    # Run the actual analysis (real data)
     st.write("Calculating actual difference between groups...")
     with st.spinner("Running CellChat analysis for Group 1"):
-        if feature_list_g1 is not None: # If do_every_deg is enabled
+        if feature_list_g1 is not None:  # if do_every_deg
             kwargs["features"] = feature_list_g1
         result1 = cellchat_minimal_analysis_optimized(
             adata1_filtered, groupby=groupby,
@@ -113,7 +219,7 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
         )
     actual_diff = calculate_actual_diff(result1, result2, cell_types)
 
-    # Permutation generation: original implementation
+    # Generate permutations: original implementation
     if use_gpu and has_gpu:
         try:
             permutation_gpu = cp.stack([cp.random.permutation(adata_combined.n_obs) for _ in range(n_perm)], axis=1)
@@ -125,13 +231,13 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
     else:
         permutation = np.array([np.random.permutation(adata_combined.n_obs) for _ in range(n_perm)]).T
 
-    # Batch processing settings
+    # Batch processing configuration
     batch_size = determine_optimal_batch_size(n_perm, n_jobs)
     num_batches = (n_perm + batch_size - 1) // batch_size
     st.write(f"Running {n_perm} permutations in {num_batches} batches using {n_jobs} cores...")
     st.write(f"Batch size: {batch_size} permutations per batch")
 
-    # Placeholder for progress display
+    # Placeholders for progress display
     batch_progress_placeholder = st.empty()
     overall_progress_bar = st.progress(0)
     batch_progress_bar = st.progress(0)
@@ -140,7 +246,7 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
     valid_results_count = 0
     start_time = time.time()
 
-    # Execute permutation analysis in parallel for each batch
+    # Run permutation analysis in parallel for each batch
     for batch_idx in range(num_batches):
         start_idx = batch_idx * batch_size
         end_idx = min((batch_idx + 1) * batch_size, n_perm)
@@ -163,6 +269,7 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
                 gpu_precision=gpu_precision,
                 do_every_deg=do_every_deg,
                 union_mode=union_mode,
+                deg_params=deg_params,  # Item F: propagate user-specified DEG params
                 r_patcher=r_patcher,
                 kwargs=kwargs
             ) for i in range(batch_count)
@@ -202,7 +309,7 @@ def run_permutation_cellchat(adata1_filtered, adata2_filtered, groupby,
         "result2": result2
     }
 
-# Function to execute permutation analysis for each batch
+# Function to run permutation analysis for one batch
 def run_permutation_batch_gpu(
     batch_idx, start_idx, end_idx,
     adata_combined,
@@ -245,15 +352,15 @@ def run_permutation_batch_gpu(
             adata_perm1 = adata_combined[mask1].copy()
             adata_perm2 = adata_combined[mask2].copy()
 
-            # (2) If do_every_deg=True, calculate DEG -> determine gene set
-            #     Then call cellchat_minimal_analysis_optimized with features=...
-            #     If do_every_deg=False, use external kwargs features as is or None for analysis
-            if do_every_deg: # Probably not needed, repetitive
-                # Ignore 'features' if passed from external kwargs
+            # (2) If do_every_deg=True, compute DEGs -> determine gene set
+            #     then call cellchat_minimal_analysis_optimized with features=...
+            #     if do_every_deg=False, analyze using the external kwargs' features as-is (or None)
+            if do_every_deg:  # probably a redundant repeat
+                # Ignore 'features' even if passed externally
                 if "features" in kwargs:
                     del kwargs["features"]
 
-                # DEG calculation
+                # DEG computation
                 deg_res1 = identify_overexpressed_genes(adata_perm1, group_by=groupby, **deg_params)
                 deg_res2 = identify_overexpressed_genes(adata_perm2, group_by=groupby, **deg_params)
 
@@ -300,7 +407,7 @@ def run_permutation_batch_gpu(
                     **kwargs
                 )
             else:
-                # If do_every_deg=False, features is left to external kwargs (if None, use all genes)
+                # If do_every_deg=False, features is left to the external kwargs (None = all genes)
                 use_gpu_now = (use_gpu and has_gpu)
                 cellchat_res1 = cellchat_minimal_analysis_optimized(
                     adata_perm1,
@@ -328,15 +435,15 @@ def run_permutation_batch_gpu(
                     **kwargs
                 )
 
-            # (3) Calculate differences
+            # (3) Compute difference
             print(f"[Batch {batch_idx}, Permutation {i}] Calculating differences in process {pid}")
             perm_diff = calculate_actual_diff(cellchat_res1, cellchat_res2, cell_types)
             print(f"[Batch {batch_idx}, Permutation {i}] Completed in process {pid}")
 
-            # (4) Add result
+            # (4) Append result
             batch_results.append(perm_diff)
 
-            # Release GPU memory
+            # Free GPU memory
             if use_gpu and has_gpu:
                 cp.get_default_memory_pool().free_all_blocks()
 
@@ -354,7 +461,7 @@ def run_permutation_batch_gpu(
 def cellchat_minimal_analysis_optimized(
     adata,
     groupby,
-    gene_use, # This is LR genes information
+    gene_use,  # this is LR gene information
     complex_input,
     cofactor_input,
     resource,
@@ -384,7 +491,57 @@ def cellchat_minimal_analysis_optimized(
 ):
     """
     GPU-optimized minimal version of CellChat algorithm for permutation testing.
-    
+
+    ⚠️  IMPORTANT — DUPLICATE OF cellchat_analysis (cellchat.py) ⚠️
+    ================================================================
+    This function is a stripped-down COPY of `cellchat_analysis` in
+    `pages/cellchat.py`, written to skip the per-pathway
+    `netAnalysis_computeCentrality` (which calls R igraph + sna via rpy2 ~116
+    times per call → ~15-20 min overhead in a 100-perm × 2-cond test).
+
+    Because this is a copy, **any fix landed in cellchat_analysis must be
+    manually mirrored here**. Past divergences caused major numerical bugs
+    (commits 7208b1f, c9a0fde, c0d37b1, f069990 + cellchat_permutation fixes):
+
+      Fix 1 — `only_pos` filter in identify_overexpressed_genes
+              (drop logFC <= 0 markers; missing → CD44 etc. wrongly enrolled
+               → COLLAGEN PBS prob inflated 2.5×)
+      Fix 2 — `thresh_pct=expr_prop` (default 0.1) wrongly used as the
+              identifyOverExpressedGenes pct threshold; R uses thresh.pc=0
+              (~185 low-pct DEGs and 358 LR pairs lost in PBS)
+      Fix 3 — `aggregateNet` pval `>=` (R) vs `>` (Py) → 17 entries with
+              pval==0.05 inflated count_matrix
+      Fix 4 — max-normalization (data/max(data.signaling)) silently skipped
+              on the CPU path (L635 was commented out) → weight values 14×
+              actual; uses adata_filtered.uns['cellchat_sig_max'] from
+              preprocess_data
+      Fix 5 — preprocess_data missing `complex_input` positional arg in the
+              `else` branch (L575)
+
+    THIS FUNCTION'S CHECKLIST WHEN cellchat_analysis CHANGES:
+    --------------------------------------------------------
+    1. If the change touches identifyOverExpressedGenes / preprocess_data /
+       computeCommunProb / aggregateCell_Cell_Communication / max-norm /
+       pval threshold → **mirror it here** and re-validate.
+    2. If unsure whether a fix needs mirroring, run
+       `/tmp/compare_full_py.py` (per-condition R vs Py bit-for-bit test)
+       and a 100-perm test, comparing actual_diff and p-value distributions
+       against R notebook outputs.
+    3. To pinpoint a divergence: load both result1 from this function AND
+       the same data through cellchat_analysis (cellchat.py); diff their
+       `prob`, `pval`, `count_matrix`, `strength_matrix`, `netP['prob']`.
+
+    PROBLEM RESPONSE PROTOCOL:
+    --------------------------
+    • R-vs-Py count/weight differs after a code change → likely max-norm,
+      pval threshold, or DE filter divergence (Fix 2/3/4 above).
+    • Pathways set differs → likely identifyOverExpressedGenes (Fix 1/2).
+    • Unhandled exception in actual run with empty actual_diff → check
+      preprocess_data signature compatibility (Fix 5).
+    • Still stuck → consider replacing this function with
+      `cellchat_analysis(..., skip_centrality=True)` after adding the
+      skip_centrality option there. That removes the duplication entirely.
+
     Parameters
     ----------
     adata : AnnData
@@ -429,7 +586,7 @@ def cellchat_minimal_analysis_optimized(
             if gpu_memory_limit > 0 and gpu_memory_limit <= 1.0:
                 mempool = cp.get_default_memory_pool()
                 mempool.set_limit(cp.cuda.Device().mem_info[1] * gpu_memory_limit)
-            # Precision settings
+            # Set precision
             gpu_dtype = cp.float64 if gpu_precision else cp.float32
             logger.info(f"GPU acceleration enabled using {gpu_precision} precision")
         except ImportError:
@@ -437,7 +594,7 @@ def cellchat_minimal_analysis_optimized(
             use_gpu = False
     
     try:
-        # Set random seed
+        # Set the random seed
         np.random.seed(seed)
         if has_gpu and use_gpu:
             cp.random.seed(seed)
@@ -457,16 +614,18 @@ def cellchat_minimal_analysis_optimized(
         
         # Data preprocessing
         if features is not None:
-            # Use provided gene list
+            # Use the provided gene list
             logger.info(f"Using provided gene list: {len(features)} genes")
-            # Keep only genes that exist
+            # Keep only existing genes
             
             adata_filtered, resource_filtered = preprocess_data(adata, groupby, complex_input, gene_use=gene_use, min_cells=min_cells,
-                thresh_pct=expr_prop, resource=resource, features =features)
-            
+                thresh_pct=0, resource=resource, features =features)
+
         else:
-            adata_filtered = preprocess_data(adata, groupby, gene_use=gene_use, min_cells=min_cells,
-                                                    tthresh_pct=expr_prop, resource=resource, features =None)
+            adata_filtered, resource_filtered = preprocess_data(
+                adata, groupby, complex_input,
+                gene_use=gene_use, min_cells=min_cells,
+                thresh_pct=0, resource=resource, features=None)
         
         
         # Get expression data
@@ -481,7 +640,7 @@ def cellchat_minimal_analysis_optimized(
         if scipy.sparse.issparse(X):
             data_size = X.shape[0] * X.shape[1]
             
-            # When using GPU, try to convert large sparse matrices directly on GPU
+            # If using GPU, try converting large sparse matrices directly on the GPU
             if has_gpu and use_gpu and data_size < cp.cuda.Device().mem_info[0] * 0.3:
                 try:
                     import cupyx.scipy.sparse as cusparse
@@ -522,15 +681,20 @@ def cellchat_minimal_analysis_optimized(
         if len(cell_types) < 2:
             raise ValueError(f"Only {len(cell_types)} cell type found. At least 2 required.")
         
-        # Data normalization for both CPU and GPU
-      #  data_use_cpu = X / np.max(X).astype(np.float64)
-        data_use_cpu = X.astype(np.float64)
+        # CPU data normalization — R CellChat: data.use <- data / max(data.signaling)
+        # Uses the same sig_max as cellchat_analysis (preprocess_data
+        # already stores the max of the LR-genes matrix in adata_filtered.uns['cellchat_sig_max'])
+        sig_max = adata_filtered.uns.get('cellchat_sig_max', None)
+        if sig_max is None:
+            sig_max = float(np.asarray(X).max())  # fallback
+            logger.warning(f"cellchat_sig_max not in uns; using local X max = {sig_max:.6f}")
+        data_use_cpu = X.astype(np.float64) / np.float64(sig_max)
         
         if has_gpu and use_gpu:
-            # GPU version
+            # GPU version — share sig_max (cp.max(X) on LR-restricted X can differ from the
+            # full-signaling max, so use the same value as CPU)
             X_gpu = cp.array(X, dtype=gpu_dtype)
-            max_val_gpu = cp.max(X_gpu).astype(gpu_dtype)
-            data_use_gpu = X_gpu / max_val_gpu
+            data_use_gpu = X_gpu / gpu_dtype(sig_max)
             
             # Validation
             if validate_gpu_results:
@@ -547,12 +711,12 @@ def cellchat_minimal_analysis_optimized(
             else:
                 data_use = data_use_gpu
         else:
-            # CPU version only
+            # CPU only
             data_use = data_use_cpu.copy()
         
         nC = data_use.shape[0] if isinstance(data_use, np.ndarray) else data_use.shape[0]
         
-        # Release original data for memory optimization
+        # Free the original data for memory optimization
         if optimize_memory:
             del X
             gc.collect()
@@ -561,7 +725,7 @@ def cellchat_minimal_analysis_optimized(
                     del X_gpu
                 cp.get_default_memory_pool().free_all_blocks()
         
-        # Define mean function
+        # Define the mean function
         if type_mean == "triMean":
             # GPU-compatible trimean
             def FunMean_gpu(x):
@@ -589,7 +753,7 @@ def cellchat_minimal_analysis_optimized(
             from scipy.stats import trim_mean
             def FunMean(x):
                 return trim_mean(x, proportiontocut=trim)
-            # GPU version can be defined similarly
+            # A GPU version could be defined similarly
         elif type_mean == "median":
             def FunMean(x):
                 return np.median(x)
@@ -597,8 +761,8 @@ def cellchat_minimal_analysis_optimized(
             def FunMean(x):
                 return np.mean(x)
         
-        # Calculate average expression per cell type (optimized)
-        # Pre-compute cell indices to avoid repeated lookups
+        # Compute mean expression per cell type (optimized)
+        # Precompute cell indices to avoid repeated lookups
         cell_counts = {}
         cell_type_indices = {}
         for cell_type in cell_types:
@@ -611,10 +775,10 @@ def cellchat_minimal_analysis_optimized(
     #    if len(cell_types) < 2:
     #        raise ValueError(f"Less than 2 cell types have at least {min_cells} cells.")
         
-        # GPU-compatible average expression calculation
+        # GPU-compatible mean expression computation
         data_use_avg_dict = {}
         
-        # Efficient average expression calculation when using GPU
+        # Efficient mean expression computation when using GPU
         if has_gpu and use_gpu and cp is not None:
             for cell_type in cell_types:
                 indices = cell_type_indices[cell_type]
@@ -652,11 +816,11 @@ def cellchat_minimal_analysis_optimized(
                 else:
                     data_use_avg_dict[cell_type] = cp.asnumpy(avg_expr)
         else:
-            # CPU version calculation (optimized)
+            # CPU computation (optimized)
             for cell_type in cell_types:
                 indices = cell_type_indices[cell_type]
                 
-                # Split processing for large datasets
+                # Chunk processing for large datasets
                 if optimize_memory and data_use_cpu.shape[1] > 10000:
                     gene_chunk_size = 1000
                     n_genes = data_use_cpu.shape[1]
@@ -675,19 +839,19 @@ def cellchat_minimal_analysis_optimized(
         # Convert to DataFrame
         data_use_avg_df = pd.DataFrame(data_use_avg_dict, index=adata_filtered.var_names)
         
-        # Gene name to index mapping
+        # Mapping from gene name to index
         gene_to_index = {gene: i for i, gene in enumerate(adata_filtered.var_names)}
         
-        # Calculate ligand-receptor expression levels - using original function
+        # Compute ligand/receptor expression levels - using original functions
         dataLavg = computeExpr_LR(resource['ligand'].values, data_use_avg_df, complex_input)
         dataRavg = computeExpr_LR(resource['receptor'].values, data_use_avg_df, complex_input)
         
-        # Calculate co-receptors - using original function
+        # Compute co-receptor - using original functions
         dataRavg_co_A_receptor = computeExpr_coreceptor(cofactor_input, data_use_avg_df, resource, "A")
         dataRavg_co_I_receptor = computeExpr_coreceptor(cofactor_input, data_use_avg_df, resource, "I")
         dataRavg = dataRavg * dataRavg_co_A_receptor / dataRavg_co_I_receptor
         
-        # When population size effect is enabled - same calculation as original
+        # When population size effect is enabled - same computation as original
         if population_size:
             cell_proportions = np.array([np.sum(cell_labels == ct) for ct in cell_types]) / nC
             dataLavg2 = np.tile(cell_proportions, (len(resource), 1))
@@ -700,7 +864,7 @@ def cellchat_minimal_analysis_optimized(
         index_agonist = np.where(resource['agonist'].notna() & (resource['agonist'] != ""))[0] if 'agonist' in resource.columns else []
         index_antagonist = np.where(resource['antagonist'].notna() & (resource['antagonist'] != ""))[0] if 'antagonist' in resource.columns else []
         
-        # Prepare permutation data - GPU compatible
+        # Prepare permutation data - GPU-compatible
         permutation = np.zeros((nC, nboot), dtype=np.int32)
         
         # Original implementation: simple NumPy permutation
@@ -714,13 +878,13 @@ def cellchat_minimal_analysis_optimized(
             for i in range(nboot):
                 permutation[:, i] = np.random.permutation(nC)
         
-        # Pre-compute gene expression - GPU compatible
+        # Precompute gene expression - GPU-compatible
         if nboot > 0:
-            # Select appropriate function based on GPU availability
+            # Select the appropriate function depending on GPU availability
             if has_gpu and use_gpu:
                 try:
                     all_gene_expr = precompute_gene_expressions_gpu(
-                        data_use_cpu,  # Always pass CPU data
+                        data_use_cpu,  # always pass CPU data
                         cell_labels, 
                         permutation, 
                         cell_types, 
@@ -731,7 +895,7 @@ def cellchat_minimal_analysis_optimized(
                     )
                     
                     if validate_gpu_results:
-                        # Compare and validate with CPU calculation on a portion of samples
+                        # Validate against CPU computation on a subset of samples
                         sample_size = min(5, nboot)
                         cpu_result = precompute_gene_expressions(
                             data_use_cpu,
@@ -779,20 +943,20 @@ def cellchat_minimal_analysis_optimized(
                     n_jobs
                 )
         
-            # Release memory for optimization
+            # Free memory for optimization
             if optimize_memory:
-                # Error fix: confirm cp is not None
+                # Fix: check that cp is not None
                 if has_gpu and use_gpu and cp is not None and isinstance(data_use, cp.ndarray):
                     del data_use
                     cp.get_default_memory_pool().free_all_blocks()
                 else:
-                    # When cp is None or data_use is not cp.ndarray
+                    # If cp is None or data_use is not a cp.ndarray
                     if 'data_use' in locals():
                         del data_use
-                # Keep data_use_cpu if still needed for other calculations
+                # Keep data_use_cpu if still needed elsewhere
                 gc.collect()
         
-        # Pre-compute complex mapping - optimization that doesn't affect results
+        # Precompute complex mapping - optimization that doesn't affect the result
         complex_mapping = {}
         if not complex_input.empty:
             for complex_name in complex_input.index:
@@ -809,7 +973,7 @@ def cellchat_minimal_analysis_optimized(
         Prob = np.zeros((numCluster, numCluster, nLR))
         Pval = np.zeros((numCluster, numCluster, nLR))
         
-        # Pre-compute ligand-receptor gene indices - optimization that doesn't affect results
+        # Precompute ligand/receptor gene indices - optimization that doesn't affect the result
         ligand_indices = []
         receptor_indices = []
         
@@ -817,7 +981,7 @@ def cellchat_minimal_analysis_optimized(
             ligand = resource['ligand'].iloc[i]
             receptor = resource['receptor'].iloc[i]
             
-            # Determine if single gene or complex
+            # Determine whether it's a single gene or a complex
             if isinstance(ligand, str) and ligand in gene_to_index:
                 ligand_indices.append((i, [gene_to_index[ligand]], False))
             elif isinstance(ligand, str) and ligand in complex_mapping:
@@ -832,19 +996,19 @@ def cellchat_minimal_analysis_optimized(
             else:
                 receptor_indices.append((i, [], None))
         
-        # Process each LR pair - GPU optimized
+        # Process each LR pair - GPU-optimized
         for i in range(nLR):
-            # Calculate interaction probability using Hill function - GPU or CPU
+            # Compute interaction probability via the Hill function - GPU or CPU
             if has_gpu and use_gpu:
                 try:
                     # GPU implementation
                     dataLavg_gpu = cp.array(dataLavg[i, :], dtype=gpu_dtype)
                     dataRavg_gpu = cp.array(dataRavg[i, :], dtype=gpu_dtype)
                     
-                    # Call GPU Hill function
+                    # Call the GPU Hill function
                     P1_gpu = compute_hill_outer_gpu(dataLavg_gpu, dataRavg_gpu, k, n, dtype=gpu_dtype)
                     
-                    # Compare and validate with CPU results (optional)
+                    # Validate against CPU result (optional)
                     if validate_gpu_results:
                         P1_cpu = compute_hill_outer(dataLavg[i, :], dataRavg[i, :], k, n)
                         P1_gpu_cpu = cp.asnumpy(P1_gpu)
@@ -858,9 +1022,9 @@ def cellchat_minimal_analysis_optimized(
                     else:
                         P1 = cp.asnumpy(P1_gpu)
                     
-                    # Release memory
+                    # Free memory
                     del dataLavg_gpu, dataRavg_gpu, P1_gpu
-                    if i % 50 == 0:  # Periodically release memory
+                    if i % 50 == 0:  # periodic memory cleanup
                         cp.get_default_memory_pool().free_all_blocks()
                 except Exception as e:
                     logger.warning(f"GPU Hill function failed: {str(e)}. Using CPU.")
@@ -869,59 +1033,59 @@ def cellchat_minimal_analysis_optimized(
                 # CPU implementation
                 P1 = compute_hill_outer(dataLavg[i, :], dataRavg[i, :], k, n)
             
-            # Agonist effect - using original function
+            # Agonist effect - using original functions
             P2 = np.ones((numCluster, numCluster))
             if i in index_agonist:
                 data_agonist = computeExpr_agonist(data_use_avg_df, resource, cofactor_input, i, k, n)
                 P2 = np.outer(data_agonist, data_agonist)
             
-            # Antagonist effect - using original function
+            # Antagonist effect - using original functions
             P3 = np.ones((numCluster, numCluster))
             if i in index_antagonist:
                 data_antagonist = computeExpr_antagonist(data_use_avg_df, resource, cofactor_input, i, k, n)
                 P3 = np.outer(data_antagonist, data_antagonist)
             
-            # Population size effect - same calculation as original
+            # Population size effect - same computation as original
             P4 = np.ones((numCluster, numCluster))
             if population_size:
                 P4 = np.outer(dataLavg2[i, :], dataRavg2[i, :])
             
-            # Final probability - same calculation as original
+            # Final probability - same computation as original
             Pnull = P1 * P2 * P3 * P4
             Prob[:, :, i] = Pnull
             
-            # Skip p-value calculation if no interaction
+            # Skip p-value computation if there is no interaction
             if np.sum(Pnull) == 0 or nboot == 0:
                 Pval[:, :, i] = 1
                 continue
             
             Pnull_vec = Pnull.flatten()
             
-            # Get ligand-receptor information
+            # Get ligand/receptor information
             ligand_info = ligand_indices[i]
             receptor_info = receptor_indices[i]
             
-            # Skip if expression cannot be retrieved
+            # Skip if expression cannot be obtained
             if ligand_info[2] is None or receptor_info[2] is None:
                 Pval[:, :, i] = 1
                 continue
             
-            # Initialize bootstrap probability
+            # Initialize bootstrap probabilities
             Pboot = np.zeros((numCluster * numCluster, nboot))
             
             # Adjust batch size for memory efficiency
-            batch_size = min(20, nboot)
-
-            # Compute efficiently with parallel processing
+            batch_size = min(20, nboot)  
+            
+            # Compute efficiently via parallel processing
             n_jobs_effective = min(n_jobs, os.cpu_count() or 1, nboot)
-
+            
             # Control GPU usage
             use_gpu_for_batches = has_gpu and use_gpu
-
-            # Batch processing
+            
+            # Per-batch processing
             from joblib import Parallel, delayed
-
-            # Define batch function for permutation calculation
+            
+            # Define the permutation batch computation function
             def compute_permutation_batch(batch_indices, ligand_info, receptor_info,
                                          numCluster, n, k, population_size, cell_labels,
                                          permutation, cell_types, nC, use_gpu_compute=False):
@@ -930,7 +1094,7 @@ def cellchat_minimal_analysis_optimized(
                 for idx, j in enumerate(batch_indices):
                     # Get ligand expression
                     lr_i, ligand_gene_indices, is_ligand_complex = ligand_info
-
+                    
                     if not is_ligand_complex:
                         # Single gene
                         if ligand_gene_indices:
@@ -939,18 +1103,18 @@ def cellchat_minimal_analysis_optimized(
                         else:
                             dataLavgB = np.zeros((1, numCluster))
                     else:
-                        # Complex - geometric mean calculation
+                        # Complex - geometric mean computation
                         expr_values = np.array([all_gene_expr[idx, :, j] for idx in ligand_gene_indices])
                         if len(expr_values) > 0:
-                            # Log transform, calculate mean, inverse transform
+                            # Log transform, compute mean, inverse transform
                             log_values = np.log(expr_values + 1e-10)
                             dataLavgB = np.exp(np.mean(log_values, axis=0)).reshape(1, -1)
                         else:
                             dataLavgB = np.zeros((1, numCluster))
-
+                    
                     # Get receptor expression
                     lr_i, receptor_gene_indices, is_receptor_complex = receptor_info
-
+                    
                     if not is_receptor_complex:
                         if receptor_gene_indices:
                             receptor_idx = receptor_gene_indices[0]
@@ -964,38 +1128,38 @@ def cellchat_minimal_analysis_optimized(
                             dataRavgB = np.exp(np.mean(log_values, axis=0)).reshape(1, -1)
                         else:
                             dataRavgB = np.zeros((1, numCluster))
-
-                    # Calculate interaction probability - GPU option
+                    
+                    # Compute interaction probability - optional GPU use
                     if use_gpu_compute and has_gpu:
                         try:
                             dataLavgB_gpu = cp.array(dataLavgB[0, :], dtype=gpu_dtype)
                             dataRavgB_gpu = cp.array(dataRavgB[0, :], dtype=gpu_dtype)
-
-                            # GPU calculation
+                            
+                            # GPU computation
                             dataLRB_gpu = cp.outer(dataLavgB_gpu, dataRavgB_gpu)
                             P1_boot_gpu = dataLRB_gpu**n / (k**n + dataLRB_gpu**n)
-
-                            # Transfer back to CPU
+                            
+                            # Move back to CPU
                             P1_boot = cp.asnumpy(P1_boot_gpu)
-
+                            
                             # Cleanup
                             del dataLavgB_gpu, dataRavgB_gpu, dataLRB_gpu, P1_boot_gpu
                             # Free memory
                             if idx % 10 == 0:
                                 cp.get_default_memory_pool().free_all_blocks()
                         except Exception as e:
-                            # Fallback to CPU on error
+                            # Fall back to CPU on error
                             dataLRB = np.outer(dataLavgB[0, :], dataRavgB[0, :])
                             P1_boot = dataLRB**n / (k**n + dataLRB**n)
                     else:
-                        # CPU calculation
+                        # CPU computation
                         dataLRB = np.outer(dataLavgB[0, :], dataRavgB[0, :])
                         P1_boot = dataLRB**n / (k**n + dataLRB**n)
-
+                    
                     # Simplified approach for permutation (same as original)
                     P2_boot = np.ones((numCluster, numCluster))
                     P3_boot = np.ones((numCluster, numCluster))
-
+                    
                     # Population size effect
                     P4_boot = np.ones((numCluster, numCluster))
                     if population_size:
@@ -1006,20 +1170,20 @@ def cellchat_minimal_analysis_optimized(
                     # Final probability
                     Pboot_result = P1_boot * P2_boot * P3_boot * P4_boot
                     batch_results[:, idx] = Pboot_result.flatten()
-
+                
                 return batch_results
-
+            
             # Execute batch processing
             for b_start in range(0, nboot, batch_size):
                 b_end = min(b_start + batch_size, nboot)
                 batch_indices = list(range(b_start, b_end))
-
+                
                 if n_jobs_effective > 1 and len(batch_indices) > 1:
-                    # Parallel processing - pass GPU usage flag to each worker
+                    # Parallel processing - pass the GPU-use flag to each worker
                     batch_results_list = Parallel(n_jobs=n_jobs_effective, backend="loky")(
                         delayed(compute_permutation_batch)(
-                            [j],
-                            ligand_info,
+                            [j], 
+                            ligand_info, 
                             receptor_info,
                             numCluster,
                             n,
@@ -1029,17 +1193,17 @@ def cellchat_minimal_analysis_optimized(
                             permutation,
                             cell_types,
                             nC,
-                            use_gpu_compute=use_gpu_for_batches and (j % 5 == 0)  # Use GPU every 5 batches
+                            use_gpu_compute=use_gpu_for_batches and (j % 5 == 0)  # use GPU every 5 batches
                         ) for j in batch_indices
                     )
                     # Combine results
                     for j_idx, j in enumerate(batch_indices):
                         Pboot[:, j] = batch_results_list[j_idx][:, 0]
                 else:
-                    # Single thread processing
+                    # Single-threaded processing
                     batch_results = compute_permutation_batch(
-                        batch_indices,
-                        ligand_info,
+                        batch_indices, 
+                        ligand_info, 
                         receptor_info,
                         numCluster,
                         n,
@@ -1053,35 +1217,35 @@ def cellchat_minimal_analysis_optimized(
                     )
                     for j_idx, j in enumerate(batch_indices):
                         Pboot[:, j] = batch_results[:, j_idx]
-
+                
                 # Free GPU memory
                 if has_gpu and use_gpu and b_start % 100 == 0:
                     cp.get_default_memory_pool().free_all_blocks()
-
-            # Calculate p-values - GPU compatible
+            
+            # Compute p-value - GPU-compatible
             if has_gpu and use_gpu:
                 try:
-                    # GPU calculation
+                    # GPU computation
                     Pnull_vec_gpu = cp.array(Pnull_vec, dtype=gpu_dtype)
                     Pboot_gpu = cp.array(Pboot, dtype=gpu_dtype)
-
-                    # Count values exceeding threshold
+                    
+                    # Count values exceeding the threshold
                     nReject_gpu = cp.sum(Pboot_gpu > cp.expand_dims(Pnull_vec_gpu, 1), axis=1)
                     p_gpu = nReject_gpu / nboot
-
+                    
                     # Transfer to CPU
                     p = cp.asnumpy(p_gpu)
-
+                    
                     # Validation
                     if validate_gpu_results:
                         nReject_cpu = np.sum(Pboot > (np.expand_dims(Pnull_vec, 1) + 1.49e-8), axis=1)
                         p_cpu = nReject_cpu / nboot
-
+                        
                         max_diff = np.max(np.abs(p_cpu - p))
                         if max_diff > 1e-5:
                             logger.warning(f"GPU and CPU p-values differ: {max_diff}. Using CPU.")
                             p = p_cpu
-
+                    
                     # Free memory
                     del Pnull_vec_gpu, Pboot_gpu, nReject_gpu, p_gpu
                     if i % 50 == 0:
@@ -1091,7 +1255,7 @@ def cellchat_minimal_analysis_optimized(
                     nReject = np.sum(Pboot > np.expand_dims(Pnull_vec, 1), axis=1)
                     p = nReject / nboot
             else:
-                # CPU calculation
+                # CPU computation
                 nReject = np.sum(Pboot > np.expand_dims(Pnull_vec, 1), axis=1)
                 p = nReject / nboot
             
@@ -1099,8 +1263,8 @@ def cellchat_minimal_analysis_optimized(
         
         # Set p-value to 1 where probability is 0
         Pval[Prob == 0] = 1
-
-        # Apply p-value filtering if enabled
+        
+        # Apply if p-value filtering is enabled
 
         if apply_pval_filter:
             if r_patcher:
@@ -1111,7 +1275,9 @@ def cellchat_minimal_analysis_optimized(
 
         # Filter out communication for cell types with few cells
         cell_counts = {ct: np.sum(cell_labels == ct) for ct in cell_types}
-        cell_excludes = [ct for ct, count in cell_counts.items() if count <= min_cells]
+        # Item E: R CellChat::filterCommunication uses '<' (strict), not '<='.
+        # A cluster with exactly min_cells cells is KEPT in R.
+        cell_excludes = [ct for ct, count in cell_counts.items() if count < min_cells]
 
         if cell_excludes:
             print(f"The cell-cell communication related with the following cell groups are excluded due to the few number of cells: {cell_excludes}")
@@ -1129,19 +1295,19 @@ def cellchat_minimal_analysis_optimized(
         
         # Set dimension names
         dimnames = [list(cell_types), list(cell_types), list(resource.index)]
-
-        # Calculate pathway-level communication probability
-        netP = computeCommunProbPathway({"prob": Prob, "pval": Pval}, resource,
+        
+        # Compute communication probability at the pathway level
+        netP = computeCommunProbPathway({"prob": Prob, "pval": Pval}, resource, 
                                        thresh=trim_threshold, apply_pval_filter=apply_pval_filter)
-
-        # Calculate aggregate network
-        net_summary = aggregateCell_Cell_Communication({"prob": Prob, "pval": Pval},
-                                                     cell_types, pval_threshold=0.05,
+        
+        # Compute the aggregated network
+        net_summary = aggregateCell_Cell_Communication({"prob": Prob, "pval": Pval}, 
+                                                     cell_types, pval_threshold=0.05, 
                                                      apply_pval_filter=apply_pval_filter)
         
         logger.info("CellChat minimal analysis completed")
-
-        # Prepare results dataframe
+        
+        # Prepare the results DataFrame
         results_data = {
             'source': [],
             'target': [],
@@ -1165,12 +1331,12 @@ def cellchat_minimal_analysis_optimized(
                         results_data['pval'].append(Pval[i, j, k])
         
         results_df = pd.DataFrame(results_data)
-
-        # Final GPU memory release
+        
+        # Final GPU memory cleanup
         if has_gpu and use_gpu:
             cp.get_default_memory_pool().free_all_blocks()
-
-        # Return minimal structure needed for visualization
+        
+        # Return the minimal structure needed for visualization
         return {
             'adata': adata_filtered,
             'results': results_df,
@@ -1178,11 +1344,11 @@ def cellchat_minimal_analysis_optimized(
                 "prob": Prob,
                 "pval": Pval,
                 "dimnames": dimnames,
-                "centr": None  # Centrality not computed (not needed for visualization)
+                "centr": None  # centrality is not computed (not needed for visualization)
             },
             'netP': netP,
             'network': net_summary,
-            'groupby': groupby
+            'groupby': groupby 
         }
     
     except Exception as e:
@@ -1191,11 +1357,11 @@ def cellchat_minimal_analysis_optimized(
         print(traceback.format_exc())
         logger.error(f"Error in minimal CellChat analysis: {str(e)}")
         logger.error(traceback.format_exc())
-
-        # Release GPU memory even on error
+        
+        # Free GPU memory on error too
         if has_gpu and use_gpu:
             cp.get_default_memory_pool().free_all_blocks()
-
+            
         return {'error': str(e), 'traceback': traceback.format_exc()}
 
 
@@ -1204,9 +1370,7 @@ def cellchat_minimal_analysis_optimized(
 if "cellchat_temp_dir" not in st.session_state:
     st.session_state.cellchat_temp_dir = True
     cellchat_temp_dir = "temp/" + str(round(time.time()))
-    if not os.path.exists('temp'):
-        os.mkdir('temp')
-    os.mkdir(cellchat_temp_dir)
+    os.makedirs(cellchat_temp_dir, exist_ok=True)
     st.session_state.cellchat_temp_dir = cellchat_temp_dir
 else:
     cellchat_temp_dir = st.session_state.cellchat_temp_dir
@@ -1266,13 +1430,13 @@ def determine_optimal_batch_size(n_perms, n_jobs):
     # Ensure batch size is at least 1
 #    batch_size = max(1, batch_size)
 
-    # Basic approach: divide n_perms into 5-10 batches
-    # Here we divide by 8 to get the number of batches
+    # Basic policy: first split n_perms into roughly 5-10 batches
+    # here, divide by 8 to get the number of batches
     batch_size = n_perms // 8
-
-    # Additionally, use n_jobs as reference to avoid extremely small or large batches
-    # Example: if batch size is smaller than n_jobs * 2, set it to n_jobs * 2
-    # (Balance for easier job distribution)
+    
+    # Also refer to n_jobs to avoid extremely small or large batches
+    # e.g., if batch size is smaller than n_jobs * 2, align it to n_jobs * 2
+    # (a balance that's easy to distribute across jobs)
     batch_size = max(batch_size, n_jobs * 2)
     
     return max(1, batch_size)    
@@ -1321,18 +1485,20 @@ def calculate_actual_diff(result1, result2, cell_types):
         else:
             cells2 = []
         
-        # Use intersection of cell types to avoid index errors
-        common_cells = [ct for ct in cell_types if ct in cells1 and ct in cells2]
-        
+        # Use UNION of cell types (matches R notebook's merge(..., all=TRUE) with NA->0).
+        # The previous intersection-only behavior dropped (source,target) pairs whenever
+        # one side lacked that cell type, biasing the comparison.
+        union_cells = [ct for ct in cell_types if ct in cells1 or ct in cells2]
+        common_cells = union_cells  # rename for downstream code, kept variable name
+
         # Print debug info
         print(f"Cell types from input: {cell_types}")
         print(f"Cell types from result1: {cells1}")
         print(f"Cell types from result2: {cells2}")
-        print(f"Common cell types: {common_cells}")
-        
+        print(f"Union (used) cell types: {common_cells}")
+
         if not common_cells:
-            st.warning("No common cell types found between the two results!")
-            # Use all provided cell types as fallback
+            st.warning("No cell types from input found in either result!")
             common_cells = cell_types
         
         # For each pathway, get probability differences
@@ -1419,31 +1585,31 @@ def calculate_actual_diff(result1, result2, cell_types):
 
 def calculate_p_values_vectorized(actual_diff, perm_results):
     """
-    Optimized version for calculating p-values using matrix operations (guarantees same results as original function)
-
+    Optimized version that computes p-values using matrix operations (guarantees the same results as the original function)
+    
     Parameters
     ----------
     actual_diff : dict
         Dictionary containing actual differences
     perm_results : list
-        List of permutation results
-
+        List of permutation result dictionaries
+        
     Returns
     -------
     dict
-        Dictionary containing p-values for probability and weight
+        Dictionary containing p-values for probability and weight differences
     """
-    # Preparation: get number of permutations
+    # Setup: get the number of permutations
     n_perms = len(perm_results)
     if n_perms == 0:
-        return {'p_values_prob': actual_diff['prob_diff'].copy(),
+        return {'p_values_prob': actual_diff['prob_diff'].copy(), 
                 'p_values_weight': actual_diff['weight_diff'].copy()}
-
-    # Calculate p-values for probability difference
+    
+    # Compute p-values for probability differences
     prob_p_values = actual_diff['prob_diff'].copy()
     weight_p_values = actual_diff['weight_diff'].copy()
-
-    # Initialize counting dictionaries (same as original function)
+    
+    # Initialize dictionaries for counting (same as the original function)
     prob_counts = {}
     for _, row in prob_p_values.iterrows():
         key = (row['source'], row['target'], row['pathway'])
@@ -1451,7 +1617,7 @@ def calculate_p_values_vectorized(actual_diff, perm_results):
             'greater_equal': 0,
             'less_equal': 0
         }
-
+    
     weight_counts = {}
     for _, row in weight_p_values.iterrows():
         key = (row['source'], row['target'])
@@ -1459,16 +1625,16 @@ def calculate_p_values_vectorized(actual_diff, perm_results):
             'greater_equal': 0,
             'less_equal': 0
         }
-
-    # Count permutation results (accelerated with matrix operations)
+    
+    # Count permutation results (sped up via matrix operations)
     # 1. Collect permutation values for each key
     prob_keys = list(prob_counts.keys())
     weight_keys = list(weight_counts.keys())
-
-    # Extract values from permutation results and convert to matrix format
+    
+    # Extract values from permutation results and convert to matrix form
     prob_perm_values = {key: np.zeros(n_perms) for key in prob_keys}
     weight_perm_values = {key: np.zeros(n_perms) for key in weight_keys}
-
+    
     # Extract values from each permutation result
     for p_idx, perm_result in enumerate(perm_results):
         # Probability difference
@@ -1476,63 +1642,63 @@ def calculate_p_values_vectorized(actual_diff, perm_results):
             key = (row['source'], row['target'], row['pathway'])
             if key in prob_perm_values:
                 prob_perm_values[key][p_idx] = row['actual_prob_diff']
-
+        
         # Weight difference
         for _, row in perm_result['weight_diff'].iterrows():
             key = (row['source'], row['target'])
             if key in weight_perm_values:
                 weight_perm_values[key][p_idx] = row['actual_weight_diff']
-
-    # 2. Count permutation values meeting condition for each key (matrix operation)
+ 
+    # 2. For each key, count permutation values meeting the condition (matrix operations)
     for key in prob_keys:
         perm_values = prob_perm_values[key]
-        # Get actual difference value
-        actual_diff_val = next((row['actual_prob_diff'] for _, row in prob_p_values.iterrows()
+        # Get the actual difference value
+        actual_diff_val = next((row['actual_prob_diff'] for _, row in prob_p_values.iterrows() 
                             if (row['source'], row['target'], row['pathway']) == key), 0)
-
-        # Changed to compare with actual difference value
+        
+        # Changed to compare against the actual difference value
         if actual_diff_val >= 0:
             prob_counts[key]['greater_equal'] = np.sum(perm_values >= actual_diff_val)
         else:
             prob_counts[key]['less_equal'] = np.sum(perm_values <= actual_diff_val)
-
-    # Apply same modification for weight differences
+    
+    # Apply the same fix for weight differences
     for key in weight_keys:
         perm_values = weight_perm_values[key]
-        actual_diff_val = next((row['actual_weight_diff'] for _, row in weight_p_values.iterrows()
+        actual_diff_val = next((row['actual_weight_diff'] for _, row in weight_p_values.iterrows() 
                             if (row['source'], row['target']) == key), 0)
-
+        
         if actual_diff_val >= 0:
             weight_counts[key]['greater_equal'] = np.sum(perm_values >= actual_diff_val)
         else:
             weight_counts[key]['less_equal'] = np.sum(perm_values <= actual_diff_val)
-
-
-    # 3. Calculate p-values (exactly same logic as original function)
-    # P-values for probability
+    
+    
+    # 3. Compute p-values (logic identical to the original function)
+    # p-value for probability
     for i, row in prob_p_values.iterrows():
         key = (row['source'], row['target'], row['pathway'])
         actual_diff_val = row['actual_prob_diff']
-
+        
         if actual_diff_val >= 0:
             p_val = prob_counts[key]['greater_equal'] / n_perms
         else:
             p_val = prob_counts[key]['less_equal'] / n_perms
-
+        
         prob_p_values.at[i, 'p_value_prob'] = p_val
-
-    # P-values for weight
+    
+    # p-value for weight
     for i, row in weight_p_values.iterrows():
         key = (row['source'], row['target'])
         actual_diff_val = row['actual_weight_diff']
-
+        
         if actual_diff_val >= 0:
             p_val = weight_counts[key]['greater_equal'] / n_perms
         else:
             p_val = weight_counts[key]['less_equal'] / n_perms
-
+        
         weight_p_values.at[i, 'p_value_weight'] = p_val
-
+    
     return {
         'p_values_prob': prob_p_values,
         'p_values_weight': weight_p_values
@@ -1648,12 +1814,12 @@ def adjust_p_values(p_values):
     print("p_values keys:", p_values.keys())
     print("p_values_prob shape:", p_values['p_values_prob'].shape)
     print("p_values_prob head:", p_values['p_values_prob'].head())
-    # Add error handling
+    # Added error handling
     if 'p_value_prob' in p_values['p_values_prob'].columns:
         print("p_value_prob unique values:", p_values['p_values_prob']['p_value_prob'].unique())
     else:
         print("Warning: p_value_prob column not found. Available columns:", p_values['p_values_prob'].columns.tolist())
-        # Create with default values if p_value_prob column does not exist
+        # If the p_value_prob column does not exist, create it with a default value
         p_values['p_values_prob']['p_value_prob'] = 1.0
 
     # Adjust probability p-values
@@ -1676,8 +1842,8 @@ def adjust_p_values(p_values):
     
     # Do the same for weight p-values
     weight_adjusted = p_values['p_values_weight'].copy()
-
-    # Add error handling: if p_value_weight column does not exist
+    
+    # Added error handling: in case the p_value_weight column does not exist
     if 'p_value_weight' not in weight_adjusted.columns:
         print("Warning: p_value_weight column not found. Creating with default values.")
         weight_adjusted['p_value_weight'] = 1.0
@@ -1761,8 +1927,54 @@ def filter_significant_results(p_values_adjusted, threshold=0.05):
         'weight': significant_weight
     }
 
-def create_refined_heatmap(data, diff_var, p_value_var, title=None, adj_p_value_var=None, use_adjusted_p=False, 
-                          n_perm=1000, is_pathway=False, cell_types=None, cell_order=None, reverse_diff=False):
+# Colormap categories for heatmap color selection
+COLORMAP_CATEGORIES = {
+    'Sequential': [
+        'viridis', 'plasma', 'inferno', 'magma', 'cividis',
+        'Greys', 'Purples', 'Blues', 'Greens', 'Oranges', 'Reds',
+        'YlOrBr', 'YlOrRd', 'OrRd', 'PuRd', 'RdPu', 'BuPu',
+        'GnBu', 'PuBu', 'YlGnBu', 'PuBuGn', 'BuGn', 'YlGn'
+    ],
+    'Seaborn': [
+        'rocket', 'mako', 'flare', 'crest', 'vlag', 'icefire'
+    ],
+    'Diverging': [
+        'PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy', 'RdBu', 'RdYlBu',
+        'RdYlGn', 'Spectral', 'coolwarm', 'bwr', 'seismic'
+    ],
+    'Miscellaneous': [
+        'ocean', 'gist_earth', 'terrain', 'gnuplot', 'gnuplot2',
+        'CMRmap', 'cubehelix', 'brg', 'rainbow', 'jet', 'turbo',
+        'nipy_spectral'
+    ]
+}
+
+def create_custom_cmap(colors, name='custom'):
+    """Create a custom colormap from a list of 2 or 3 colors."""
+    if len(colors) == 2:
+        return mcolors.LinearSegmentedColormap.from_list(name, colors, N=256)
+    elif len(colors) == 3:
+        return mcolors.LinearSegmentedColormap.from_list(name, colors, N=256)
+    return mcolors.LinearSegmentedColormap.from_list(name, colors, N=256)
+
+def show_colormap(cmap_name):
+    """Display a colormap preview."""
+    gradient = np.linspace(0, 1, 256)
+    gradient = np.vstack((gradient, gradient))
+    fig, ax = plt.subplots(figsize=(10, 1))
+    if isinstance(cmap_name, str):
+        ax.imshow(gradient, aspect='auto', cmap=plt.get_cmap(cmap_name))
+    else:
+        ax.imshow(gradient, aspect='auto', cmap=cmap_name)
+    ax.set_axis_off()
+    st.pyplot(fig)
+    plt.close(fig)
+
+def create_refined_heatmap(data, diff_var, p_value_var, title=None, adj_p_value_var=None, use_adjusted_p=False,
+                          n_perm=1000, is_pathway=False, cell_types=None, cell_order=None, reverse_diff=False,
+                          cmap_name=None, figsize=(10, 9), font_size=12,
+                          dot_color='black', dot_alpha=1.0, dot_edge_color='black', dot_edge_width=0.1,
+                          max_dot_size=20, annot=False, linewidths=0.5, linecolor='white'):
     """
     Create a refined heatmap showing differences and p-values with improved visualization
     
@@ -1885,18 +2097,25 @@ def create_refined_heatmap(data, diff_var, p_value_var, title=None, adj_p_value_
         pivot_pvals = pivot_pvals.reindex(index=valid_ordered_cells, columns=valid_ordered_cells)
     
     # Set up the figure with additional bottom space for legend
-    fig, ax = plt.subplots(figsize=(10, 9))  # Increased height to accommodate legend
-    
+    fig, ax = plt.subplots(figsize=figsize)
+
     # Calculate max absolute value for symmetric color scale
     vmax = np.max(np.abs(pivot_data.values))
     vmin = -vmax
-    
-    # Define custom colormap: teal for negative, white for zero, red for positive
-    cmap = sns.diverging_palette(200, 10, s=99, l=55, sep=10, as_cmap=True)
-    
+
+    # Define colormap: use provided cmap_name or default diverging palette
+    if cmap_name is not None:
+        if isinstance(cmap_name, str):
+            cmap = plt.get_cmap(cmap_name)
+        else:
+            # Custom colormap object (e.g., from LinearSegmentedColormap)
+            cmap = cmap_name
+    else:
+        cmap = sns.diverging_palette(200, 10, s=99, l=55, sep=10, as_cmap=True)
+
     # Create the heatmap with light grey background for the grid
     ax.set_facecolor('#f5f5f5')  # Light grey background
-    
+
     # Create the heatmap with a smaller colorbar
     cbar_kws = {
         'label': 'Difference',
@@ -1904,71 +2123,72 @@ def create_refined_heatmap(data, diff_var, p_value_var, title=None, adj_p_value_
         'aspect': 15,      # Lower aspect ratio makes colorbar wider
         'pad': 0.02        # Less space between heatmap and colorbar
     }
-    
+
     # Generate the heatmap
     heatmap = sns.heatmap(
-        pivot_data, 
-        cmap=cmap, 
+        pivot_data,
+        cmap=cmap,
         center=0,
-        vmin=vmin, 
+        vmin=vmin,
         vmax=vmax,
-        annot=False, 
+        annot=annot,
         fmt='.2f',
-        linewidths=0.5,
-        linecolor='white',
+        linewidths=linewidths,
+        linecolor=linecolor,
         ax=ax,
         cbar_kws=cbar_kws
     )
     
     # Base size for dots (to indicate significance)
-    base_size = 20  # Large base size for visibility
-    
+    base_size = max_dot_size  # Use parameter instead of hardcoded value
+
     # Add dots with continuous scaling based on p-values
     for i in range(pivot_data.shape[0]):
         for j in range(pivot_data.shape[1]):
             p_val = pivot_pvals.iloc[i, j]
-            
+
             # Skip if invalid p-value
             if p_val >= 1 or pd.isna(p_val):
                 continue
-            
+
             # Calculate -log10(p) value capped at max_log_p
             log_p_val = min(-np.log10(p_val), max_log_p)
-            
+
             # Continuous scaling from 0 to max_log_p, mapped to size 0.25 to 1.0
             # This ensures the smallest p-value gets the largest dot
             if log_p_val >= 0:
                 # Normalize to range [0, 1] based on max_log_p
                 normalized = log_p_val / max_log_p
-                
+
                 # Scale to range [0.25, 1.0] for dot sizes
                 scaled_size = 0.25 + 0.75 * normalized
-                
+
                 # Calculate final dot size
                 final_size = base_size * scaled_size
-                
-                # Add a black dot to indicate significance
+
+                # Add dot to indicate significance
                 ax.plot(j + 0.5, i + 0.5, 'o', markersize=final_size,
-                        color='black', alpha=1.0)
+                        markerfacecolor=dot_color, markeredgecolor=dot_edge_color,
+                        markeredgewidth=dot_edge_width, alpha=dot_alpha)
     
     # Rotate x-axis labels for better readability
-    plt.xticks(rotation=90, ha='right')
-    
+    plt.xticks(rotation=90, ha='right', fontsize=font_size)
+    plt.yticks(fontsize=font_size)
+
     # Add axis labels
-    ax.set_xlabel('Target Cell Type')
-    ax.set_ylabel('Source Cell Type')
-    
+    ax.set_xlabel('Target Cell Type', fontsize=font_size)
+    ax.set_ylabel('Source Cell Type', fontsize=font_size)
+
     # Add p-value type to title if using adjusted p-values
     if use_adjusted_p:
         title = f"{title} (BH-adjusted p-values)"
     else:
         title = f"{title} (nominal p-values)"
-    
+
     # Set title
-    ax.set_title(title, fontsize=14)
+    ax.set_title(title, fontsize=font_size + 2)
     
     # Create a legend for p-value thresholds
-    from matplotlib.lines import Line2D
     legend_elements = []
     
     # Create legend elements for the p-value thresholds
@@ -1986,7 +2206,8 @@ def create_refined_heatmap(data, diff_var, p_value_var, title=None, adj_p_value_
         legend_size = base_size * scaled_size
         
         legend_elements.append(
-            Line2D([0], [0], marker='o', color='w', markerfacecolor='black',
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=dot_color,
+                   markeredgecolor=dot_edge_color, markeredgewidth=dot_edge_width,
                    markersize=legend_size, label=f'{p}')
         )
     
@@ -2181,29 +2402,94 @@ def display_visualizations(perm_results, cell_types, group1, group2, significanc
                 st.write("No significant weight differences found at this threshold.")
     
     # Tab 3: Weight Heatmap
-
-    # Apply same modifications within the Weight Heatmap tab
     with results_tabs[2]:
         st.header("Weight Difference Heatmap")
 
-        # Checkbox for using BH-adjusted P-values
-        use_adjusted_p_weight = st.checkbox("Use BH-adjusted P-values", value=False, key="use_adjusted_p_weight")
+        # Checkbox for whether to use BH-adjusted p-values
+        use_adjusted_p_weight = st.checkbox("Use BH-adjusted p-values", value=False, key="use_adjusted_p_weight")
 
-        # Set P-value columns to use
+        # Set which p-value column to use
         p_val_col_weight = 'p_value_weight'
         adj_p_val_col_weight = 'p_adj_BH_weight'
 
-        reverse_direction = st.checkbox("Switch control group?", value=False, 
+        reverse_direction = st.checkbox("Switch control group?", value=False,
                                help="Toggle to view Group2 vs Group1 or Group1 vs Group2")
 
-     
+        # --- Heatmap display options ---
+        with st.expander("Heatmap display options", expanded=False):
+            # Colormap selection
+            st.markdown("##### Colormap")
+            w_change_cmap = st.checkbox("Change color map?", key="w_change_cmap")
+            w_cmap_name = None  # Default: use built-in diverging palette
+            if w_change_cmap:
+                w_create_custom = st.checkbox("Create custom color map?", key="w_create_custom")
+                if not w_create_custom:
+                    w_cat_list = list(COLORMAP_CATEGORIES.keys())
+                    w_cmap_cat = st.selectbox("Select colormap category",
+                                             options=w_cat_list,
+                                             index=w_cat_list.index('Diverging'),
+                                             key="w_cmap_cat")
+                    w_cmap_options = COLORMAP_CATEGORIES[w_cmap_cat]
+                    w_default_idx = w_cmap_options.index('bwr') if 'bwr' in w_cmap_options else 0
+                    w_cmap_name = st.selectbox("Select colormap",
+                                              options=w_cmap_options,
+                                              index=w_default_idx,
+                                              key="w_cmap_sel")
+                    w_inv_cmap = st.checkbox("Inverse color map?", key="w_inv_cmap")
+                    if w_inv_cmap:
+                        w_cmap_name = w_cmap_name + "_r"
+                    show_colormap(w_cmap_name)
+                else:
+                    w_min_c = st.color_picker("Min color:", "#0096FF", key="w_min_c")
+                    w_center_c = st.color_picker("Center color:", "#ffffff", key="w_center_c")
+                    w_max_c = st.color_picker("Max color:", "#EE4B2B", key="w_max_c")
+                    w_cmap_name = create_custom_cmap([w_min_c, w_center_c, w_max_c], name="custom_weight")
+                    show_colormap(w_cmap_name)
+
+            # Figure size
+            st.markdown("##### Plot size")
+            w_col_size1, w_col_size2 = st.columns(2)
+            with w_col_size1:
+                w_fig_x = st.number_input("Width:", value=10.0, min_value=4.0, max_value=30.0, step=0.5, key="w_fig_x")
+            with w_col_size2:
+                w_fig_y = st.number_input("Height:", value=9.0, min_value=4.0, max_value=30.0, step=0.5, key="w_fig_y")
+
+            # Font size
+            w_font_size = st.slider("Font size:", min_value=6, max_value=24, value=12, key="w_font_size")
+
+            # Annotation
+            w_annot = st.checkbox("Show values on cells", value=False, key="w_annot")
+
+            # Grid lines
+            st.markdown("##### Grid lines")
+            w_col_grid1, w_col_grid2 = st.columns(2)
+            with w_col_grid1:
+                w_linewidths = st.slider("Line width:", min_value=0.0, max_value=3.0, value=0.5, step=0.1, key="w_linewidths")
+            with w_col_grid2:
+                w_linecolor = st.color_picker("Line color:", "#FFFFFF", key="w_linecolor")
+
+            # Dot options
+            st.markdown("##### P-value dot settings")
+            w_col_dot1, w_col_dot2 = st.columns(2)
+            with w_col_dot1:
+                w_dot_color = st.color_picker("Dot fill color:", "#000000", key="w_dot_color")
+            with w_col_dot2:
+                w_dot_alpha = st.slider("Dot transparency:", min_value=0.0, max_value=1.0, value=1.0, step=0.1, key="w_dot_alpha")
+
+            w_col_dot3, w_col_dot4 = st.columns(2)
+            with w_col_dot3:
+                w_dot_edge_color = st.color_picker("Dot edge color:", "#000000", key="w_dot_edge_color")
+            with w_col_dot4:
+                w_dot_edge_width = st.slider("Dot edge width:", min_value=0.0, max_value=3.0, value=0.1, step=0.1, key="w_dot_edge_width")
+
+            w_max_dot_size = st.slider("Max dot size:", min_value=5, max_value=50, value=20, key="w_max_dot_size")
+
         # Create the heatmap with custom cell order if available
-        # Update title based on reverse_direction
         if reverse_direction:
             heatmap_title = f"Weight Differences: {group1} vs {group2}"
         else:
             heatmap_title = f"Weight Differences: {group2} vs {group1}"
-            
+
         fig_weight_heatmap = create_refined_heatmap(
             perm_results['adjusted_p_values']['p_values_weight_adjusted'],
             'actual_weight_diff',
@@ -2214,7 +2500,18 @@ def display_visualizations(perm_results, cell_types, group1, group2, significanc
             cell_types=cell_types,
             cell_order=st.session_state.cell_type_order,
             n_perm=n_perms,
-            reverse_diff=reverse_direction
+            reverse_diff=reverse_direction,
+            cmap_name=w_cmap_name,
+            figsize=(w_fig_x, w_fig_y),
+            font_size=w_font_size,
+            dot_color=w_dot_color,
+            dot_alpha=w_dot_alpha,
+            dot_edge_color=w_dot_edge_color,
+            dot_edge_width=w_dot_edge_width,
+            max_dot_size=w_max_dot_size,
+            annot=w_annot,
+            linewidths=w_linewidths,
+            linecolor=w_linecolor
         )
         
         st.pyplot(fig_weight_heatmap)
@@ -2255,15 +2552,13 @@ def display_visualizations(perm_results, cell_types, group1, group2, significanc
             if 'selected_pathway' not in st.session_state:
                 st.session_state.selected_pathway = all_pathways[0]
                 
-            # Add checkbox for P-value display toggle
-            use_adjusted_p = st.checkbox("Use BH-adjusted P-values", value=False, key="use_adjusted_p_pathway")
-                
+            # Add a checkbox to toggle p-value display
+            use_adjusted_p = st.checkbox("Use BH-adjusted p-values", value=False, key="use_adjusted_p_pathway")
+
             # Pathway selection with callback function to update session state
             def on_pathway_change():
-                # This function is called when the selectbox value changes
-                # The new value is already in st.session_state.pathway_selector
                 st.session_state.selected_pathway = st.session_state.pathway_selector
-                
+
             selected_pathway = st.selectbox(
                 "Select pathway for heatmap:",
                 all_pathways,
@@ -2271,40 +2566,119 @@ def display_visualizations(perm_results, cell_types, group1, group2, significanc
                 index=all_pathways.index(st.session_state.selected_pathway) if st.session_state.selected_pathway in all_pathways else 0,
                 on_change=on_pathway_change
             )
-            
+
             # Use the pathway from session state
             current_pathway = st.session_state.selected_pathway
-            
+
             # Filter data for the selected pathway
             pathway_data = perm_results['adjusted_p_values']['p_values_prob_adjusted'][
                 perm_results['adjusted_p_values']['p_values_prob_adjusted']['pathway'] == current_pathway
             ]
-            
-            # Set P-value columns to use
+
+            # Set which p-value column to use
             p_val_col = 'p_value_prob'
             adj_p_val_col = 'p_adj_BH_prob'
-            reverse_direction = st.checkbox("Change control group", value=False, 
+            reverse_direction = st.checkbox("Change control group", value=False,
                                help="Toggle to view Group2 vs Group1 or Group1 vs Group2")
 
+            # --- Heatmap display options ---
+            with st.expander("Heatmap display options", expanded=False):
+                # Colormap selection
+                st.markdown("##### Colormap")
+                p_change_cmap = st.checkbox("Change color map?", key="p_change_cmap")
+                p_cmap_name = None  # Default: use built-in diverging palette
+                if p_change_cmap:
+                    p_create_custom = st.checkbox("Create custom color map?", key="p_create_custom")
+                    if not p_create_custom:
+                        p_cat_list = list(COLORMAP_CATEGORIES.keys())
+                        p_cmap_cat = st.selectbox("Select colormap category",
+                                                  options=p_cat_list,
+                                                  index=p_cat_list.index('Diverging'),
+                                                  key="p_cmap_cat")
+                        p_cmap_options = COLORMAP_CATEGORIES[p_cmap_cat]
+                        p_default_idx = p_cmap_options.index('bwr') if 'bwr' in p_cmap_options else 0
+                        p_cmap_name = st.selectbox("Select colormap",
+                                                   options=p_cmap_options,
+                                                   index=p_default_idx,
+                                                   key="p_cmap_sel")
+                        p_inv_cmap = st.checkbox("Inverse color map?", key="p_inv_cmap")
+                        if p_inv_cmap:
+                            p_cmap_name = p_cmap_name + "_r"
+                        show_colormap(p_cmap_name)
+                    else:
+                        p_min_c = st.color_picker("Min color:", "#0096FF", key="p_min_c")
+                        p_center_c = st.color_picker("Center color:", "#ffffff", key="p_center_c")
+                        p_max_c = st.color_picker("Max color:", "#EE4B2B", key="p_max_c")
+                        p_cmap_name = create_custom_cmap([p_min_c, p_center_c, p_max_c], name="custom_pathway")
+                        show_colormap(p_cmap_name)
+
+                # Figure size
+                st.markdown("##### Plot size")
+                p_col_size1, p_col_size2 = st.columns(2)
+                with p_col_size1:
+                    p_fig_x = st.number_input("Width:", value=10.0, min_value=4.0, max_value=30.0, step=0.5, key="p_fig_x")
+                with p_col_size2:
+                    p_fig_y = st.number_input("Height:", value=9.0, min_value=4.0, max_value=30.0, step=0.5, key="p_fig_y")
+
+                # Font size
+                p_font_size = st.slider("Font size:", min_value=6, max_value=24, value=12, key="p_font_size")
+
+                # Annotation
+                p_annot = st.checkbox("Show values on cells", value=False, key="p_annot")
+
+                # Grid lines
+                st.markdown("##### Grid lines")
+                p_col_grid1, p_col_grid2 = st.columns(2)
+                with p_col_grid1:
+                    p_linewidths = st.slider("Line width:", min_value=0.0, max_value=3.0, value=0.5, step=0.1, key="p_linewidths")
+                with p_col_grid2:
+                    p_linecolor = st.color_picker("Line color:", "#FFFFFF", key="p_linecolor")
+
+                # Dot options
+                st.markdown("##### P-value dot settings")
+                p_col_dot1, p_col_dot2 = st.columns(2)
+                with p_col_dot1:
+                    p_dot_color = st.color_picker("Dot fill color:", "#000000", key="p_dot_color")
+                with p_col_dot2:
+                    p_dot_alpha = st.slider("Dot transparency:", min_value=0.0, max_value=1.0, value=1.0, step=0.1, key="p_dot_alpha")
+
+                p_col_dot3, p_col_dot4 = st.columns(2)
+                with p_col_dot3:
+                    p_dot_edge_color = st.color_picker("Dot edge color:", "#000000", key="p_dot_edge_color")
+                with p_col_dot4:
+                    p_dot_edge_width = st.slider("Dot edge width:", min_value=0.0, max_value=3.0, value=0.1, step=0.1, key="p_dot_edge_width")
+
+                p_max_dot_size = st.slider("Max dot size:", min_value=5, max_value=50, value=20, key="p_max_dot_size")
+
             # Create the heatmap with custom cell order if available
-            # Update title based on reverse_direction
             if reverse_direction:
                 pathway_title = f"Probability Differences - {current_pathway}: {group1} vs {group2}"
             else:
                 pathway_title = f"Probability Differences - {current_pathway}: {group2} vs {group1}"
-                
+
             fig_pathway = create_refined_heatmap(
                 pathway_data,
                 'actual_prob_diff',
                 p_val_col,
                 title=pathway_title,
                 adj_p_value_var=adj_p_val_col,
-                use_adjusted_p=use_adjusted_p,  
+                use_adjusted_p=use_adjusted_p,
                 is_pathway=True,
                 cell_types=cell_types,
                 cell_order=st.session_state.cell_type_order,
                 n_perm=n_perms,
-                reverse_diff=reverse_direction
+                reverse_diff=reverse_direction,
+                cmap_name=p_cmap_name,
+                figsize=(p_fig_x, p_fig_y),
+                font_size=p_font_size,
+                dot_color=p_dot_color,
+                dot_alpha=p_dot_alpha,
+                dot_edge_color=p_dot_edge_color,
+                dot_edge_width=p_dot_edge_width,
+                max_dot_size=p_max_dot_size,
+                annot=p_annot,
+                linewidths=p_linewidths,
+                linecolor=p_linecolor
             )
             
             st.pyplot(fig_pathway)
@@ -2322,132 +2696,208 @@ def display_visualizations(perm_results, cell_types, group1, group2, significanc
                 )
 
 
-if __name__ == "__main__":
-    # Main title
-    st.title("CellChat Permutation Comparison Analysis")
+def render_monitor_tab():
+    """Job Monitor tab - shows running/completed permutation jobs."""
+    st.subheader("Job Monitor")
 
-    # Initialize session state variables if they don't exist
-    if 'analysis_parameters' not in st.session_state:
-        st.session_state.analysis_parameters = {}
-    if 'analysis_completed' not in st.session_state:
-        st.session_state.analysis_completed = False
-    if 'current_mode' not in st.session_state:
-        st.session_state.current_mode = "setup"  # "setup", "running", or "visualization"
-    if 'cell_type_order' not in st.session_state:
-        st.session_state.cell_type_order = None
+    clear_old_directories(JOBS_DIR, date=7)
 
-    # Create sidebar
-    with st.sidebar:
-        st.title("Settings")
-        
-        # Cell type order settings (only shown when cell types are available)
-        if 'cell_types' in st.session_state:
-            st.header("Cell Type Display Settings")
-            sort_cell = st.checkbox("Change cell type order?", key="sort_cell_checkbox")
-            
-            if sort_cell:
-                with st.form("Sorter"):
-                    sorted_cell_types = sort_items(sorted(st.session_state.cell_types))
-                    submitted_sort = st.form_submit_button("Done sorting")
-                st.session_state.cell_type_order = sorted_cell_types
-                    
-            else:
-                # Reset to default order
-                st.session_state.cell_type_order = None
-    
+    auto_refresh = st.checkbox("Auto-refresh (10 sec)", value=False, key="perm_auto_refresh")
+
+    if st.button("Refresh", key="perm_refresh"):
+        st.rerun()
+
+    @st.fragment(run_every=10 if auto_refresh else None)
+    def _perm_monitor_fragment():
+        jobs = get_all_perm_jobs()
+
+        if not jobs:
+            st.info("No jobs found.")
+        else:
+            for job in jobs:
+                s = job["status"]
+                c = job["config"]
+                status_str = s.get("status", "unknown")
+                color = STATUS_COLORS.get(status_str, "gray")
+
+                col_id, col_status, col_info = st.columns([2, 2, 4])
+                with col_id:
+                    g1 = c.get("group1", "?")
+                    g2 = c.get("group2", "?")
+                    label = f"**{g1} vs {g2}**"
+                    st.markdown(label)
+                with col_status:
+                    st.markdown(f":{color}[{status_str.upper()}]")
+                with col_info:
+                    n_perms = c.get("n_perms", "?")
+                    n_cpus = c.get("n_cpus", "?")
+                    species = c.get("species", "?")
+                    st.markdown(f"{species} / {n_perms} perms / {n_cpus} CPUs")
+
+                progress = s.get("progress_pct", 0) / 100
+                st.progress(progress, text=s.get("step", ""))
+
+                with st.expander("Details"):
+                    st.markdown(f"**Created:** {c.get('created_at', '?')}")
+                    st.markdown(f"**Started:** {s.get('started_at', 'Not yet')}")
+                    st.markdown(f"**Finished:** {s.get('finished_at', 'Not yet')}")
+                    st.markdown(f"**Celltype key:** {c.get('celltype_key', '?')}")
+                    st.markdown(f"**Union mode:** {c.get('union_mode', '?')}")
+                    st.markdown(f"**DEG every perm:** {c.get('do_every_deg', '?')}")
+
+                    if s.get("error"):
+                        st.error(f"Error: {s['error']}")
+
+                    log_path = os.path.join(job["dir"], "pipeline.log")
+                    if os.path.exists(log_path):
+                        if st.button("Show log", key=f"perm_log_{job['name']}"):
+                            with open(log_path) as f:
+                                lines = f.readlines()
+                                tail = lines[-80:] if len(lines) > 80 else lines
+                                st.code("".join(tail), language="text")
+
+                    if status_str == "done":
+                        results_path = os.path.join(job["dir"], "results.pkl")
+                        if os.path.exists(results_path):
+                            # Automatically load into session state (most recently completed job)
+                            if "perm_results_job" not in st.session_state or st.session_state.perm_results_job != job["name"]:
+                                with open(results_path, "rb") as f:
+                                    result_data = pickle.load(f)
+                                perm_results = {
+                                    "actual_diff": result_data["actual_diff"],
+                                    "adjusted_p_values": result_data["adjusted_p_values"],
+                                }
+                                if "result1" in result_data:
+                                    perm_results["result1"] = result_data["result1"]
+                                if "result2" in result_data:
+                                    perm_results["result2"] = result_data["result2"]
+                                st.session_state.perm_results = perm_results
+                                st.session_state.cell_types = result_data.get("cell_types", [])
+                                st.session_state.group1 = result_data["group1"]
+                                st.session_state.group2 = result_data["group2"]
+                                st.session_state.perm_results_job = job["name"]
+                                if "significance_threshold" not in st.session_state:
+                                    st.session_state.significance_threshold = 0.05
+
+                            st.success("Results available in **Results** tab.")
+
+                            # Download button
+                            with open(results_path, "rb") as f:
+                                st.download_button(
+                                    label="Download results.pkl",
+                                    data=f.read(),
+                                    file_name=f"cellchat_perm_{c.get('group1', '')}_{c.get('group2', '')}_{c.get('n_perms', '')}perms.pkl",
+                                    mime="application/octet-stream",
+                                    key=f"perm_dl_{job['name']}",
+                                )
+
+    _perm_monitor_fragment()
+
+
+def _load_pkl_and_visualize(pickled_data):
+    """Shared helper that builds perm_results from PKL data and renders the visualization."""
+    required_keys = ['group1', 'group2', 'actual_diff', 'adjusted_p_values']
+    missing_keys = [key for key in required_keys if key not in pickled_data]
+    if missing_keys:
+        st.error(f"Invalid permutation results file. Missing required data: {', '.join(missing_keys)}")
+        return
+
+    group1 = pickled_data['group1']
+    group2 = pickled_data['group2']
+    perm_results = {
+        'actual_diff': pickled_data['actual_diff'],
+        'adjusted_p_values': pickled_data['adjusted_p_values']
+    }
+
+    if 'cell_types' in pickled_data:
+        cell_types = pickled_data['cell_types']
+    elif 'prob_diff' in pickled_data['actual_diff'] and len(pickled_data['actual_diff']['prob_diff']) > 0:
+        cell_types_from_source = pickled_data['actual_diff']['prob_diff']['source'].unique()
+        cell_types_from_target = pickled_data['actual_diff']['prob_diff']['target'].unique()
+        cell_types = sorted(set(cell_types_from_source) | set(cell_types_from_target))
+    else:
+        st.error("Could not determine cell types from the pickle file.")
+        return
+
+    if 'result1' in pickled_data:
+        perm_results['result1'] = pickled_data['result1']
+    if 'result2' in pickled_data:
+        perm_results['result2'] = pickled_data['result2']
+    if 'permutation_results' in pickled_data:
+        perm_results['permutation_results'] = pickled_data['permutation_results']
+
+    n_perms = pickled_data.get('n_perms',
+              pickled_data.get('parameters', {}).get('n_perms', '?'))
+
+    st.success(f"Loaded: {group1} vs {group2} ({n_perms} permutations, {len(cell_types)} cell types)")
+
+    if 'significance_threshold' not in st.session_state:
+        st.session_state.significance_threshold = 0.05
+
+    display_visualizations(
+        perm_results=perm_results,
+        cell_types=cell_types,
+        group1=group1,
+        group2=group2,
+        significance_threshold=st.session_state.significance_threshold
+    )
+
+
+def render_results_tab():
+    """Results tab - upload PKL or load from job monitor, visualize."""
+    st.subheader("Results Viewer")
+
+    # Source 1: Upload PKL file
+    uploaded_pkl = st.file_uploader(
+        "Upload results PKL file",
+        type=['pkl'],
+        help="Previously saved permutation results (.pkl)",
+        key="results_tab_pkl_uploader",
+    )
+    if uploaded_pkl is not None:
+        try:
+            with st.spinner('Loading permutation results...'):
+                pickled_data = pickle.load(uploaded_pkl)
+            _load_pkl_and_visualize(pickled_data)
+            return
+        except Exception as e:
+            st.error(f"Error loading pickle file: {str(e)}")
+            st.exception(e)
+            return
+
+    # Source 2: Loaded from Job Monitor via session state
+    if 'perm_results' in st.session_state:
+        g1 = st.session_state.get('group1', '?')
+        g2 = st.session_state.get('group2', '?')
+        st.info(f"Showing results loaded from Job Monitor: {g1} vs {g2}")
+        display_visualizations(
+            perm_results=st.session_state.perm_results,
+            cell_types=st.session_state.get('cell_types', []),
+            group1=g1,
+            group2=g2,
+            significance_threshold=st.session_state.get('significance_threshold', 0.05),
+        )
+        return
+
+    st.info("Upload a results PKL file, or load results from the Job Monitor tab.")
+
+
+def render_analysis_tab():
+    """Analysis tab - file upload, parameter setup, run analysis."""
     # Main panel
     st.header("Data Settings")
 
-    uploaded_file = st.file_uploader("Upload file", type=['h5ad', 'pkl'], 
-                                 help="AnnData file for CellChat analysis or saved permutation results (.pkl)")
+    uploaded_file = st.file_uploader("Upload h5ad file", type=['h5ad'],
+                                 help="AnnData file for CellChat permutation analysis")
+    if uploaded_file is None:
+        _server_file = server_file_tree_browser(
+            label="Or select an h5ad file from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="ccp_h5ad", multiple=False)
+        if _server_file:
+            uploaded_file = ServerUploadedFile(_server_file)
     if uploaded_file is not None:
-        # Check file type and handle accordingly
-        if uploaded_file.name.endswith('.pkl'):
-            # Load pickle file with saved permutation results
-            try:
-                with st.spinner('Loading permutation results...'):
-                    # Load the pickle data
-                    pickled_data = pickle.load(uploaded_file)
-                    
-                    # Validate that the pickle contains all necessary information
-                    required_keys = ['group1', 'group2', 'actual_diff', 'adjusted_p_values']
-                    missing_keys = [key for key in required_keys if key not in pickled_data]
-                    
-                    if missing_keys:
-                        st.error(f"Invalid permutation results file. Missing required data: {', '.join(missing_keys)}")
-                        st.stop()
-                    
-                    # Extract data from the pickle file
-                    group1 = pickled_data['group1']
-                    group2 = pickled_data['group2']
-                    perm_results = {
-                        'actual_diff': pickled_data['actual_diff'],
-                        'adjusted_p_values': pickled_data['adjusted_p_values']
-                    }
-                    
-                    # If the pickle includes cell types, use them
-                    if 'cell_types' in pickled_data:
-                        cell_types = pickled_data['cell_types']
-                    # Otherwise try to extract from actual_diff if possible
-                    elif 'prob_diff' in pickled_data['actual_diff'] and len(pickled_data['actual_diff']['prob_diff']) > 0:
-                        # Extract unique cell types from the source and target columns
-                        cell_types_from_source = pickled_data['actual_diff']['prob_diff']['source'].unique()
-                        cell_types_from_target = pickled_data['actual_diff']['prob_diff']['target'].unique()
-                        cell_types = sorted(set(cell_types_from_source) | set(cell_types_from_target))
-                    else:
-                        st.error("Could not determine cell types from the pickle file.")
-                        st.stop()
-                    
-                    # Additional data if available
-                    if 'result1' in pickled_data:
-                        perm_results['result1'] = pickled_data['result1']
-                    if 'result2' in pickled_data:
-                        perm_results['result2'] = pickled_data['result2']
-                    if 'permutation_results' in pickled_data:
-                        perm_results['permutation_results'] = pickled_data['permutation_results']
-                    
-                    # Get number of permutations if available
-                    n_perms = pickled_data.get('n_perms', 
-                              pickled_data.get('parameters', {}).get('n_perms', 100))
-                    
-                    # Set session state variables for visualization
-                    st.session_state.perm_results = perm_results
-                    st.session_state.cell_types = cell_types
-                    st.session_state.group1 = group1
-                    st.session_state.group2 = group2
-                    
-                    # Set analysis as completed and mode to visualization
-                    st.session_state.analysis_completed = True
-                    st.session_state.current_mode = "visualization"
-                    st.session_state.show_visualization = True
-
-                    has_pathway_info = True
-
-                    
-                    # Display info about loaded data
-                    st.success(f"Successfully loaded permutation results: {group1} vs {group2}")
-                    st.write(f"Cell types: {', '.join(cell_types[:5])}{'...' if len(cell_types) > 5 else ''}")
-                    st.write(f"Number of permutations: {n_perms}")
-                    
-                    # Initialize significance threshold if not exists
-                    if 'significance_threshold' not in st.session_state:
-                        st.session_state.significance_threshold = 0.05
-                    
-                    # Display visualizations
-                    display_visualizations(
-                        perm_results=perm_results,
-                        cell_types=cell_types,
-                        group1=group1,
-                        group2=group2,
-                        significance_threshold=st.session_state.significance_threshold
-                    )
-                    
-            except Exception as e:
-                st.error(f"Error loading pickle file: {str(e)}")
-                st.exception(e)
-        
-        else:
-            # Handle h5ad file (existing code)
+        # Handle h5ad file (existing code)
             try:
                 if 'adata' not in st.session_state or st.session_state.get('uploaded_file_name') != uploaded_file.name:
                     with st.spinner('Reading AnnData file...'):
@@ -2551,11 +3001,10 @@ if __name__ == "__main__":
                             help="Types of cellular communication to include in the analysis"
                         )
                         
-                        expr_prop = st.number_input(
-                            'Min fraction of expressing cells:',
-                            min_value=0.0, max_value=0.9, step=0.01, value=0.1,
-                            help="Minimum fraction of cells expressing a gene to be considered"
-                        )
+                        # expr_prop is unused inside cellchat_minimal_analysis_optimized
+                        # (a leftover from an old bug). The necessary expression/DE filters are
+                        # applied via thresh.pc / thresh.fc / thresh.p (through deg_params).
+                        expr_prop = 0.0
                         
                         thresh_p = st.number_input(
                             'P-value threshold for differential expression:',
@@ -2569,10 +3018,10 @@ if __name__ == "__main__":
                             help="Minimum number of cells required in each group"
                         )
 
-                        population_size = st.checkbox("population.size", value=False, help="Communication between clusters with more cells is evaluated more strongly (higher probability).")
+                        population_size = st.checkbox("population.size", value=False, help="Communication between clusters with more cells is scored more strongly (higher probability).")
 
                         st.markdown("---")
-                        fun_type = st.radio("Method to calculate average expression per cell group", ['triMean','truncatedMean'], index = 0, help="The number of estimated ligand-receptor pairs depends on the method used to calculate average gene expression per cell group. Trimean produces fewer interactions than other methods. CellChat has been shown to perform well in predicting stronger interactions, making it very useful for narrowing down interactions for experimental validation. Trimean approximates a 25% trimmed mean, meaning that if the proportion of expressing cells in a group is less than 25%, the average gene expression becomes zero. With truncatedMean, you can set 5% or 10% trimmed mean, etc.")
+                        fun_type = st.radio("Method to calculate average expression per cell group", ['triMean','truncatedMean'], index = 0, help="The number of estimated ligand-receptor pairs depends on how the average gene expression per cell group is computed. Trimean produces fewer interactions than other methods. CellChat has been shown to perform better at predicting stronger interactions, which is very useful for narrowing down interactions for experimental validation. Trimean approximates a 25%-trimmed mean, meaning the average expression is zero if fewer than 25% of cells in a group express the gene. truncatedMean lets you set a 5%, 10%, etc. trimmed mean.")
 
                         st.markdown("*To reduce stringency for pathway selection, use truncatedMean.*")
                         trim = st.number_input("Trimming for truncated mean:", min_value=0.00, max_value=0.25, value=0.10)
@@ -2584,7 +3033,7 @@ if __name__ == "__main__":
                                                    min_value=0.01, max_value=0.20, step=0.01, value=0.05)
 
                        # r_patcher = st.checkbox("Fine-tune to match R calc results", value=False,
-                        #    help="Absorbs some differences from R calculation results. Weight approximates even without checking.")
+                        #    help="Absorbs some of the difference from R's calculation results. Weight is approximated even without checking this.")
                         r_patcher = False
 
 
@@ -2598,22 +3047,22 @@ if __name__ == "__main__":
                             help="Number of permutations for statistical testing"
                         )
                         
-                        do_every_deg = st.checkbox("Calc DEG every permutation step?", value = True,
-                            help="Calculate DEG for each permutation step. If unchecked, all calculations will be performed on genes identified in the initial DEG analysis. From the perspective of faithfully performing CellChat permutation, DEG should be calculated each time.")
+                        do_every_deg = st.checkbox("Calc DEG every premutation step?", value = True,
+                            help="Recomputes DEGs for every permutation. If unchecked, all computations use the genes from the first DEG analysis. Faithfully reproducing CellChat's permutation procedure requires recomputing DEGs every time.")
 
                         if do_every_deg:
                             union_mode  = st.radio(
                                 "Use individual overexpressed genes, or union or intersection from both groups",
                                 ['individual','union','intersection'],
                                 index=0,
-                                help="Identifies overexpressed genes individually or from both groups and uses their union/intersect for analysis. In the CellChat tutorial, data filtered by DEG etc. is analyzed individually, and LR analysis is performed on those genes. As a result, some genes may not be considered in one group. Also, LR pairs that are not significant in individual analysis will have an interaction score of 0."
+                                help="Identifies overexpressed genes individually or from both groups and uses their union/intersect for analysis. In the CellChat tutorial, data filtered individually by DEG etc. is analyzed, and LR analysis is performed on those genes. Consequently, some genes are excluded from consideration on one side. Also, LR pairs that are not significant in an individual analysis get an interaction score of 0."
                             )
                         else:
                             union_mode  = st.radio(
                                 "Use individual overexpressed genes, or union or intersection from both groups",
                                 ['union','intersection'],
                                 index=0,
-                                help="Identifies overexpressed genes individually or from both groups and uses their union/intersect for analysis. In the CellChat tutorial, data filtered by DEG etc. is analyzed individually, and LR analysis is performed on those genes. As a result, some genes may not be considered in one group. Also, LR pairs that are not significant in individual analysis will have an interaction score of 0."
+                                help="Identifies overexpressed genes individually or from both groups and uses their union/intersect for analysis. In the CellChat tutorial, data filtered individually by DEG etc. is analyzed, and LR analysis is performed on those genes. Consequently, some genes are excluded from consideration on one side. Also, LR pairs that are not significant in an individual analysis get an interaction score of 0."
                             )
 
                         optimal_n_jobs = suggest_optimal_n_jobs()
@@ -2630,7 +3079,7 @@ if __name__ == "__main__":
                         gpu_hybrid = False
                         gpu_precision = False
                      #   gpu_hybrid = st.checkbox("Use GPU?", value=False)
-                     #   if gpu_hybrid: # Probably not needed, but documented here
+                     #   if gpu_hybrid:  # probably unnecessary, but kept for reference
                      #       use_gpu = True
                      #   else:
                      #       use_gpu = False
@@ -2659,208 +3108,41 @@ if __name__ == "__main__":
                     if not st.session_state.analysis_completed or current_settings != st.session_state.analysis_parameters:
                         # Save current settings for comparison
                         st.session_state.analysis_parameters = current_settings.copy()
-                        
-                        if st.button("Run Analysis", key="run_analysis"):
-                            st.session_state.current_mode = "running"
-                            st.rerun()
-                
-                # Conditional display based on current mode
-                if st.session_state.current_mode == "running":
-                    # Run the analysis with current parameters
-                    try:
-                        parameters = st.session_state.analysis_parameters
-                        
-                        # Extract parameters
-                        celltype_key = parameters['celltype_key']
-                        splitby_key = parameters['splitby_key']
-                        group1 = parameters['group1']
-                        group2 = parameters['group2']
-                        data_layer = parameters['data_layer']
-                        species = parameters['species']
-                        selected_types = parameters['selected_types']
-                        expr_prop = parameters['expr_prop']
-                        thresh_p = parameters['thresh_p']
-                        min_cells = parameters['min_cells']
-                        n_perms = parameters['n_perms']
-                        n_cpus = parameters['n_cpus']
-                        cell_list = parameters['cell_list']
-                        
-                        # Split AnnData into two groups
-                        with st.spinner(f"Splitting data into {group1} and {group2} groups..."):
-                            adata1, adata2 = split_anndata(adata, splitby_key, group1, group2)
-                            
-                            # Check if either group has too few cells
-                            if adata1.n_obs < min_cells:
-                                st.error(f"Group '{group1}' has fewer than {min_cells} cells.")
-                                st.stop()
-                            if adata2.n_obs < min_cells:
-                                st.error(f"Group '{group2}' has fewer than {min_cells} cells.")
-                                st.stop()
-                            
-                            st.success(f"Successfully split data: {group1} ({adata1.n_obs} cells) and {group2} ({adata2.n_obs} cells)")
 
-                        # Get CellChatDB
-                        with st.spinner(f"Getting {species} CellChatDB..."):
-                            cellchatdb = get_cellchatdb_from_r(species=species)
-                            cellchatdb = debug_cellchatdb(cellchatdb)
-                            st.success(f"{species} CellChatDB successfully obtained")
-                            
-                            # Filter CellChatDB to selected signaling types
-                            interaction = cellchatdb['interaction']
-                            interaction_filtered = interaction[interaction['annotation'].isin(selected_types)]
-                            cellchatdb['interaction'] = interaction_filtered
-                            
-                            st.write(f"Using {len(cellchatdb['interaction'])} ligand-receptor pairs")
-
-                            # Extract database here
-                            gene_use, resource, complex_input, cofactor_input, gene_info = extractGene(cellchatdb)
-
-                            # Validate database
-                            if resource.empty:
-                                raise ValueError("Database interaction information is empty. Please verify that the CellChatDB is valid.")
-
-                            # Check for required columns
-                            for required_col in ['ligand', 'receptor']:
-                                if required_col not in resource.columns:
-                                    raise ValueError(f"Resource dataframe requires '{required_col}' column")
-
-                        # 1. Check cell count per cell group
-                        cell_counts = adata1.obs[celltype_key].value_counts()
-                        valid_groups = cell_counts[cell_counts >= min_cells].index.tolist()
-                        if len(valid_groups) < len(cell_counts):
-                            st.warning(f"{len(cell_counts) - len(valid_groups)} cell groups were excluded due to having fewer than {min_cells} cells")
-                        # Keep only cells from valid groups
-                        adata1_filtered = adata1[adata1.obs[celltype_key].isin(valid_groups)].copy()
-                        valid_signaling_genes = [g for g in gene_use if g in adata1_filtered.var_names]
-                        # Keep only signaling genes (equivalent to subsetData in R version)
-                        adata1_filtered = adata1_filtered[:, valid_signaling_genes].copy()
-                        st.write(f"LR gene data of data1: {adata1_filtered.shape[0]} cells x {adata1_filtered.shape[1]} genes")
-
-                        cell_counts = adata2.obs[celltype_key].value_counts()
-                        valid_groups = cell_counts[cell_counts >= min_cells].index.tolist()
-                        if len(valid_groups) < len(cell_counts):
-                            st.warning(f"{len(cell_counts) - len(valid_groups)} cell groups were excluded due to having fewer than {min_cells} cells")
-                        # Keep only cells from valid groups
-                        adata2_filtered = adata2[adata2.obs[celltype_key].isin(valid_groups)].copy()
-                        valid_signaling_genes = [g for g in gene_use if g in adata2_filtered.var_names]
-                        # Keep only signaling genes (equivalent to subsetData in R version)
-                        adata2_filtered = adata2_filtered[:, valid_signaling_genes].copy()
-                        st.write(f"LR gene data of data2: {adata2_filtered.shape[0]} cells x {adata2_filtered.shape[1]} genes")
-
-
-                        # (1) DE analysis on adata1 - from here all data is filtered
-                        with st.spinner("Performing DE analysis for Group1..."):
-                            de_result_g1 = identify_overexpressed_genes(
-                                adata1_filtered,
-                                group_by=celltype_key,  # e.g., celltype in adata1 (or the same splitby_key)
-                                do_de=True,
-                                do_fast=True,
-                                thresh_p=thresh_p,
-                                thresh_pct=expr_prop,
-                                min_cells=min_cells
-                            )
-                            feature_list_g1 = set(de_result_g1["features"])
-                            st.write(f"Group1 DE: found {len(feature_list_g1)} genes")
-
-                        # (2) DE analysis on adata2
-                        with st.spinner("Performing DE analysis for Group2..."):
-                            de_result_g2 = identify_overexpressed_genes(
-                                adata2_filtered,
-                                group_by=celltype_key,  # e.g., use the same key in adata2
-                                do_de=True,
-                                do_fast=True,
-                                thresh_p=thresh_p,
-                                thresh_pct=expr_prop,
-                                min_cells=min_cells
-                            )
-                            feature_list_g2 = set(de_result_g2["features"])
-                            st.write(f"Group2 DE: found {len(feature_list_g2)} genes")
-
-                        # (3) Take union
-
-                        if union_mode=="union":
-                            feature_union = list(feature_list_g1.union(feature_list_g2))
-                        elif union_mode=="intersection":
-                            feature_union = list(feature_list_g1 & feature_list_g2)
-                        else:
-                            feature_union = []
-                        feature_list = list(feature_union)
-                        st.write(f"Union of Group1/Group2 DE genes => {len(feature_list)} genes total")
-
-                        
-
-
-                        
-                        # Run permutation analysis
-                        with st.spinner(f"Running permutation analysis with {n_perms} permutations..."):
-                            # Set up CellChat parameters
-                            cellchat_params = {
-                                'use_layer': data_layer,
-                                'min_cells': min_cells,
+                        if st.button("Run Analysis (Background)", key="run_analysis"):
+                            # Build config for the background worker
+                            job_config = {
+                                'celltype_key': celltype_key,
+                                'splitby_key': splitby_key,
+                                'group1': group1,
+                                'group2': group2,
+                                'data_layer': None if data_layer == 'X (default)' else data_layer,
+                                'species': species,
+                                'selected_types': selected_types,
                                 'expr_prop': expr_prop,
-                                'pseudocount': 1.0,
-                                'trim_threshold': trim_threshold,
-                                'k': 0.5,
-                                'n': 1,
-                                'type_mean': fun_type,
-                                'raw_use': True,
+                                'thresh_p': thresh_p,
+                                'min_cells': min_cells,
+                                'n_perms': n_perms,
+                                'n_cpus': n_cpus,
+                                'cell_list': cell_list,
+                                'use_gpu': use_gpu,
+                                'gpu_precision': gpu_precision,
+                                'do_every_deg': do_every_deg,
+                                'union_mode': union_mode,
                                 'population_size': population_size,
-                                'nboot': 100,  # Internal boostrapping in CellChat
-                                'seed': 12345,
-                                'key_added': "cellchat_res",
+                                'fun_type': fun_type,
                                 'trim': trim,
                                 'apply_pval_filter': apply_pval_filter,
-                                'features': feature_list,  # Set union
+                                'trim_threshold': trim_threshold,
+                                'r_patcher': r_patcher,
                             }
-                            
-                            # Get the list of cell types
-                            cell_types = cell_list
-                            
-                            # Run permutation test
-                            perm_results = run_permutation_cellchat(
-                                adata1_filtered=adata1_filtered,
-                                adata2_filtered=adata2_filtered,
-                                groupby=celltype_key,
-                                gene_use=gene_use,
-                                complex_input=complex_input,
-                                cofactor_input=cofactor_input,
-                                resource=resource, 
-                                cell_types=cell_types,
-                                n_perm=n_perms,
-                                n_jobs=n_cpus,
-                                use_gpu=True if gpu_hybrid else False,
-                                gpu_precision=gpu_precision,
-                                hybrid_mode=False,
-                                do_every_deg=do_every_deg,
-                                union_mode=union_mode,
-                                feature_list_g1=list(feature_list_g1) if union_mode =="individual" else None,
-                                feature_list_g2=list(feature_list_g1) if union_mode =="individual" else None,
-                                r_patcher=r_patcher,
-                                #hybrid_mode=True if gpu_hybrid else False,
-                                **cellchat_params
-                            )
-                            
-                            # Store results in session state
-                            st.session_state.perm_results = perm_results
-                            st.session_state.cell_types = cell_types
-                            st.session_state.group1 = group1
-                            st.session_state.group2 = group2
-                            
-                            # Mark analysis as completed
-                            st.session_state.analysis_completed = True
-                            st.session_state.current_mode = "visualization"
-                            
-                            st.success(f"Permutation analysis completed successfully with {n_perms} permutations!")
-                            
-                            # Force a rerun to switch to visualization mode
-                            st.rerun()
-                    
-                    except Exception as e:
-                        st.error(f"Error during permutation analysis: {str(e)}")
-                        st.exception(e)
-                        st.session_state.current_mode = "setup"
-                
-                elif st.session_state.current_mode == "visualization" or st.session_state.analysis_completed:
+                            with st.spinner("Saving data and submitting job..."):
+                                job_id = submit_perm_job(job_config, adata)
+                            st.success(f"Job {job_id} submitted! Switch to **Job Monitor** tab to track progress.")
+                            st.info("You can close this browser tab - the analysis will continue in the background.")
+
+                # Visualization mode (from session_state or loaded results)
+                if st.session_state.current_mode == "visualization" or st.session_state.analysis_completed:
 
                     
                     # Add a separate button for visualizing results
@@ -2924,11 +3206,11 @@ if __name__ == "__main__":
                                         'n_perms': st.session_state.analysis_parameters['n_perms'],
                                         'actual_diff': perm_results['actual_diff'],
                                         'adjusted_p_values': perm_results['adjusted_p_values'],
-                                        'parameters': st.session_state.analysis_parameters,  # Use analysis_parameters instead of cellchat_params
+                                        'parameters': st.session_state.analysis_parameters,  # use analysis_parameters instead of cellchat_params
                                         'timestamp': time.time(),
                                         'file_name': uploaded_file.name
                                     }
-                                        # Save result1 and result2 netP sections to preserve pathway information
+                                        # Save the netP portion of result1 and result2 to retain pathway information
                                     if 'result1' in perm_results and 'netP' in perm_results['result1']:
                                         result_data['result1'] = {'netP': perm_results['result1']['netP']}
                                     
@@ -2973,3 +3255,51 @@ if __name__ == "__main__":
             except Exception as e:
                 st.error(f"Error loading file: {str(e)}")
                 st.exception(e)
+
+
+# =============================================================================
+#  Entry point
+# =============================================================================
+
+if __name__ == "__main__":
+    # Main title
+    st.title("CellChat Permutation Comparison Analysis")
+
+    # Initialize session state variables if they don't exist
+    if 'analysis_parameters' not in st.session_state:
+        st.session_state.analysis_parameters = {}
+    if 'analysis_completed' not in st.session_state:
+        st.session_state.analysis_completed = False
+    if 'current_mode' not in st.session_state:
+        st.session_state.current_mode = "setup"  # "setup", "running", or "visualization"
+    if 'cell_type_order' not in st.session_state:
+        st.session_state.cell_type_order = None
+
+    # Sidebar
+    with st.sidebar:
+        st.title("Settings")
+
+        # Cell type order settings (only shown when cell types are available)
+        if 'cell_types' in st.session_state:
+            st.header("Cell Type Display Settings")
+            sort_cell = st.checkbox("Change cell type order?", key="sort_cell_checkbox")
+
+            if sort_cell:
+                with st.form("Sorter"):
+                    sorted_cell_types = sort_items(sorted(st.session_state.cell_types))
+                    submitted_sort = st.form_submit_button("Done sorting")
+                st.session_state.cell_type_order = sorted_cell_types
+            else:
+                st.session_state.cell_type_order = None
+
+    # Tabs
+    tab_analysis, tab_monitor, tab_results = st.tabs(["New Analysis", "Job Monitor", "Results"])
+
+    with tab_monitor:
+        render_monitor_tab()
+
+    with tab_results:
+        render_results_tab()
+
+    with tab_analysis:
+        render_analysis_tab()
