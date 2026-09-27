@@ -812,59 +812,138 @@ if 'df' in st.session_state:
 if use_upload == 'Yes':
     input_file_type = st.radio(
         "Data format:",
-        ('tsv','csv', 'excel'))
-    #Gene_column = 0
-    genome = st.checkbox("Genome occupancy data (eg., Homer's annotatePeaks.pl output)?")
+        ('auto', 'tsv', 'csv', 'excel'),
+        index=0,
+        help='auto: automatically detect the separator (recommended). No need to tell TSV '
+             'from CSV yourself. Only specify manually for an unusual separator or format.'
+    )
+
+    with st.expander("📋 Data format examples (click to expand)", expanded=False):
+        st.markdown("""
+### Basic mode (a standard heatmap)
+A simple matrix of rows = genes, columns = samples.
+
+| | Sample1 | Sample2 | Sample3 |
+| --- | --- | --- | --- |
+| Gene1 | 1.2 | 0.5 | -0.3 |
+| Gene2 | -0.8 | 2.1 | 0.4 |
+| Gene3 | 0.0 | 1.5 | 2.8 |
+
+- Column 1 = gene name (any name is fine)
+- Remaining columns = sample/condition names
+- Values = any numeric value (expression level, log2FC, Z-score, etc.)
+
+---
+### P-value overlay mode (draws FDR circles)
+Pair up **value columns** with their **corresponding p-value columns**.
+
+**Mode A: standard (NES + FDR, auto-detect works fully)** ⭐ recommended
+
+| Gene | Cond1.NES | Cond1.FDR | Cond2.NES | Cond2.FDR |
+|------|-----------|-----------|-----------|-----------|
+| FOXO1 | 1.85 | 0.012 | -0.4 | 0.45 |
+| EGR1 | -2.10 | 0.001 | 1.2 | 0.08 |
+
+**Mode B: sample name + p-value suffix (only the p-value column is auto-detected)**
+
+| Gene | TAC1w | TAC1w_FDR | TAC4w | TAC4w_FDR |
+|------|-------|-----------|-------|-----------|
+| Foxo1 | 1.85 | 0.012 | -0.4 | 0.45 |
+
+**Mode C: sample names only (all pairing is manual)**
+
+| Gene | Sample1 | Sample2 | Sample3 |
+|------|---------|---------|---------|
+| FOXO1 | 1.85 | -0.4 | 0.7 |
+
+-> A "💡 No columns containing 'NES'/'FDR' found" warning will be shown, but you can still
+manually select from all columns in the UI.
+
+**Mode D: for Stouffer combination (add a Nominal P column)**
+
+| Gene | C1.NES | C1.NOM_P | C1.FDR | C2.NES | C2.NOM_P | C2.FDR |
+|------|--------|----------|--------|--------|----------|--------|
+
+Specify the Nominal P column separately when combining p-values across multiple conditions.
+
+**Mode E: Excel two-sheet layout (a value sheet + a p-value sheet)** 📑
+
+A single Excel file where one sheet holds the values (means, log2FC, etc.) and the other
+sheet holds the corresponding p-values, both with the **same gene x sample structure**.
+
+```
+[sheet "mean"]              [sheet "pvalue"]
+| Gene | Ctrl | LPS | LPA |   | Gene | Ctrl | LPS | LPA |
+| Foxo1| 1.85 | 2.1 | -0.4|   | Foxo1| 0.01 | 0.03| 0.45|
+```
+
+- If the Excel file has multiple sheets, "load as a two-sheet layout" will be offered
+- Choosing the **value sheet** and the **p-value sheet** automatically renames the p-value
+  columns to `{column}.pval` and concatenates them, so `Ctrl <-> Ctrl.pval` are auto-paired
+- Rows (genes) and columns (samples) are assumed to match between the two sheets (if they
+  don't, only the common ones are used)
+- Since each sample has only one p-value, adj/FDR priority selection does not apply here
+  (if you want to use the adjusted value, put it in the p-value sheet)
+
+---
+### How auto-detection works (P-value overlay mode)
+Column names are automatically classified into **value / p-value / statistic** (exclusion-based):
+- **p-value columns**: trailing token is `p` / `pval` / `pvalue` / `padj` / `fdr` / `fwer` /
+  `qval` etc., or patterns like `adj.P.Val` / `P.Value` / `FDR q-val` / `NOM p-val`
+- **statistic columns (excluded)**: `stat` / `t` / `z` / `B` / `tstat` / `statistic` / `lfcSE` etc.
+- **value columns**: everything else (-> also generically supports sample-name-only formats)
+- **effect-size columns get priority display**: columns containing `log2FC` / `logFC` / `lfc` /
+  `fc` / `l2fc` / `avg_log2FC` / `NES` / `ES` etc. are shown first among value candidates.
+  Handles delimiters (`. _ -` space `/`) and unseparated compound words (`geneL2FC`) alike
+- **pairing**: picks the p-value column with the same comparison (prefix) as the value
+  column, **preferring adj/FDR** (order: adj/FDR -> FWER -> nominal). Ties are broken by
+  Jaro-Winkler string distance
+- By default, p-value / statistic columns are excluded from value-column candidates (a UI
+  checkbox lets you show all columns)
+
+Example supported formats: DESeq2 (`log2FC`/`pvalue`/`adj.pvalue`/`stat`), limma
+(`logFC`/`P.Value`/`adj.P.Val`/`t`/`B`), edgeR (`logFC`/`PValue`/`FDR`),
+GSEA (`NES`/`NOM p-val`/`FDR q-val`), and sample-name-only mean+p formats.
+
+### Notes
+- Supports **TSV / CSV / Excel** alike (Excel can also use the two-sheet layout)
+- Both values and P-values are auto-converted to numeric type (also handles scientific
+  notation strings like `1.5e-10`)
+- Duplicate column names are automatically renamed with a `_1`, `_2` suffix
+""")
+
     uploaded_file = st.file_uploader(" ", type=['txt','tsv','csv','xls','xlsx'])
 
     if uploaded_file is not None:
-        if input_file_type == "csv":
-            df = read_csv(uploaded_file, header = None, index_col = None)
+        if input_file_type == "auto":
+            # Excel is detected by extension; everything else uses sep=None (engine='python') to auto-detect
+            fname = uploaded_file.name.lower()
+            if fname.endswith(('.xls', '.xlsx')):
+                df = load_excel_with_optional_two_sheets(uploaded_file)
+            else:
+                try:
+                    # The read_csv wrapper doesn't take an engine argument, so call pd.read_csv directly
+                    df = pd.read_csv(uploaded_file, header=None, index_col=None,
+                                      sep=None, engine='python')
+                except Exception:
+                    uploaded_file.seek(0)
+                    df = read_csv(uploaded_file, header=None, index_col=None, sep='\t')
+        elif input_file_type == "csv":
+            df = read_csv(uploaded_file, header=None, index_col=None)
         elif input_file_type == 'tsv':
-            df = read_csv(uploaded_file, sep = '\t', header=None, index_col = None)
+            df = read_csv(uploaded_file, sep='\t', header=None, index_col=None)
         else:
-            df = read_excel(uploaded_file, index_col = None, header = None)
+            df = load_excel_with_optional_two_sheets(uploaded_file)
         st.write("Uploaded data:")
         st.write(df.head(3))
         st.write('Data Dimension: '+str(df.shape))
-
-        st.markdown("###### Data format should be genes as rows and sample as columns.")
-        st.markdown("""
-    |  | Sample1 | Sample2 |
-    | --- | --- | --- |
-    | Gene1 |  |  |
-    | Gene2 | ||
-
-    """)
-        st.write("    ")
 
         transpose_df = st.checkbox('Transpose the data?')
 
         if transpose_df:
             df = df.T
-        if not genome:
-            df.columns = df.iloc[0,:].tolist()   # Determine columns after transpose
-        else: # For homer annotate, add numbers to the beginning in order of appearance
-            org_col = df.iloc[0,:].tolist()
-            from collections import defaultdict
-            # Dictionary to track column name occurrences
-            column_counts = defaultdict(int)
-            # Generate new column names
-            new_columns = [org_col[0]]  # First column name as is
-            for col in org_col[1:]:
-                col = clean_column_name(col)
-                #col = str(col).rstrip('.0')
-                column_counts[col] += 1
-                if column_counts[col] > 1:
-                    new_col_name = f"{column_counts[col]}_{col}"
-                else:
-                    new_col_name = col
-                new_columns.append(new_col_name)
-
-            # Set new column names
-            df.columns = new_columns
-
-        df = df.drop(0, axis = 0) # Use first row as column name and remove
+        df.columns = df.iloc[0, :].tolist()   # set columns after transpose, since transposing shifts things
+        df = df.drop(0, axis=0)  # use the first row as column names, then drop it
         content = df.columns.tolist()
         # Handle data where R's (0,0) is blank ==============================
         if isinstance(content[0], float) and np.isnan(content[0]):
@@ -913,24 +992,28 @@ if use_upload == 'Yes':
    ##### file upload
 
 if df is not None:
-    # First check if P-value overlay mode
+    # Check first whether P-value overlay mode is active
     st.markdown('---')
     st.markdown("##### P-value overlay mode?")
     st.markdown("###### For GSEA results or datasets with value columns (e.g., NES) and p-value columns (e.g., FDR)")
-    use_pvalue_overlay_check = st.checkbox('Enable P-value overlay with significance dots', value=False)
+    st.caption("📋 See the **Data format examples** expander near the top of the page for details on data formats.")
+    _two_sheet_mode = st.session_state.get('hm_two_sheet_mode', False)
+    if _two_sheet_mode:
+        st.info("📑 Detected a two-sheet layout -> automatically turning P-value overlay ON. "
+                "Value columns (each sample) will be auto-paired with `{sample}.pval`.")
+    use_pvalue_overlay_check = st.checkbox('Enable P-value overlay with significance dots',
+                                           value=_two_sheet_mode)
 
     # Numeric conversion processing
+    nonzero = False
     if use_pvalue_overlay_check:
         # In P-value overlay mode, apply numeric conversion only to selected columns later
         st.info("💡 In P-value overlay mode, only selected columns will be converted to numeric values.")
         # Do not delete rows containing NA (string columns may exist)
     else:
         # In normal mode, convert all columns to numeric
+        st.markdown('---')
         nonzero = st.checkbox('Remove all zero genes?', value=True)
-        if nonzero:
-            df = df.loc[~(df==0).all(axis=1)] # Remove rows where all are 0
-        df = df.dropna(how='any', axis=0)
-        df = df.astype(float) # Strings may remain
 
     st.write(df.head(3))
 

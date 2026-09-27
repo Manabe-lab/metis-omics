@@ -97,12 +97,78 @@ def filter_blacklist(peak_file, blacklist_file, out_dir, logger):
     return filtered_path, removed
 
 
+def _run_callpeak_single(target_file, control_file, macs3_args, output_name,
+                         sample_dir, blacklist_path, logger):
+    """Run macs3 callpeak for a single target file. Returns (peak_count, output_files, filtered_files)."""
+    os.makedirs(sample_dir, exist_ok=True)
+
+    cmd = ["macs3", "callpeak", "-t", target_file]
+    if control_file:
+        cmd += ["-c", control_file]
+    cmd += ["-n", output_name, "--outdir", sample_dir]
+    cmd += macs3_args
+
+    logger.info(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    logger.info(f"stdout: {result.stdout}")
+    logger.info(f"stderr: {result.stderr}")
+
+    if result.returncode != 0:
+        raise RuntimeError(f"MACS3 callpeak failed for {os.path.basename(target_file)}: {result.stderr}")
+
+    # Blacklist filtering
+    filtered_files = []
+    if blacklist_path and os.path.isfile(blacklist_path):
+        bl_dir = os.path.join(sample_dir, "blacklist_filtered")
+        os.makedirs(bl_dir, exist_ok=True)
+        peak_suffixes = ('_peaks.narrowPeak', '_peaks.broadPeak',
+                         '_summits.bed')
+        for suffix in peak_suffixes:
+            pf = os.path.join(sample_dir, f"{output_name}{suffix}")
+            if os.path.isfile(pf):
+                fpath, removed = filter_blacklist(
+                    pf, blacklist_path, bl_dir, logger)
+                if fpath:
+                    filtered_files.append(fpath)
+
+    # Collect output files
+    output_files = []
+    for fname in os.listdir(sample_dir):
+        fp = os.path.join(sample_dir, fname)
+        if not fname.endswith('.bam') and os.path.isfile(fp):
+            output_files.append(fp)
+
+    # Count peaks
+    peak_count = 0
+    if filtered_files:
+        for fpath in filtered_files:
+            bn = os.path.basename(fpath)
+            if 'narrowPeak' in bn or 'broadPeak' in bn:
+                peak_count = count_peaks_narrowpeak(fpath)
+                break
+    if peak_count == 0:
+        for suffix in ('_peaks.narrowPeak', '_peaks.broadPeak'):
+            pf = os.path.join(sample_dir, f"{output_name}{suffix}")
+            if os.path.isfile(pf):
+                peak_count = count_peaks_narrowpeak(pf)
+                break
+    if peak_count == 0:
+        peak_file = os.path.join(sample_dir, f"{output_name}_peaks.xls")
+        if os.path.isfile(peak_file):
+            with open(peak_file) as f:
+                peak_count = sum(1 for line in f
+                                 if not line.startswith('#')
+                                 and line.strip()) - 1
+
+    return peak_count, output_files, filtered_files, result
+
+
 def run_callpeak(config, job_dir, save_dir, logger):
-    """Run macs3 callpeak."""
+    """Run macs3 callpeak — each target file processed individually."""
     target_files = config["target_files"]
     control_file = config.get("control_file")
     macs3_args = config.get("macs3_args", [])
-    output_name = config.get("output_name", "MACS3_output")
+    blacklist_path = config.get("blacklist_path")
 
     update_status(job_dir, status="processing",
                   step="Running MACS3 callpeak...",
@@ -115,89 +181,60 @@ def run_callpeak(config, job_dir, save_dir, logger):
     if control_file and not os.path.isfile(control_file):
         raise FileNotFoundError(f"Control not found: {control_file}")
 
-    # Build command
-    cmd = ["macs3", "callpeak", "-t"] + target_files
-    if control_file:
-        cmd += ["-c", control_file]
-    cmd += ["-n", output_name, "--outdir", save_dir]
-    cmd += macs3_args
+    total = len(target_files)
+    all_output_files = []
+    all_filtered_files = []
+    total_peaks = 0
+    last_result = None
 
-    logger.info(f"Running: {' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    logger.info(f"stdout: {result.stdout}")
-    logger.info(f"stderr: {result.stderr}")
+    for i, target_file in enumerate(target_files):
+        sample_name = os.path.splitext(os.path.basename(target_file))[0]
+        output_name = sample_name
 
-    if result.returncode != 0:
-        raise RuntimeError(f"MACS3 callpeak failed: {result.stderr}")
+        update_status(job_dir,
+                      step=f"Running MACS3 callpeak ({i+1}/{total}): "
+                           f"{sample_name}...",
+                      progress_pct=10 + int(70 * i / total))
 
-    # Blacklist filtering
-    blacklist_path = config.get("blacklist_path")
-    filtered_files = []
+        # Each sample gets its own subdirectory if multiple samples
+        if total > 1:
+            sample_dir = os.path.join(save_dir, sample_name)
+        else:
+            sample_dir = save_dir
+
+        pk, out_f, filt_f, last_result = _run_callpeak_single(
+            target_file, control_file, macs3_args, output_name,
+            sample_dir, blacklist_path, logger)
+
+        total_peaks += pk
+        all_output_files.extend(out_f)
+        all_filtered_files.extend(filt_f)
+        logger.info(f"Sample {sample_name}: {pk} peaks")
+
+    # Blacklist filtering status
     if blacklist_path and os.path.isfile(blacklist_path):
-        bl_dir = os.path.join(save_dir, "blacklist_filtered")
-        os.makedirs(bl_dir, exist_ok=True)
-        update_status(job_dir, step="Filtering blacklist regions...",
-                      progress_pct=80)
-        peak_suffixes = ('_peaks.narrowPeak', '_peaks.broadPeak',
-                         '_summits.bed')
-        total_bl_removed = 0
-        for suffix in peak_suffixes:
-            pf = os.path.join(save_dir, f"{output_name}{suffix}")
-            if os.path.isfile(pf):
-                fpath, removed = filter_blacklist(
-                    pf, blacklist_path, bl_dir, logger)
-                total_bl_removed += removed
-                if fpath:
-                    filtered_files.append(fpath)
-        logger.info(f"Blacklist filtering complete: "
-                    f"{total_bl_removed} peaks removed total")
+        update_status(job_dir, step="Blacklist filtering complete",
+                      progress_pct=85)
 
-    # Collect output files (exclude BAM and blacklist_filtered dir)
-    output_files = []
-    for fname in os.listdir(save_dir):
-        fp = os.path.join(save_dir, fname)
-        if not fname.endswith('.bam') and os.path.isfile(fp):
-            output_files.append(fp)
-
-    # Count peaks from filtered narrowPeak/broadPeak if available
-    peak_count = 0
-    if filtered_files:
-        for fpath in filtered_files:
-            bn = os.path.basename(fpath)
-            if 'narrowPeak' in bn or 'broadPeak' in bn:
-                peak_count = count_peaks_narrowpeak(fpath)
-                break
-    if peak_count == 0:
-        for suffix in ('_peaks.narrowPeak', '_peaks.broadPeak'):
-            pf = os.path.join(save_dir, f"{output_name}{suffix}")
-            if os.path.isfile(pf):
-                peak_count = count_peaks_narrowpeak(pf)
-                break
-    if peak_count == 0:
-        peak_file = os.path.join(save_dir, f"{output_name}_peaks.xls")
-        if os.path.isfile(peak_file):
-            with open(peak_file) as f:
-                peak_count = sum(1 for line in f
-                                 if not line.startswith('#')
-                                 and line.strip()) - 1
-
-    # Create ZIP (include both original and filtered)
-    zip_entries = list(output_files) + filtered_files
-    zip_path = os.path.join(save_dir, f"{output_name}_results.zip")
+    # Create ZIP (all samples)
+    zip_entries = list(all_output_files) + all_filtered_files
+    zip_name = config.get("output_name", "MACS3_output")
+    zip_path = os.path.join(save_dir, f"{zip_name}_results.zip")
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
         for fp in zip_entries:
             if fp != zip_path:
-                zf.write(fp, os.path.basename(fp))
+                arcname = os.path.relpath(fp, save_dir)
+                zf.write(fp, arcname)
 
     update_status(job_dir, status="done",
-                  step=f"Complete: {peak_count} peaks detected",
+                  step=f"Complete: {total_peaks} peaks ({total} samples)",
                   progress_pct=100, finished_at=now_iso(),
-                  output_files=output_files,
+                  output_files=all_output_files,
                   zip_path=zip_path,
-                  peak_count=peak_count,
-                  macs3_stdout=result.stdout[-2000:] if result.stdout else "",
-                  macs3_stderr=result.stderr[-2000:] if result.stderr else "")
-    logger.info(f"Done: {peak_count} peaks -> {save_dir}")
+                  peak_count=total_peaks,
+                  macs3_stdout=last_result.stdout[-2000:] if last_result and last_result.stdout else "",
+                  macs3_stderr=last_result.stderr[-2000:] if last_result and last_result.stderr else "")
+    logger.info(f"Done: {total_peaks} peaks ({total} samples) → {save_dir}")
 
 
 def run_hmmratac(config, job_dir, save_dir, logger):
