@@ -123,6 +123,49 @@ def make_r_compatible_column_names(df):
 
     return df
 
+
+LATENT_PREFIX_RE = re.compile(r'^(SVA|ISVA|RUVS|RUVG|RUVIII)(\d+)_')
+
+
+def extract_latent_prefix(col_name):
+    """Return the latent prefix of a column name (e.g. 'SVA1', 'ISVA2', 'RUVS3', '').
+    "SVA1_LPA_vs_ctrl.log2FC" -> "SVA1". Empty string if there is no prefix."""
+    m = LATENT_PREFIX_RE.match(str(col_name))
+    return f"{m.group(1)}{m.group(2)}" if m else ""
+
+
+def strip_latent_prefix(col_name):
+    """Return the column name with its latent prefix removed.
+    "SVA1_LPA_vs_ctrl.log2FC" -> "LPA_vs_ctrl.log2FC". Unchanged if there is no prefix."""
+    return LATENT_PREFIX_RE.sub('', str(col_name))
+
+
+def list_latent_prefixes(columns):
+    """Return the unique latent prefixes in a list of column names, in ascending order.
+    "" (= base, no prefix) is placed first if any such column exists."""
+    seen = set()
+    for c in columns:
+        seen.add(extract_latent_prefix(c))
+    # base (no prefix) first, then SVA1, SVA2, ..., ISVA1, ..., RUVS1, ...
+    def _key(p):
+        if p == '':
+            return (0, 0)
+        m = LATENT_PREFIX_RE.match(p + '_')
+        if not m:
+            return (99, p)
+        order = {'SVA': 1, 'ISVA': 2, 'RUVS': 3, 'RUVG': 4, 'RUVIII': 5}.get(m.group(1), 99)
+        return (order, int(m.group(2)))
+    return sorted(seen, key=_key)
+
+
+def filter_columns_by_latent(columns, prefix):
+    """Return only the columns carrying the given prefix.
+    With prefix='' (base), return the columns that have no latent prefix."""
+    if prefix == '':
+        return [c for c in columns if not LATENT_PREFIX_RE.match(str(c))]
+    return [c for c in columns if extract_latent_prefix(c) == prefix]
+
+
 def remove_after_space(i):
     # Remove brackets and their contents first
     pattern = r'\s*[\(\[\{\<][^\)\]\}\>]*[\)\]\}\>]'
@@ -197,12 +240,17 @@ def _load_h5ad_server(file_path, _mtime):
     return sc.read_h5ad(file_path)
 
 
-def server_h5ad_selector(prefix=""):
-    """Server-side h5ad file selector UI. Returns absolute path or None."""
+def server_h5ad_selector(prefix="", file_extensions=('.h5ad',),
+                         file_label="h5ad file"):
+    """Server-side file selector UI (tree view). Returns absolute path or None.
+
+    Picks a base directory via a selectbox, then selects a file beneath it
+    using server_file_tree_browser (single selection, compact view).
+    """
     base_key = f'{prefix}_srv'
 
-    # Base directory
-    available_dirs = {k: v for k, v in H5AD_DIRECTORIES.items() if os.path.isdir(v)}
+    available_dirs = {k: v for k, v in H5AD_DIRECTORIES.items()
+                      if os.path.isdir(v)}
     if not available_dirs:
         st.warning("No available server directories found.")
         return None
@@ -211,67 +259,16 @@ def server_h5ad_selector(prefix=""):
                              key=f'{base_key}_base')
     base_path = available_dirs[base_name]
 
-    # Subdirectory navigation via session_state
-    cur_key = f'{base_key}_cur'
-    if cur_key not in st.session_state or \
-       not st.session_state[cur_key].startswith(base_path):
-        st.session_state[cur_key] = base_path
-    cur_path = st.session_state[cur_key]
-
-    # Ensure current path still exists
-    if not os.path.isdir(cur_path):
-        st.session_state[cur_key] = base_path
-        cur_path = base_path
-
-    # Subdirectory listing
-    try:
-        subdirs = sorted([d for d in os.listdir(cur_path)
-                          if os.path.isdir(os.path.join(cur_path, d))
-                          and not d.startswith('.')])
-    except PermissionError:
-        st.warning("Permission denied.")
-        return None
-
-    choices = ["(Current folder)"]
-    if cur_path != base_path:
-        choices.append("Parent folder")
-    choices.extend(subdirs)
-
-    nav = st.selectbox("Folder", choices, key=f'{base_key}_nav')
-    if nav == "Parent folder" and cur_path != base_path:
-        st.session_state[cur_key] = os.path.dirname(cur_path)
-        st.rerun()
-    elif nav not in ("(Current folder)", "Parent folder"):
-        st.session_state[cur_key] = os.path.join(cur_path, nav)
-        st.rerun()
-
-    # Show relative path
-    rel = cur_path.replace(base_path, "") or "/"
-    st.caption(f"{base_name}{rel}")
-
-    # h5ad file listing
-    try:
-        h5ad_files = sorted([f for f in os.listdir(cur_path)
-                             if f.endswith('.h5ad')])
-    except PermissionError:
-        st.warning("Cannot list files.")
-        return None
-
-    if not h5ad_files:
-        st.info("No h5ad files in this folder.")
-        return None
-
-    # File labels with size
-    file_labels = []
-    for f in h5ad_files:
-        fp = os.path.join(cur_path, f)
-        size_mb = os.path.getsize(fp) / (1024 * 1024)
-        file_labels.append(f"{f}  ({size_mb:.0f} MB)")
-
-    sel_idx = st.selectbox("h5ad file", range(len(h5ad_files)),
-                           format_func=lambda i: file_labels[i],
-                           key=f'{base_key}_file')
-    return os.path.join(cur_path, h5ad_files[sel_idx])
+    # Keep selection state separate per root, so switching roots doesn't
+    # leave a stale path from another root behind.
+    slug = "".join(c if c.isalnum() else "_" for c in base_name)
+    return server_file_tree_browser(
+        label=file_label,
+        root_dir=base_path,
+        file_extensions=tuple(file_extensions),
+        key_prefix=f'{base_key}_{slug}',
+        multiple=False,
+    )
 
 
 def server_h5ad_saver(adata, default_name, prefix=""):
@@ -633,6 +630,113 @@ def share_adata(adata, source_name, app_name):
         'n_obs': adata.n_obs,
         'n_vars': adata.n_vars,
     }
+
+
+def break_ties_with_lfc(score, key=None, cap=1e-6):
+    """Deterministically separate tied scores in a GSEA rank file using a
+    secondary key (signed LFC x inv) [Layer 2]. Shared by GSEApy / rnkgene / decoupler.
+
+    - Final order = (score descending, key descending, gene name ascending)
+    - Each tie group is spread by a tiny amount that stays inside the local gap to
+      the neighbouring distinct scores, so the relative order of genes whose
+      original scores differed can never change
+    - GSEA/fgsea re-sorts by value, so the values themselves (not the row order)
+      have to be made distinct
+    - The p=0 group is already separated by a wide margin (+-324 + LFC) by the
+      caller (Layer 1) and is therefore not tied; this function leaves it alone.
+      Only genuine ties in the middle or ties caused by rounding are nudged apart.
+
+    Parameters
+    ----------
+    score : pd.Series  index=gene
+    key   : pd.Series or None  secondary key (signed LFC x inv_parameter). With None,
+            determinism comes from the gene name alone (e.g. single stat/effect column mode).
+    cap   : float  maximum separation width per tie group (small enough to
+            essentially preserve the |score|^p weighting)
+
+    Returns
+    -------
+    new_score : pd.Series  perturbed scores (index=gene)
+    detail    : pd.DataFrame or None  the genes separated out of ties, with
+                [orig_score, tiebreak_key, new_score] (index=gene). None if there were no ties.
+    """
+    import numpy as np
+    import pandas as pd
+
+    if score.is_unique:                       # all score values distinct = no ties
+        return score, None
+    sc = score.to_numpy(dtype=float)
+    n = len(sc)
+    if key is not None:
+        kk = np.asarray(key, dtype=float)      # comes from the same df as score, so already aligned
+        kk = np.where(np.isnan(kk), 0.0, kk)
+    else:
+        kk = np.zeros(n)
+    gstr = np.asarray(score.index).astype(str)
+    # Order: score desc -> key desc -> gene name asc (handled positionally, without reindex)
+    order = np.lexsort((gstr, -kk, -sc))
+    s = sc[order]
+    ks = kk[order]                     # key after reordering (aligned with score)
+    new = s.copy()
+    affected = np.zeros(n, dtype=bool)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and s[j + 1] == s[i]:
+            j += 1
+        r = j - i + 1
+        if r > 1:
+            S = s[i]
+            up = (s[i - 1] - S) if i > 0 else np.inf
+            dn = (S - s[j + 1]) if j + 1 < n else np.inf
+            local = min(up, dn)
+            if not np.isfinite(local):
+                local = 1.0
+            band = min(0.49 * local, cap)
+            # Offset by the RANK of the key -> identical keys get an identical offset
+            # (= the tie is kept). Only genuinely different keys are separated; ties are
+            # never broken by fabricating an order from the gene name.
+            # Floating-point noise (1 ULP ~ 1e-15) can make two FCs differ by a hair, so
+            # distinctness is judged after rounding to a meaningful number of digits.
+            grp_keys = np.round(ks[i:j + 1], 10)
+            uniq_keys = np.unique(grp_keys)[::-1]      # distinct keys, descending
+            d = len(uniq_keys)
+            if d > 1:                                  # only break the tie when the key can tell them apart
+                half_d = max((d - 1) / 2.0, 1)
+                rank_map = {kv: u for u, kv in enumerate(uniq_keys)}
+                for m in range(r):
+                    u = rank_map[grp_keys[m]]
+                    new[i + m] = S + band * ((d - 1) / 2.0 - u) / half_d
+                    affected[i + m] = (new[i + m] != s[i + m])
+            # d == 1: score and key are both equal (after rounding) = indistinguishable
+            # -> leave the tie in place (and keep it out of the detail table)
+        i = j + 1
+    new_full = np.empty(n)
+    new_full[order] = new
+    aff_full = np.zeros(n, dtype=bool)
+    aff_full[order] = affected
+    new_score = pd.Series(new_full, index=score.index)
+    detail = pd.DataFrame({
+        'orig_score': sc[aff_full],
+        'tiebreak_key': kk[aff_full],
+        'new_score': new_full[aff_full],
+    }, index=score.index[aff_full])
+    return new_score, detail
+
+
+def show_tie_break_info(st, detail, key_name="LFC"):
+    """Shared helper that renders the detail returned by break_ties_with_lfc in Streamlit."""
+    if detail is None or len(detail) == 0:
+        return
+    n = len(detail)
+    n_groups = detail['orig_score'].nunique()
+    st.info(
+        f"🔗 Tie-break: separated tied scores for {n} genes in {n_groups} group(s) "
+        f"using {key_name} (surrounding order preserved, fully reproducible)."
+    )
+    with st.expander("Tie-break details (before → after)", expanded=False):
+        st.dataframe(detail.sort_values('new_score', ascending=False),
+                     use_container_width=True)
 
 
 def _fmt_file_size(size):
