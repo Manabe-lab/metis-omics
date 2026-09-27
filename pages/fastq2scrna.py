@@ -169,6 +169,18 @@ SCALA_BASE = os.environ.get(
     os.path.expanduser("~/scala_data/Personal_folders"),
 )
 
+def _default_work_dir():
+    """Default directory for pipeline work dirs.
+
+    Set SCRNA_WORK_DIR to point at a fast, roomy disk; otherwise ~/analysis is used.
+    """
+    d = os.environ.get("SCRNA_WORK_DIR")
+    if d and os.path.isdir(d) and os.access(d, os.W_OK):
+        return d.rstrip("/") + "/"
+    return str(Path.home() / "analysis") + "/"
+
+DEFAULT_WORK_DIR = _default_work_dir()
+
 # Master hashtag database
 HASHTAG_DB_PATH = os.path.join(_STREAMLIT_DIR, "data", "totalseq_hashtag_barcodes.csv")
 
@@ -2600,7 +2612,7 @@ with tab_local:
 
     local_work_dir = st.text_input(
         "Work directory",
-        value=str(Path.home() / "analysis"),
+        value=DEFAULT_WORK_DIR,
         key="local_work_dir",
         placeholder="/data/analysis/project_scRNA",
     )
@@ -2936,7 +2948,7 @@ with tab_azenta:
                     # Download start UI
                     dropbox_work_dir = st.text_input(
                         "Work directory (download destination)",
-                        value=str(Path.home() / "analysis"),
+                        value=DEFAULT_WORK_DIR,
                         key="dropbox_work_dir",
                         placeholder="/data/analysis/project_scRNA",
                     )
@@ -3054,7 +3066,7 @@ with tab_azenta:
                 else:
                     gdrive_work_dir = st.text_input(
                         "Work directory (download destination)",
-                        value=str(Path.home() / "analysis"),
+                        value=DEFAULT_WORK_DIR,
                         key="gdrive_work_dir",
                         placeholder="/data/analysis/project_scRNA",
                     )
@@ -3464,10 +3476,10 @@ with tab_azenta:
 
                 _peak_need = max((_gsm_need_bytes(g) for g in selected_gsms), default=0)
                 _total_need = sum(_gsm_need_bytes(g) for g in selected_gsms)
-                _work_dir_now = st.session_state.get("azenta_work_dir", str(Path.home() / "analysis"))
+                _work_dir_now = st.session_state.get("azenta_work_dir", DEFAULT_WORK_DIR)
                 try:
                     _free_bytes = shutil.disk_usage(
-                        _work_dir_now if os.path.isdir(_work_dir_now) else str(Path.home() / "analysis")
+                        _work_dir_now if os.path.isdir(_work_dir_now) else DEFAULT_WORK_DIR
                     ).free
                 except OSError:
                     _free_bytes = 0
@@ -3708,17 +3720,17 @@ with tab_azenta:
     st.subheader("4. Output")
 
     # When Dropbox / Google Drive download is complete, default work_dir to the download destination
-    _default_work_dir = str(Path.home() / "analysis")
+    _az_work_dir_default = DEFAULT_WORK_DIR
     if dropbox_downloaded:
         _dl_fdir = st.session_state["scrna_dropbox_downloaded"]["fastq_dir"]
-        _default_work_dir = os.path.dirname(_dl_fdir)
+        _az_work_dir_default = os.path.dirname(_dl_fdir)
     elif gdrive_downloaded:
         _dl_fdir = st.session_state["scrna_gdrive_downloaded"]["fastq_dir"]
-        _default_work_dir = os.path.dirname(_dl_fdir)
+        _az_work_dir_default = os.path.dirname(_dl_fdir)
 
     az_work_dir = st.text_input(
         "Work directory",
-        value=_default_work_dir,
+        value=_az_work_dir_default,
         key="azenta_work_dir",
         placeholder="/data/analysis/project_scRNA",
     )
