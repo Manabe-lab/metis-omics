@@ -21,6 +21,10 @@ from natsort import natsorted
 from helper_func import clear_old_directories
 from helper_func import clear_old_files
 from helper_func import check_species_index
+from helper_func import (list_latent_prefixes, filter_columns_by_latent)
+from helper_func import calc_rank
+from term_format import (format_term_label, COLLECTION_PREFIXES, CAPS_MODES,
+                         DEFAULT_STRIP_PREFIXES)
 import time
 import seaborn as sns
 from matplotlib.cm import ScalarMappable
@@ -55,6 +59,69 @@ st.markdown("""
     }
 </style>
 """, unsafe_allow_html=True)
+
+
+def load_omnipath_dataset(species, dataset_key):
+    """Load the given dataset from the OmniPath cache and return a {term: gene_list} dict.
+
+    For GSEApy: GSEA/ORA treats gene sets as binary, so sign information is dropped.
+    Pathway-source datasets such as PROGENy are likewise converted to the gene_list format.
+
+    Args:
+        species: "human" or "mouse"
+        dataset_key: e.g. "omnipath", "collectri", "dorothea", "pathwayextra",
+                     "kinaseextra", "ligrecextra", "tf_target",
+                     "progeny_top100", "progeny_top500", etc.
+
+    Returns:
+        dict[str, list[str]] -- term name -> gene members,
+        or None if the cache has not been fetched
+    """
+    import glob, pandas as pd
+    org = "human" if species == "human" else "mouse"
+    cache_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "db", "OmniPath_cache")
+    files = sorted(glob.glob(os.path.join(cache_dir, f"{dataset_key}__{org}__*.parquet")))
+    if not files:
+        return None
+    df = pd.read_parquet(files[-1])
+    # source column (TF / pathway / complex name) and target / target_genesymbol columns
+    if "source_genesymbol" in df.columns and "target_genesymbol" in df.columns:
+        # interactions-type dataset
+        src_col = "source_genesymbol"
+        tgt_col = "target_genesymbol"
+    else:
+        src_col, tgt_col = "source", "target"
+    if src_col not in df.columns or tgt_col not in df.columns:
+        return None
+    # Build a gene list for each term (deduplicated)
+    out = {}
+    for src, sub in df.groupby(src_col):
+        genes = list({str(g) for g in sub[tgt_col] if pd.notna(g) and str(g).strip()})
+        if genes:
+            out[str(src)] = genes
+    return out
+
+
+def list_omnipath_datasets(species):
+    """Return the list of datasets present in the OmniPath cache."""
+    import glob
+    org = "human" if species == "human" else "mouse"
+    cache_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "db", "OmniPath_cache")
+    if not os.path.isdir(cache_dir):
+        return []
+    found = set()
+    for f in os.listdir(cache_dir):
+        # {dataset}__{org}__YYYYMMDD.parquet
+        if f"__{org}__" in f and f.endswith(".parquet"):
+            ds = f.split(f"__{org}__")[0]
+            found.add(ds)
+    # Tidy up the ordering (PROGENy -> signaling -> TF)
+    order = ["progeny_top100", "progeny_top300", "progeny_top500", "progeny_top1000",
+             "omnipath", "collectri", "dorothea", "pathwayextra", "kinaseextra",
+             "ligrecextra", "tf_target", "complexes"]
+    return [d for d in order if d in found] + sorted(found - set(order))
 
 
 # Function to set plot style
@@ -654,71 +721,6 @@ def add_GO_term(i):
     return new_cont
 
 
-@st.cache_data
-def calc_rank(df, P_column, FC_column, rank_metric, Gene_column, inv_switch):
-    orig_len = len(df)
-
-    # DESeq2 stat/limma t mode
-    if rank_metric == "DESeq2 stat/limma t":
-        df = df[np.isfinite(df[P_column]) & pd.notnull(df[P_column])]
-        if len(df) < orig_len:
-            st.warning("The stat column contains inf or NA")
-        inv_parameter = 1
-        if inv_switch:
-            inv_parameter = -1
-        df.loc[:, 'score'] = df[P_column] * inv_parameter
-        return df['score'].to_frame()
-
-    # Standard P-value and FC mode
-    df = df[np.isfinite(df[P_column]) & pd.notnull(df[P_column])]     # Remove rows with NA in FC or p
-    df = df[np.isfinite(df[FC_column]) & pd.notnull(df[FC_column])]
-    if len(df) < orig_len:
-        st.warning("The P or FC columns contain inf or NA")
-    # Check if p=0 exists
-    inv_parameter = 1
-    if inv_switch:
-        inv_parameter = -1
-    p_0 = (df.loc[:,P_column] == 0)
-    if not any(p_0):
-        #Create score
-        if rank_metric == 'sign(LFC) x -log10(P)':
-            df.loc[:, 'score'] = df.apply(lambda x: -1 * np.log10(x[P_column]) * np.sign(x[FC_column]) * inv_parameter, axis =1)
-        else:
-            df.loc[:, 'score'] = df.apply(lambda x: -1 * np.log10(x[P_column]) * x[FC_column] * inv_parameter, axis =1)
-     # When p=0 exists
-    else:
-        st.write("p=0 data are:")
-        st.write(df.loc[(df.loc[:,P_column] == 0), (Gene_column, FC_column, P_column)])
-        # 0e0 is read as such - LogFC should also be 0
-        if any((df.loc[:,FC_column] == 0) & (df.loc[:,P_column] == 0)):
-            st.write("And FC=0. Probably original 0.00E+00 means 1.")
-            st.write(df.loc[((df.loc[:,FC_column] == 0) & (df.loc[:,P_column] == 0)), [Gene_column,FC_column,P_column]])
-            st.write("Convert 0 to 1.")
-            df.loc[((df.loc[:,FC_column] == 0) & (df.loc[:,P_column] == 0)), [FC_column,P_column]] = [1,1]
-            p_0 = (df.loc[:,P_column] == 0) # p=0 with FC>0
-            if any(p_0):
-                st.write("Remaining p=0 data are:")
-                st.write(df.loc[(df.loc[:,P_column] == 0), (Gene_column, FC_column, P_column)])
-
-        if rank_metric == 'sign(LFC) x -log10(P)':
-            df.loc[:, 'score'] = df.apply(lambda x: -1 * np.log10(x[P_column]) * np.sign(x[FC_column]) * inv_parameter, axis =1)
-        else:
-            df.loc[:, 'score'] = df.apply(lambda x: -1 * np.log10(x[P_column]) * x[FC_column] * inv_parameter, axis =1)
-        #Seurat "MAST" is around 318?
-        if input_file_type == 'Seurat':
-            #max_score = np.log10(1e-324) # 1e-324 == 0 becomes TRUE, log10 calculation gives inf
-            max_score = -324
-            st.write("\nMax score: "+str(max_score))
-        else:
-            #max_score = np.log10(1e-324) # 1e-324 == 0 becomes TRUE in python, 1e-324 + 1e-323 also calculates
-            max_score = -324
-            st.write("\nMax score: "+str(max_score))
-        # Add FC value for ranking
-        df.loc[(p_0 & (df.loc[:,FC_column]>0)),'score'] = max_score * -1 + df.loc[:,FC_column] * inv_parameter #Must enclose conditions in parentheses!!!
-        df.loc[(p_0 & (df.loc[:,FC_column]<0)),'score'] = max_score + df.loc[:,FC_column] * inv_parameter
-        st.write('Ranking score are -log10(P-values)')
-    return df['score'].to_frame() #Convert to DF before returning
-
 st.sidebar.title("Options")
 # --- Initialising SessionState ---
 if "gseacalc" not in st.session_state:
@@ -854,6 +856,21 @@ if Analysis_mode == "Over-representation":
 
             else:
                 st.info("📊 DEG result file detected")
+
+                # Latent factor filter: when DE_count.py used SVA/iSVA/RUVs, columns come
+                # prefixed with SVA{x}_/ISVA{x}_/RUVS{k}_, so narrow down by prefix.
+                _latent_prefixes = list_latent_prefixes(pvalue + fc)
+                if len(_latent_prefixes) > 1:
+                    _label_map = {p: ("(base)" if p == "" else p) for p in _latent_prefixes}
+                    _latent_pick = st.radio(
+                        "Latent factor filter",
+                        _latent_prefixes,
+                        format_func=lambda p: _label_map[p],
+                        horizontal=True, key="gseapy_ora_latent_filter",
+                        help="Narrow down by DE_count.py's SVA{x}_/ISVA{x}_/RUVS{k}_ prefix. "
+                             "**base** is the result without latent-factor correction")
+                    pvalue = filter_columns_by_latent(pvalue, _latent_pick)
+                    fc     = filter_columns_by_latent(fc,     _latent_pick)
 
                 P_column = st.selectbox('Select P-value column', pvalue)
                 FC_column = st.selectbox('Select FC column', fc)
@@ -1226,7 +1243,16 @@ elif Analysis_mode == "Prerank":
             if rank_source == 'P values (DEA results)':
                 rank_metric = st.radio(
                     "Ranking metric:",
-                    ('sign(LFC) x -log10(P)', 'LFC x -log10(p)', "DESeq2 stat/limma t"), index = 0)
+                    ('sign(LFC) x -log10(P)', 'LFC x -log10(p)', "DESeq2 stat/limma t",
+                     "Effect size only (LFC/coef)"),
+                    index = 0,
+                    help=(
+                        "sign(LFC)x-log10(P): traditional signed significance (used in most papers)\n"
+                        "LFC x -log10(p): same as above, weighted by effect size\n"
+                        "DESeq2 stat/limma t: use the t-statistic as-is\n"
+                        "Effect size only: rank directly by LFC or coef (e.g. memento's de_coef).\n"
+                        "  -> recommended when the P-value is unreliable (n=1 vs n=1, memento n<=1/group, etc.)"
+                    ))
                     # calculate stat value
                 # Copy index to Gene column
                 df['Gene'] = df.index
@@ -1241,8 +1267,43 @@ elif Analysis_mode == "Prerank":
                 gene = [i for i in content if (i not in pvalue) and (i not in fc)]
 
                 if rank_metric == "DESeq2 stat/limma t":
-                    statvalue = [i for i in content if ('stat' in i) or ('t' in i)]
+                    # Bug fix: the previous code used the partial match `('stat' in i) or ('t' in i)`,
+                    # which also picked up any column containing 't' in its name (e.g.
+                    # 'X24h_BMDM_LPA1', 'ctrl_vs_LPA.log2FC') as a candidate.
+                    # Restrict to the conventional column names for DESeq2 stat / edgeR LR / limma t:
+                    #   - DE_count / Calc_DESeq2 output: `<comp>.stat`
+                    #   - direct DESeq2 results() / limma topTable: bare `stat` or `t`
+                    #   - snake_case `<comp>_stat`
+                    # If nothing matches, fall back to offering all columns for manual selection.
+                    def _is_stat_col(c):
+                        cl = c.lower()
+                        return (cl.endswith('.stat') or cl.endswith('_stat')
+                                or cl in ('stat', 't'))
+                    statvalue = [i for i in content if _is_stat_col(i)]
+                    if not statvalue:
+                        st.info("Auto-detection found no stat-like column "
+                                "(expected `<comp>.stat`, `stat`, or `t`). "
+                                "Showing all columns — pick manually.")
+                        statvalue = content
                     stat_column = st.selectbox('Select stat column', statvalue)
+                    if "Gene" in content:
+                        Gene_column = "Gene"
+                    elif "Symbol" in content:
+                        Gene_column = "Symbol"
+                    else:
+                        Gene_column = st.selectbox('Select gene column', gene)
+                elif rank_metric == "Effect size only (LFC/coef)":
+                    # Use the effect size directly: LFC, coef, de_coef, dv_coef, etc.
+                    effect_patterns = ['log2fc','logfc','fold','coef','de_coef','dv_coef','avg_log2fc','lfc']
+                    effectvalue = [i for i in content if any(p in i.lower() for p in effect_patterns)]
+                    if len(effectvalue) == 0:
+                        # fallback: choose from all numeric columns
+                        effectvalue = [c for c in content if pd.api.types.is_numeric_dtype(df[c])]
+                    stat_column = st.selectbox(
+                        'Select effect size column (LFC, de_coef, dv_coef, etc.)',
+                        effectvalue,
+                        help='Build a rank that does not depend on the P-value. Recommended for n=1 vs n=1 or when using memento.')
+                    st.info("⚠️ Using effect size only: the P-value is not used for ranking. Recommended for n=1 vs n=1 designs or memento.")
                     if "Gene" in content:
                         Gene_column = "Gene"
                     elif "Symbol" in content:
@@ -1272,19 +1333,39 @@ elif Analysis_mode == "Prerank":
                         'Select gene column',
                         gene)
 
-                inv_switch = st.checkbox('Invert the sign')
+                inv_switch = st.checkbox(
+                    'Invert the sign',
+                    help="When ON, flips the sign of the score (score -> -score). Downstream GSEA's "
+                         "'Upregulated' / 'Downregulated' will be shown for the flipped direction."
+                         " If the original comparison is `A vs B`, the results are effectively for `B vs A`.")
+                if inv_switch:
+                    st.warning(
+                        "🔁 **Sign inverted**: the sign of the rank will be flipped."
+                        " In the GSEA results, 'Upregulated' should be interpreted as **Down** in the "
+                        "original data, and 'Downregulated' as **Up**."
+                        " If the original comparison was `A vs B`, this is effectively a `B vs A` analysis."
+                        " An `_inverted` suffix will also be added to the output dir/zip name.")
 
                 if rank_metric == "DESeq2 stat/limma t":
                     rnk = calc_rank(df, stat_column, None, rank_metric, Gene_column, inv_switch)
+                    st.caption("Top 5 genes")
+                    st.write(rnk.head())
+                    rnk_name = stat_column
+                elif rank_metric == "Effect size only (LFC/coef)":
+                    # stat_column holds the effect size column
+                    rnk = calc_rank(df, stat_column, None, rank_metric, Gene_column, inv_switch)
+                    st.caption("Top 5 genes")
                     st.write(rnk.head())
                     rnk_name = stat_column
                 else:
                     df_sub = df[[P_column, FC_column]]
                     rnk = calc_rank(df, P_column, FC_column, rank_metric, Gene_column, inv_switch)
+                    st.caption("Top 5 genes")
                     st.write(rnk.head())
                     rnk_name = P_column
                 st.session_state.rnk = rnk
                 st.session_state.rnk_name = rnk_name
+                st.session_state.rnk_inverted = bool(inv_switch)
 
             else:  # PCA loadings mode
                 # Copy index to Gene column
@@ -1312,7 +1393,20 @@ elif Analysis_mode == "Prerank":
                 else:
                     Gene_column = st.selectbox('Select gene column', gene)
 
-                inv_switch = st.checkbox('Invert the sign')
+                inv_switch = st.checkbox(
+                    'Invert the sign',
+                    help="When ON, flips the sign of the PCA loading (loading -> -loading)."
+                         " In downstream GSEA, 'Upregulated' is interpreted as gene sets that "
+                         "contributed in the negative direction on the original PC, and "
+                         "'Downregulated' as the positive direction.",
+                    key='inv_switch_pca')
+                if inv_switch:
+                    st.warning(
+                        "🔁 **Sign inverted (PCA loading)**: the sign of the loading is flipped."
+                        " In the GSEA results, 'Upregulated' = gene sets contributing in the "
+                        "**negative** direction on the original PC axis, "
+                        "'Downregulated' = the **positive** direction."
+                        " An `_inverted` suffix will also be added to the output dir/zip name.")
 
                 # Convert loadings values to rank file
                 rnk = df[[Gene_column, Loading_column]].copy()
@@ -1331,6 +1425,7 @@ elif Analysis_mode == "Prerank":
                 rnk_name = Loading_column
                 st.session_state.rnk = rnk
                 st.session_state.rnk_name = rnk_name
+                st.session_state.rnk_inverted = bool(inv_switch)
 
     else:# rank file
 
@@ -1340,12 +1435,17 @@ elif Analysis_mode == "Prerank":
             rnk = read_csv(uploaded_rnk, index_col=0, sep='\t', header = None)
             st.session_state.rnk = rnk
             st.session_state.rnk_name = rnk_name
+            # Explicitly clear the flag for direct rnk uploads, which have no invert UI
+            # (prevents a stale flag from a previous run from persisting)
+            st.session_state.rnk_inverted = False
 
     if st.session_state.rnk is not None and st.session_state.rnk_name is not None:
         rnk = st.session_state.rnk
         rnk_name = st.session_state.rnk_name
         species = st.radio("Species:", ('mouse','human'), index = check_species_index(rnk.index.to_list()[:50]))
-        db = st.radio("DB:", ('mSigDB','Enrichr', 'Homemade', 'Your own GMT file'))
+        db = st.radio("DB:", ('mSigDB','Enrichr', 'Homemade', 'Your own GMT file'),
+                      help="GSEA only works with binary gene sets. For signed sets (CollecTRI/PROGENy, etc.), "
+                           "the sign is lost, so use Rank mode + ulm/viper on the decoupleR page instead.")
 
         if db == 'mSigDB':
             if species == 'mouse':
@@ -1414,6 +1514,33 @@ elif Analysis_mode == "Prerank":
         for i in list(GO.keys()):
             GO[i.replace("_"," ")] = GO.pop(i)
 
+        # --- Term name formatting (shared by all plots). Renames the GO keys themselves, so
+        #     it is reflected in the barplot / dotplot / enrichment(ES) plot / enrichment_map /
+        #     results table alike. Changing this requires re-running the analysis (GO is
+        #     consumed when Run is pressed).
+        with st.sidebar:
+            with st.expander("🔤 Term name formatting", expanded=False):
+                term_fmt_on = st.checkbox(
+                    "Tidy gene-set / term names", value=False,
+                    help="Reformats the loaded gene set names, applied consistently to the barplot, "
+                         "dotplot, enrichment plot, and results table. When ON, the term names in the "
+                         "output files are also the formatted names. Re-run 'Run prerank GSEA test' "
+                         "after changing this.")
+                term_fmt_caps = st.selectbox(
+                    "Capitalization", CAPS_MODES,
+                    index=CAPS_MODES.index("Title Case (preserve acronyms)"))
+                term_fmt_strip = st.multiselect(
+                    "Collection prefixes to remove", COLLECTION_PREFIXES,
+                    default=DEFAULT_STRIP_PREFIXES)
+        if term_fmt_on:
+            new_GO = {}
+            for k in list(GO.keys()):
+                nk = format_term_label(k, term_fmt_strip, term_fmt_caps)
+                if nk in new_GO:        # keep the original name on collision (avoid dropping a gene set)
+                    nk = k
+                new_GO[nk] = GO[k]
+            GO = new_GO
+
         min_size = 15
         max_size = 500
         seed = 6
@@ -1455,6 +1582,10 @@ elif Analysis_mode == "Prerank":
         GO_name_dir = "_".join(GO_name).replace('.gmt','')
         rnk_name_dir = rnk_name.replace(".rnk",'')
         rnk_name_dir = rnk_name_dir.replace(".rank",'')
+        # If the sign was inverted, add a suffix to the dir/zip name so the inverted
+        # run can be identified even from the output archive alone
+        if st.session_state.get('rnk_inverted', False):
+            rnk_name_dir += '_inverted'
 
 
         gsea_dir = gsea_temp_dir + "/" + rnk_name_dir + "_" + GO_name_dir # Create directory
@@ -1830,6 +1961,12 @@ elif Analysis_mode == "Prerank":
 
 
 
+            include_summary = st.checkbox(
+                'Include up/down enrichment summary sheets (original GSEA-style; slower)',
+                value=True, key='gsea_include_summary',
+                help='Renders each of the up to 16 enrichment plots and assembles them into up/down summary '
+                     'sheets. When OFF, all plot generation is skipped and the download package is built '
+                     'quickly from just the report/rnk/gmt/barplot (GSEA itself is not re-run).')
             if st.button('Prepare result files to download'):
                 progress_text = "Operation in progress. Please wait."
                 my_bar = st.progress(0, text=progress_text)
@@ -1845,134 +1982,114 @@ elif Analysis_mode == "Prerank":
                 percent_count = 0.5 / (num_up_fig + num_down_fig + 18)
                 percent_complete = 0
 
-                for i in range(num_up_fig):
-                    enrichment_term = up_res.index.values[i]
-                    if prerank_method == 'fgsea (R)':
-                        # Save plot for fgsea results using R
-                        output_file = gsea_dir + '/upregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf'
-                        pre_res.plot_with_r(enrichment_term, output_file, 
-                                            figsize=(es_x_size, es_y_size),
-                                            aspect_ratio=aspect_ratio)
-                    else:
-                        # Save plot for GSEApy results
-                        gseaplot(rank_metric=pre_res.ranking, term=enrichment_term, 
-                                ofname=gsea_dir + '/upregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf',
-                                **pre_res.results[enrichment_term], figsize=(es_x_size, es_y_size))
-                    percent_complete = percent_complete + percent_count
+                if include_summary:
+                    if not os.path.exists(gsea_dir + '/up_png'):
+                        os.mkdir(gsea_dir + '/up_png')
+                    if not os.path.exists(gsea_dir + '/down_png'):
+                        os.mkdir(gsea_dir + '/down_png')
+
+                    def _render_enrichment(term, pdf_path, png_path):
+                        # Save both the PDF (for individual download) and PNG (for the tiled
+                        # summary) from a single render (previously the same figure was drawn
+                        # twice, once for PDF and once for PNG -- this removes the duplicate draw)
+                        if prerank_method == 'fgsea (R)':
+                            # plot_with_r automatically generates a same-named PNG alongside the PDF
+                            pre_res.plot_with_r(term, pdf_path,
+                                                figsize=(es_x_size, es_y_size),
+                                                aspect_ratio=aspect_ratio)
+                            auto_png = pdf_path[:-4] + '.png'
+                            if os.path.exists(auto_png) and \
+                               os.path.abspath(auto_png) != os.path.abspath(png_path):
+                                shutil.copy(auto_png, png_path)
+                        else:
+                            axes = gseaplot(rank_metric=pre_res.ranking, term=term, ofname=None,
+                                            **pre_res.results[term], figsize=(es_x_size, es_y_size))
+                            fig = axes[0].get_figure()
+                            fig.savefig(pdf_path, format='pdf', bbox_inches='tight')
+                            fig.savefig(png_path, bbox_inches='tight')
+                            plt.close(fig)
+
+                    for i in range(num_up_fig):
+                        enrichment_term = up_res.index.values[i]
+                        _render_enrichment(
+                            enrichment_term,
+                            gsea_dir + '/upregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf',
+                            gsea_dir + '/up_png/' + str(i) + file_name_check(enrichment_term) + '.png')
+                        percent_complete = percent_complete + percent_count
+                        my_bar.progress(percent_complete, text=progress_text)
+
+                    for i in range(num_down_fig):
+                        enrichment_term = down_res.index.values[i]
+                        _render_enrichment(
+                            enrichment_term,
+                            gsea_dir + '/downregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf',
+                            gsea_dir + '/down_png/' + str(i) + file_name_check(enrichment_term) + '.png')
+                        percent_complete = percent_complete + percent_count
+                        my_bar.progress(percent_complete, text=progress_text)
+                else:
+                    # Fast mode: skip generating any enrichment plots/summary sheets and remove the empty folders
+                    shutil.rmtree(gsea_dir + '/upregulated_enrichment', ignore_errors=True)
+                    shutil.rmtree(gsea_dir + '/downregulated_enrichment', ignore_errors=True)
+                    st.info('⏩ Fast mode: skipped the enrichment summary.')
+                    percent_complete = 0.5
                     my_bar.progress(percent_complete, text=progress_text)
 
-                for i in range(num_down_fig):
-                    enrichment_term = down_res.index.values[i]
-                    if prerank_method == 'fgsea (R)':
-                        # Save plot for fgsea results using R
-                        output_file = gsea_dir + '/downregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf'
-                        pre_res.plot_with_r(enrichment_term, output_file, 
-                                            figsize=(es_x_size, es_y_size),
-                                            aspect_ratio=aspect_ratio)
-                    else:
-                        # Save plot for GSEApy results
-                        gseaplot(rank_metric=pre_res.ranking, term=enrichment_term, 
-                                ofname=gsea_dir + '/downregulated_enrichment/' + file_name_check(enrichment_term) + '.pdf',
-                                **pre_res.results[enrichment_term], figsize=(es_x_size, es_y_size))
-                    percent_complete = percent_complete + percent_count
-                    my_bar.progress(percent_complete, text=progress_text)
-
-                if not os.path.exists(gsea_dir + '/up_png'):
-                    os.mkdir(gsea_dir + '/up_png')
-                if not os.path.exists(gsea_dir + '/down_png'):
-                    os.mkdir(gsea_dir + '/down_png')
-
-                for i in range(num_up_fig):
-                    enrichment_term = up_res.index.values[i]
-                    if prerank_method == 'fgsea (R)':
-                        # Save plot for fgsea results using R
-                        output_file = gsea_dir + '/up_png/' + str(i) + file_name_check(enrichment_term) + '.png'
-                        pdf_file = output_file.replace('.png', '.pdf')
-                        pre_res.plot_with_r(enrichment_term, pdf_file, 
-                                            figsize=(es_x_size, es_y_size),
-                                            aspect_ratio=aspect_ratio)
-                        # The PNG is created automatically in the plot_with_r method
-                    else:
-                        # Save plot for GSEApy results
-                        gseaplot(rank_metric=pre_res.ranking, term=enrichment_term, 
-                                ofname=gsea_dir + '/up_png/' + str(i) + file_name_check(enrichment_term) + '.png',
-                                **pre_res.results[enrichment_term], figsize=(es_x_size, es_y_size))
-                    percent_complete += percent_count
-                    my_bar.progress(percent_complete, text=progress_text)
-
-                for i in range(num_down_fig):
-                    enrichment_term = down_res.index.values[i]
-                    if prerank_method == 'fgsea (R)':
-                        # Save plot for fgsea results using R
-                        output_file = gsea_dir + '/down_png/' + str(i) + file_name_check(enrichment_term) + '.png'
-                        pdf_file = output_file.replace('.png', '.pdf')
-                        pre_res.plot_with_r(enrichment_term, pdf_file, 
-                                            figsize=(es_x_size, es_y_size),
-                                            aspect_ratio=aspect_ratio)
-                        # The PNG is created automatically in the plot_with_r method
-                    else:
-                        # Save plot for GSEApy results
-                        gseaplot(rank_metric=pre_res.ranking, term=enrichment_term, 
-                                ofname=gsea_dir + '/down_png/' + str(i) + file_name_check(enrichment_term) + '.png',
-                                **pre_res.results[enrichment_term], figsize=(es_x_size, es_y_size))
-                    percent_complete += percent_count
-                    my_bar.progress(percent_complete, text=progress_text)
-
-                files = glob.glob(gsea_dir +'/up_png/*.png')
-                # Arrange pm x pm images in tile pattern
-                pm = 4
-                d = []
-                for i in natsorted(files):
-                    img = Image.open(i)
-                    img = np.asarray(img)
-                    #img = cv2.resize(img, (300, 300), cv2.INTER_LANCZOS4)
-                    d.append(img)
-                fig, ax = plt.subplots(pm, pm, figsize=(16, 16))
-                fig.subplots_adjust(hspace=0, wspace=0)
-                less_fig = False
-                for i in range(pm):
-                    for j in range(pm):
-                        try:
-                            ax[i, j].xaxis.set_major_locator(plt.NullLocator())
-                            ax[i, j].yaxis.set_major_locator(plt.NullLocator())
-                            ax[i, j].imshow(d[pm*i+j], cmap="bone")
-                        except:
-                            less_fig = True
-                        ax[i, j].axis('off')
-                plt.show()
-                st.markdown("#### Upregulated")
-                if less_fig:
-                    st.write("Less than 16 images.")
-                st.pyplot(fig)
-                fig.savefig(gsea_dir + '/upregulated_enrichment.png', bbox_inches='tight')
+                if include_summary:
+                    files = glob.glob(gsea_dir +'/up_png/*.png')
+                    # Arrange pm x pm images in tile pattern
+                    pm = 4
+                    d = []
+                    for i in natsorted(files):
+                        img = Image.open(i)
+                        img = np.asarray(img)
+                        #img = cv2.resize(img, (300, 300), cv2.INTER_LANCZOS4)
+                        d.append(img)
+                    fig, ax = plt.subplots(pm, pm, figsize=(16, 16))
+                    fig.subplots_adjust(hspace=0, wspace=0)
+                    less_fig = False
+                    for i in range(pm):
+                        for j in range(pm):
+                            try:
+                                ax[i, j].xaxis.set_major_locator(plt.NullLocator())
+                                ax[i, j].yaxis.set_major_locator(plt.NullLocator())
+                                ax[i, j].imshow(d[pm*i+j], cmap="bone")
+                            except:
+                                less_fig = True
+                            ax[i, j].axis('off')
+                    plt.show()
+                    st.markdown("#### Upregulated")
+                    if less_fig:
+                        st.write("Less than 16 images.")
+                    st.pyplot(fig)
+                    fig.savefig(gsea_dir + '/upregulated_enrichment.png', bbox_inches='tight')
 
 
-                files = glob.glob(gsea_dir +'/down_png/*.png')
-                # Arrange pm x pm images in tile pattern
-                pm = 4
-                d = []
-                for i in natsorted(files):
-                    img = Image.open(i)
-                    img = np.asarray(img)
-                    #img = cv2.resize(img, (300, 300), cv2.INTER_LANCZOS4)
-                    d.append(img)
-                fig, ax = plt.subplots(pm, pm, figsize=(16, 16))
-                fig.subplots_adjust(hspace=0, wspace=0)
-                less_fig = False
-                for i in range(pm):
-                    for j in range(pm):
-                        try:
-                            ax[i, j].xaxis.set_major_locator(plt.NullLocator())
-                            ax[i, j].yaxis.set_major_locator(plt.NullLocator())
-                            ax[i, j].imshow(d[pm*i+j], cmap="bone")
-                        except:
-                            less_fig = True
-                        ax[i, j].axis('off')
-                st.markdown("#### Downregulated")
-                if less_fig:
-                    st.write("Less than 16 images.")
-                st.pyplot(fig)
-                fig.savefig(gsea_dir + '/downregulated_enrichment.png', bbox_inches='tight')
+                    files = glob.glob(gsea_dir +'/down_png/*.png')
+                    # Arrange pm x pm images in tile pattern
+                    pm = 4
+                    d = []
+                    for i in natsorted(files):
+                        img = Image.open(i)
+                        img = np.asarray(img)
+                        #img = cv2.resize(img, (300, 300), cv2.INTER_LANCZOS4)
+                        d.append(img)
+                    fig, ax = plt.subplots(pm, pm, figsize=(16, 16))
+                    fig.subplots_adjust(hspace=0, wspace=0)
+                    less_fig = False
+                    for i in range(pm):
+                        for j in range(pm):
+                            try:
+                                ax[i, j].xaxis.set_major_locator(plt.NullLocator())
+                                ax[i, j].yaxis.set_major_locator(plt.NullLocator())
+                                ax[i, j].imshow(d[pm*i+j], cmap="bone")
+                            except:
+                                less_fig = True
+                            ax[i, j].axis('off')
+                    st.markdown("#### Downregulated")
+                    if less_fig:
+                        st.write("Less than 16 images.")
+                    st.pyplot(fig)
+                    fig.savefig(gsea_dir + '/downregulated_enrichment.png', bbox_inches='tight')
 
 
                 gsea_res.to_csv(gsea_dir + '/' + 'gsea_report.tsv', sep = '\t')
@@ -2002,8 +2119,8 @@ elif Analysis_mode == "Prerank":
                 with open(gsea_dir +'/edb/gene_set.gmt', 'w') as f:
                     f.writelines(gmt_str)
 
-                shutil.rmtree(gsea_dir +'/up_png/')
-                shutil.rmtree(gsea_dir +'/down_png/')
+                shutil.rmtree(gsea_dir +'/up_png/', ignore_errors=True)
+                shutil.rmtree(gsea_dir +'/down_png/', ignore_errors=True)
 
                 down_name = rnk_name_dir + "_" + GO_name_dir
                 shutil.make_archive(gsea_temp_dir + "/" + down_name, format='zip',root_dir= gsea_dir)
