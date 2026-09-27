@@ -45,6 +45,18 @@ Data locations are configurable via environment variables (each falls back to a 
 | `HOMER_ANN_DIR` | Homer annotation files used for X/Y gene filtering etc. |
 | `GTF_RESOURCES_DIR` | Standalone GTF files used where a full Cell Ranger reference isn't needed |
 
+## Workflow Guides
+
+Three guide pages sit at the top of the sidebar, next to Home. Each walks through a
+recommended end-to-end analysis and links directly to the app for every step, so they
+are a good starting point if you are not sure which tool you need.
+
+| Guide | Covers |
+|-------|--------|
+| Bulk RNA-seq Workflow Guide | Counts → QC → normalization → differential expression → enrichment |
+| scRNA-seq Workflow Guide | Loading → QC → clustering → annotation → trajectory, velocity and cell communication |
+| ChIP/CUT&RUN/ATAC Workflow Guide | FASTQ → alignment → peak calling → QC → motif and downstream analysis |
+
 ## Available Applications (150 tools in 20 categories)
 
 ### NGS Pipeline (5 apps)
