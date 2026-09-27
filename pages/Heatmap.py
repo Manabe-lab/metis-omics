@@ -1046,33 +1046,62 @@ if df is not None:
         # Get column name list
         all_columns = df.columns.tolist()
 
-        # Auto-detect NES and FDR columns (use as recommended candidates)
-        nes_fdr_pairs, nes_candidates_auto, fdr_candidates_auto = find_nes_fdr_pairs(all_columns)
+        # Auto-classify columns (value / p-value / statistic). Since this is
+        # exclusion-based, it generically also catches sample-name-only mean+p
+        # formats, not just log2FC/NES.
+        _det = auto_detect_heatmap_columns(all_columns)
+        nes_fdr_pairs = _det['pairs']
+        nes_candidates_auto = _det['value_effect']   # value columns that look like effect sizes (ranked)
+        fdr_candidates_auto = _det['pvalue']
+        value_all_auto = _det['value_all']           # all value columns (p/stat already excluded)
+        stat_auto = _det['stat']
 
-        if not nes_candidates_auto:
-            st.info("💡 No columns containing 'NES' found. All columns will be available for selection.")
-            nes_candidates_auto = []
+        # Optionally bring back p-value / statistic columns that were excluded from value candidates
+        show_all_value_cols = st.checkbox(
+            "Also include p-value / statistic columns among value column candidates (generic / advanced)",
+            value=False,
+            key='hm_show_all_value_cols',
+            help="By default, p-value and statistic (stat/t etc.) columns are excluded from value "
+                 "column candidates. Turn this on only if you want to plot a statistic itself in a special format.",
+        )
 
-        if not fdr_candidates_auto:
-            st.info("💡 No columns containing 'FDR' or 'adj' found. All columns will be available for selection.")
-            fdr_candidates_auto = []
+        if not value_all_auto:
+            st.info("💡 Could not auto-detect value columns. You can select from all columns.")
 
-        if nes_candidates_auto:
-            st.info(f"🔍 Auto-detected {len(nes_candidates_auto)} value columns (containing 'NES') and {len(fdr_candidates_auto)} p-value columns (containing 'FDR/adj')")
+        if nes_candidates_auto or fdr_candidates_auto:
+            st.info(
+                f"🔍 Auto-detected: {len(value_all_auto)} value column(s) "
+                f"(prioritizing {len(nes_candidates_auto)} that look like effect sizes) / "
+                f"{len(fdr_candidates_auto)} p-value column(s) / "
+                f"{len(stat_auto)} excluded statistic (stat/t) column(s)"
+            )
 
-        # Select number of pairs
+        # Choose the number of pairs
         st.markdown("###### Step 1: How many column pairs?")
 
-        # Calculate max_value (minimum 1)
         max_pairs = max(1, len(all_columns) // 2)
 
-        # Set default value
-        if 'num_pairs' not in st.session_state:
-            default_pairs = len(nes_candidates_auto) if nes_candidates_auto else 1
-            # Adjust not to exceed max_pairs
-            st.session_state.num_pairs = min(default_pairs, max_pairs)
+        # Default: use all detected pairs
+        if nes_candidates_auto and fdr_candidates_auto:
+            auto_default = min(len(nes_candidates_auto), len(fdr_candidates_auto), max_pairs)
+        elif nes_candidates_auto:
+            auto_default = min(len(nes_candidates_auto), max_pairs)
+        else:
+            auto_default = max_pairs
 
-        # If existing num_pairs exceeds max_pairs, adjust
+        # Detect column-set changes: new file / reordered columns / different NES
+        # detection count, via a fingerprint tuple
+        col_fingerprint = (tuple(all_columns), tuple(nes_candidates_auto), tuple(fdr_candidates_auto))
+        if st.session_state.get('hm_col_fingerprint') != col_fingerprint:
+            # Structure changed, so reset to auto_default
+            st.session_state.num_pairs = auto_default
+            st.session_state.hm_col_fingerprint = col_fingerprint
+            # Also clear selectbox selections, since they reference old columns
+            for k in list(st.session_state.keys()):
+                if k.startswith('nes_select_') or k.startswith('fdr_select_') or k.startswith('nominal_p_select_'):
+                    del st.session_state[k]
+
+        # Clip if the existing value exceeds max
         if st.session_state.num_pairs > max_pairs:
             st.session_state.num_pairs = max_pairs
 
@@ -1081,7 +1110,8 @@ if df is not None:
             min_value=1,
             max_value=max_pairs,
             value=st.session_state.num_pairs,
-            help="How many value columns (e.g., NES) do you want to visualize?"
+            key='hm_num_pairs_input',
+            help=f"How many value columns to visualize? (auto-detected default = {auto_default}, using all pairs is recommended)"
         )
         st.session_state.num_pairs = num_pairs
 
@@ -1093,10 +1123,10 @@ if df is not None:
         if 'nes_fdr_mapping' not in st.session_state:
             st.session_state.nes_fdr_mapping = nes_fdr_pairs
 
-        # Select value and P-value columns for each pair
+        # Select value column and p-value column for each pair
         selected_pairs = {}
-        already_selected_nes = []  # Track already selected value columns
-        already_selected_fdr = []  # Track already selected P-value columns
+        already_selected_nes = []  # Track value columns already selected
+        already_selected_fdr = []  # Track p-value columns already selected
 
         for idx in range(num_pairs):
             st.markdown(f"##### Pair {idx+1}")
@@ -1107,32 +1137,51 @@ if df is not None:
                 # Select value column
                 st.markdown("**Value column** (e.g., NES)")
 
-                # If NES candidates found, display them preferentially
-                if nes_candidates_auto:
-                    # Place NES candidates first, others after
-                    other_columns = [col for col in all_columns if col not in nes_candidates_auto]
-                    value_column_options = nes_candidates_auto + other_columns
-
-                    # Set default value (select from unselected NES columns)
-                    # List of NES candidates excluding already selected columns
-                    available_nes_candidates = [col for col in nes_candidates_auto if col not in already_selected_nes]
-
-                    if available_nes_candidates:
-                        # If unselected NES columns exist, select first unselected column
-                        default_nes = available_nes_candidates[0]
-                        default_nes_index = value_column_options.index(default_nes)
-                    elif idx < len(nes_candidates_auto):
-                        # If all NES columns selected, select in order
-                        default_nes = nes_candidates_auto[idx % len(nes_candidates_auto)]
-                        default_nes_index = value_column_options.index(default_nes)
-                    else:
-                        default_nes_index = 0
-
-                    st.caption(f"💡 {len(nes_candidates_auto)} NES-containing columns listed first")
+                # Build value column options.
+                # Default: effect-size columns (nes_candidates_auto) first ->
+                # other value columns -> (only when overridden) p-value/statistic columns.
+                # Effect-size columns first, then remaining value columns
+                # (rank order, duplicates removed)
+                base_value_options = list(nes_candidates_auto) + [
+                    c for c in value_all_auto if c not in nes_candidates_auto
+                ]
+                if show_all_value_cols:
+                    # Also append p-value / stat columns at the end (all columns selectable)
+                    extra = [c for c in all_columns if c not in base_value_options]
+                    value_column_options = base_value_options + extra
                 else:
-                    # If no NES candidates, display all columns
-                    value_column_options = all_columns
-                    default_nes_index = min(idx, len(all_columns) - 1)
+                    value_column_options = base_value_options
+
+                # Fall back to all columns if the option list is empty
+                # (e.g., everything got classified as p/stat)
+                if not value_column_options:
+                    value_column_options = list(all_columns)
+
+                # Default: unselected effect-size column -> unselected value column -> first
+                available_value_candidates = (
+                    [c for c in nes_candidates_auto if c not in already_selected_nes]
+                    or [c for c in value_all_auto if c not in already_selected_nes]
+                )
+                if available_value_candidates:
+                    default_nes = available_value_candidates[0]
+                    default_nes_index = (
+                        value_column_options.index(default_nes)
+                        if default_nes in value_column_options else 0
+                    )
+                elif nes_candidates_auto and idx < len(nes_candidates_auto):
+                    default_nes = nes_candidates_auto[idx % len(nes_candidates_auto)]
+                    default_nes_index = (
+                        value_column_options.index(default_nes)
+                        if default_nes in value_column_options else 0
+                    )
+                else:
+                    default_nes_index = min(idx, len(value_column_options) - 1)
+
+                if nes_candidates_auto:
+                    st.caption(
+                        f"💡 Prioritizing {len(nes_candidates_auto)} value column(s) that look like effect sizes"
+                        + (" (p/stat columns also shown)" if show_all_value_cols else " (p/stat columns excluded)")
+                    )
 
                 selected_nes = st.selectbox(
                     "Value column:",
@@ -1143,48 +1192,51 @@ if df is not None:
                     help="Select the column containing values (e.g., NES, log2FC, t-statistic)"
                 )
 
-                # Record selected column (to exclude in next pair)
+                # Record the selected column (to exclude it in the next pair)
                 already_selected_nes.append(selected_nes)
 
             with col2:
-                # Select P-value column
+                # Select p-value column
                 st.markdown("**P-value column** (e.g., FDR)")
 
-                # Extract columns containing P-value related strings as candidates (exclude already selected columns)
-                pvalue_keywords = ['p', 'P', 'fdr', 'FDR', 'adj', 'padj', 'p.adj', 'qvalue', 'q.value', 'pval', 'p_val', 'p-val']
+                # Extract p-value columns via the classifier (fixed a false-positive
+                # bug from partial 'p' matching). Exclude already-selected columns.
                 pvalue_candidates = [col for col in all_columns
-                                    if any(keyword in col for keyword in pvalue_keywords)
+                                    if classify_heatmap_column(col) == 'pvalue'
                                     and col not in already_selected_fdr]
 
-                # If P-value candidates found, auto-select most similar one based on string distance
+                # If p-value candidates are found: identify the same comparison via
+                # string distance, and prefer adj/FDR among them. The list also
+                # ranks adj/FDR higher.
                 if pvalue_candidates:
-                    # Calculate string distance with selected value column
-                    similarities = {}
-                    for pval_col in pvalue_candidates:
-                        sim = jaro_winkler_similarity(selected_nes, pval_col)
-                        similarities[pval_col] = sim
+                    sim = {c: jaro_winkler_similarity(selected_nes, c) for c in pvalue_candidates}
+                    # Same comparison = shares the value column's prefix. If none, use all candidates.
+                    vprefix = _hm_prefix(selected_nes)
+                    same = [c for c in pvalue_candidates if _hm_prefix(c) == vprefix] or pvalue_candidates
+                    # adj/FDR(0) -> FWER(1) -> nominal(2); ties broken by string distance
+                    suggested_fdr = min(same, key=lambda c: (_pcol_adj_rank(c), -sim[c]))
 
-                    # Recommend (auto-select) column with highest similarity
-                    suggested_fdr = max(similarities.keys(), key=lambda k: similarities[k])
-
-                    # Place recommended column first in candidate list
-                    pvalue_options = [suggested_fdr] + [col for col in pvalue_candidates if col != suggested_fdr]
-                    # Make remaining columns also selectable (unselected columns not in candidates)
+                    # List order: suggested -> (adj/FDR priority, string distance desc) -> other non-p-value columns
+                    ordered = sorted(pvalue_candidates,
+                                     key=lambda c: (_pcol_adj_rank(c), -sim[c]))
                     other_cols = [col for col in all_columns
                                  if col not in pvalue_candidates and col not in already_selected_fdr]
-                    pvalue_options.extend(other_cols)
+                    pvalue_options = ([suggested_fdr]
+                                      + [c for c in ordered if c != suggested_fdr]
+                                      + other_cols)
 
-                    default_fdr_index = 0  # Recommended column first (auto-selected)
+                    default_fdr_index = 0  # Suggested column comes first (auto-selected)
 
-                    st.caption(f"💡 Auto-selected: **{suggested_fdr}** (similarity: {similarities[suggested_fdr]:.2f})")
+                    _adj_note = " (adj/FDR preferred)" if _is_adj_pcol(suggested_fdr) else " (nominal: no adj/FDR column)"
+                    st.caption(f"💡 Auto-selected: **{suggested_fdr}**{_adj_note} / list ranks adj/FDR higher")
                 else:
-                    # If no P-value candidates, select from unselected columns
+                    # If there are no p-value candidates, choose from unselected columns
                     available_cols = [col for col in all_columns if col not in already_selected_fdr]
                     if available_cols:
                         pvalue_options = available_cols
                         default_fdr_index = 0
                     else:
-                        # If all columns selected, select from all columns
+                        # If all columns are already selected, choose from all columns
                         pvalue_options = all_columns
                         default_fdr_index = 0
 
@@ -1197,27 +1249,27 @@ if df is not None:
                     help="Select the column containing p-values (e.g., FDR, adj.P.Val, padj)"
                 )
 
-                # Record selected P-value column (to exclude in next pair)
+                # Record the selected p-value column (to exclude it in the next pair)
                 already_selected_fdr.append(selected_fdr)
 
             selected_pairs[selected_nes] = selected_fdr
 
-            # Display pair confirmation
+            # Show the confirmed pair
             st.caption(f"✓ Value: **{selected_nes}** ↔ P-value: **{selected_fdr}**")
 
-            if idx < num_pairs - 1:  # Separator line if not last element
+            if idx < num_pairs - 1:  # Divider unless this is the last one
                 st.markdown("---")
 
-        # Duplicate check
+        # Check for duplicates
         value_columns = list(selected_pairs.keys())
         if len(value_columns) != len(set(value_columns)):
             st.error("⚠️ ERROR: Same value column selected multiple times! Each value column should be unique.")
             st.stop()
 
-        # Save selections
+        # Save the selection
         st.session_state.nes_fdr_mapping = selected_pairs
 
-        # Display summary of selected pairs
+        # Show a summary of the selected pairs
         st.markdown("---")
         st.success(f"✓ {len(selected_pairs)} column pairs configured successfully")
         with st.expander("📋 View selected column pairs", expanded=False):
@@ -1229,18 +1281,27 @@ if df is not None:
             preview_cols = []
             for nes_col, fdr_col in selected_pairs.items():
                 preview_cols.extend([nes_col, fdr_col])
-            # Remove duplicates (preserve order)
+            # Drop None + de-duplicate (keep order)
             seen = set()
             preview_cols_unique = []
             for col in preview_cols:
+                if col is None or col == 'None':
+                    continue
                 if col not in seen:
                     seen.add(col)
                     preview_cols_unique.append(col)
 
-            if len(preview_cols) != len(preview_cols_unique):
-                st.warning(f"⚠️ Some columns are selected multiple times. Showing unique columns only.")
-
-            st.dataframe(df[preview_cols_unique].head(5))
+            if not preview_cols_unique:
+                st.info("ℹ️ Select value/p-value columns above to see preview.")
+            else:
+                if len(preview_cols) != len(preview_cols_unique):
+                    st.warning("⚠️ Some columns are duplicate or unset. Showing unique columns only.")
+                # Only show columns that exist in df.columns (avoid type-conversion mistakes)
+                valid_cols = [c for c in preview_cols_unique if c in df.columns]
+                if not valid_cols:
+                    st.warning("⚠️ Selected columns not found in DataFrame.")
+                else:
+                    st.dataframe(df[valid_cols].head(5))
 
         # Stouffer's method settings
         st.markdown("---")
@@ -1734,343 +1795,769 @@ if df is not None:
     st.markdown('---')
 
     with st.sidebar:
-        only_minmax = st.checkbox('**Two colors?**')
-        if only_minmax:# Make it easy to change to two colors here
-            v_center = None
-            c_cmap = 'viridis'
-            cmap = 'viridis'
-        else:
-            c_cmap = 'bwr'
-            cmap = 'bwr'
+        with st.expander('🎨 Color & scale', expanded=False):
+            # === Auto-detect a recommended anchor mode from the data ===
+            try:
+                _vals = df.select_dtypes(include=[np.number]).to_numpy()
+                _flat = _vals[~np.isnan(_vals)]
+                _data_min = float(_flat.min()) if len(_flat) > 0 else 0.0
+                _data_max = float(_flat.max()) if len(_flat) > 0 else 0.0
+                _data_mean = float(_flat.mean()) if len(_flat) > 0 else 0.0
+            except Exception:
+                _data_min, _data_max, _data_mean = 0.0, 1.0, 0.5
+                _flat = np.array([])
 
-        v_min = None
-        v_max = None
-        if calc_z:
-            v_center = 0
-        else:
-            v_center = None
+            if calc_z:
+                _data_signs = 'z-score (centered at 0)'
+                _recommended = '3 points (min, center, max)'
+            elif len(_flat) == 0:
+                _data_signs = 'unknown'
+                _recommended = '3 points (min, center, max)'
+            elif _data_min >= 0:
+                _data_signs = 'all positive'
+                _recommended = '2 points (min, max)'
+            elif _data_max <= 0:
+                _data_signs = 'all negative'
+                _recommended = '2 points (min, max)'
+            else:
+                _data_signs = 'both signs'
+                _recommended = '3 points (min, center, max)'
 
+            st.caption(f"📊 Data: **{_data_signs}** → recommended: **{_recommended}**")
 
-        annot  = False
-        fmt = None
-        linewidths= 0
-        change_c = st.checkbox('**Change color map?**')
-        if change_c:
-            create_c = st.checkbox('Create custom color map?')
-            if not create_c:
-                category = st.selectbox("Select colormap category", options=list(colormap_categories.keys()))
-                c_cmap = st.selectbox("Select colormap", options=colormap_categories[category])
-                inv_c = st.checkbox('Inverse color map?')
-                if inv_c:
-                    c_cmap = c_cmap + "_r"
-                show_colormap(c_cmap)
+            anchor_mode = st.radio(
+                'Color scale anchor points',
+                ['3 points (min, center, max)', '2 points (min, max)'],
+                index=(1 if _recommended.startswith('2') else 0),
+                help='3 points: recommended for diverging colormaps (both signs / Z-score etc.,'
+                     ' shown symmetrically around the center value). 2 points: recommended for'
+                     ' sequential colormaps (all positive/negative etc., a min→max gradient).'
+                     ' The default recommendation is based on the sign of the data, but can be'
+                     ' overridden freely.'
+            )
+            only_minmax = anchor_mode.startswith('2')  # backward compat: keep the existing variable name
 
-#            from matplotlib.colors import ListedColormap
-            if create_c:
-            #    two_c = st.checkbox('Make two-color map?')
-                if only_minmax:
-                    min_c = st.color_picker('Min color:', '#ffffff')
-                    max_c = st.color_picker('Max color:', '#EE4B2B')
-                    colors = [min_c, max_c]
-                else:
-                    min_c = st.color_picker('Min color:', '#0096FF')
-                    center_c = st.color_picker('Center color:', '#ffffff')
-                    max_c = st.color_picker('Max color:', '#EE4B2B')
-                    colors = [min_c, center_c, max_c]
-                c_cmap = create_custom_cmap(colors, name="custom")
-                show_colormap(c_cmap)
-            st.write(f"Selected colormap: {c_cmap}")
-            cmap = c_cmap
-
-            st.markdown('---')
-
-        # Plot range settings (always visible)
-        # Check if data has both positive and negative values
-        has_positive = (df.values > 0).any()
-        has_negative = (df.values < 0).any()
-        center0_default = center0_z or (has_positive and has_negative)
-        center0 = st.checkbox('Set center as 0?', value = center0_default)
-        if center0:
-            v_center = 0
-        else:
-            v_center = None
-        minmax = st.checkbox('Change min/center/max?')
-        if minmax:
-            st.write('min: ' + str(df.to_numpy().min()) + '    mean: ' + str(df.to_numpy().mean()) + "    max: " + str(df.to_numpy().max()) )
+            # Default cmap (depends on anchor mode)
             if only_minmax:
-                v_min =  float(st.text_input("Min value",  value=df.to_numpy().min()))
-                v_max =  float(st.text_input("Max value",  value=df.to_numpy().max()))
-                v_center = None
+                c_cmap = 'viridis'
+                cmap = 'viridis'
             else:
-                v_min =  float(st.text_input("Min value",  value=df.to_numpy().min()))
-                v_center = float(st.text_input("Center",  value=df.to_numpy().mean()))
-                v_max =  float(st.text_input("Max value",  value=df.to_numpy().max()))
+                c_cmap = 'RdBu_r'
+                cmap = 'RdBu_r'
 
-        st.markdown('---')
+            v_min = None
+            v_max = None
+            v_center = None
 
-        annot_on = st.checkbox('Show value on each cell?')
-        if annot_on:
-            annot = True
-            annot_digit = st.text_input("Number of decimal palces",  value=0)
-            annot_digit = int(annot_digit)
-    #        if annot_digit == 0:
-    #            fmt = "d" #"d" doesn't work well
-    #        else:
-            fmt = "." + str(annot_digit) + 'f'
-    #        st.write(fmt)
+            annot = False
+            fmt = None
+            linewidths = 0
+            change_c = st.checkbox('**Change color map?**')
+            if change_c:
+                create_c = st.checkbox('Create custom color map?')
+                if not create_c:
+                    category = st.selectbox("Select colormap category", options=list(colormap_categories.keys()))
+                    c_cmap = st.selectbox("Select colormap", options=colormap_categories[category])
+                    inv_c = st.checkbox('Inverse color map?')
+                    if inv_c:
+                        c_cmap = c_cmap + "_r"
+                    show_colormap(c_cmap)
 
+                if create_c:
+                    if only_minmax:
+                        min_c = st.color_picker('Min color:', '#ffffff')
+                        max_c = st.color_picker('Max color:', '#EE4B2B')
+                        colors = [min_c, max_c]
+                    else:
+                        min_c = st.color_picker('Min color:', '#0096FF')
+                        center_c = st.color_picker('Center color:', '#ffffff')
+                        max_c = st.color_picker('Max color:', '#EE4B2B')
+                        colors = [min_c, center_c, max_c]
+                    c_cmap = create_custom_cmap(colors, name="custom")
+                    show_colormap(c_cmap)
+                st.write(f"Selected colormap: {c_cmap}")
+                cmap = c_cmap
+                st.markdown('---')
 
-        grid_on = st.checkbox('Show grid lines?')
-        if grid_on:
-            linewidths = st.number_input("Grid line width",  value=0.1, step=0.001, format="%.3f")
-            line_col = st.selectbox("Grid line color", ('white', 'black','red','blue','gray','yellow'), index=0)
-        else:
-            line_col = 'white'
+            # === Consistency check between anchor mode and cmap (warning only, non-blocking) ===
+            SEQ_CMAPS = {'viridis', 'plasma', 'inferno', 'magma', 'cividis',
+                          'Blues', 'Reds', 'Greens', 'Oranges', 'Purples',
+                          'Greys', 'YlOrRd', 'YlGnBu', 'YlOrBr', 'BuPu',
+                          'PuBu', 'BuGn', 'OrRd', 'RdPu', 'GnBu', 'PuRd',
+                          'YlGn', 'PuBuGn'}
+            DIV_CMAPS = {'bwr', 'RdBu_r', 'RdBu', 'seismic', 'coolwarm',
+                          'PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy',
+                          'RdYlBu', 'RdYlGn', 'Spectral'}
+            _cmap_base = c_cmap.replace('_r', '') if isinstance(c_cmap, str) else ''
+            if not only_minmax and _cmap_base in SEQ_CMAPS:
+                st.warning(
+                    f'⚠ Using a sequential cmap (`{c_cmap}`) in 3 points mode. '
+                    'The center color may be visually hard to distinguish. '
+                    'Recommended: a diverging cmap such as bwr / RdBu_r / coolwarm.'
+                )
+            elif only_minmax and _cmap_base in DIV_CMAPS:
+                st.info(
+                    f'ℹ Using a diverging cmap (`{c_cmap}`) in 2 points mode. '
+                    'The center color is unused, but the gradient at both ends is still shown.'
+                )
 
-        # Boundary line options for clustering
-        show_boundary = st.checkbox('Show cluster boundary lines?', value=False)
-        if show_boundary:
-            boundary_line = st.number_input('Boundary line width', value=0.5, step=0.1, format="%.1f")
-            boundary_color = st.selectbox("Boundary line color", ('black', 'white', 'red','blue','gray','yellow'), index=0)
-        else:
-            boundary_line = 0.0
-            boundary_color = 'black'
+            # === Min / [Center] / Max settings ===
+            minmax = st.checkbox(
+                'Customize anchor values (min/max' + ('/center' if not only_minmax else '') + ')'
+            )
+            if minmax:
+                st.write(f'data: min={_data_min:.3g}  mean={_data_mean:.3g}  max={_data_max:.3g}')
+                if only_minmax:
+                    v_min = float(st.text_input("Min value", value=str(_data_min), key='hm_v_min_2pt'))
+                    v_max = float(st.text_input("Max value", value=str(_data_max), key='hm_v_max_2pt'))
+                    v_center = None
+                else:
+                    # 3 points: default center is 0 for Z-score or both-signs data, otherwise mean
+                    if calc_z or (_data_min < 0 < _data_max):
+                        _default_center = 0.0
+                    else:
+                        _default_center = _data_mean
+                    v_min = float(st.text_input("Min value", value=str(_data_min), key='hm_v_min_3pt'))
+                    v_center = float(st.text_input("Center", value=str(_default_center), key='hm_v_center_3pt',
+                                                     help='Center of the diverging cmap (the color transition point).'
+                                                          ' Use 0 for Z-score / both-signs data;'
+                                                          ' for all-positive data where you want to highlight'
+                                                          ' "above the mean", enter the mean/median.'))
+                    v_max = float(st.text_input("Max value", value=str(_data_max), key='hm_v_max_3pt'))
+            else:
+                # auto: no custom min/max/center set
+                if only_minmax:
+                    v_center = None
+                else:
+                    # 3 points, no custom min/max -> center is 0 for z-score/both-signs, otherwise mean
+                    if calc_z or (_data_min < 0 < _data_max):
+                        v_center = 0.0
+                    else:
+                        v_center = _data_mean
 
-        st.markdown('---')
-
-
-    # Currently cannot change plot size
-        py_x_size = 8
-        py_y_size = 8
-
-        st.markdown('#### Plot size')
-        py_x_size = float(st.text_input("Plot x size:", value = 8))
-        py_y_size = float(st.text_input("Plot y size:", value = 8))
-        st.markdown('#### Font size')
-    #    sns_font_scale = float(st.text_input("Font scale:", value = 1))
-        x_font_size = float(st.text_input("Sample name (column) font size:", value = 12))
-        y_font_size = float(st.text_input("Gene name (row) font size:", value = 12))
-        gene_italic = st.checkbox(
-            'Italicize gene names', value=False,
-            help="Displays the heatmap row labels (gene names) in italics.")
-        _gene_fs = 'italic' if gene_italic else 'normal'
-
-        xticklabels= "auto"
-        yticklabels= "auto"
-        x_all = st.checkbox("Show all sample (column) names?", value = False)
-        y_all = st.checkbox("Show all gene (row) names? !!!Do not check this for a large number of genes!!!", value = False)
-        if x_all:
-            xticklabels=1
-
-        if y_all:
-            yticklabels=1
-
-        # P-value dot display options (display only in P-value overlay mode)
-        if use_pvalue_overlay_check and df_pvalues is not None:
             st.markdown('---')
-            st.markdown('#### P-value dot options')
 
-            # Dot color and transparency
-            col1, col2 = st.columns(2)
-            with col1:
-                dot_color = st.color_picker('Dot fill color', '#FFFFFF')
-            with col2:
-                dot_alpha = st.slider('Dot transparency', min_value=0.0, max_value=1.0, value=1.0, step=0.1)
-
-            # Dot edge (outline) settings
-            st.markdown('##### Dot edge (outline) settings')
-            col3, col4 = st.columns(2)
-            with col3:
-                dot_edge_color = st.color_picker('Edge color', '#000000')
-            with col4:
-                dot_edge_width = st.slider('Edge width', min_value=0.0, max_value=3.0, value=0.1, step=0.1)
-
-            # Dot size scaling method
-            st.markdown('##### Dot size scaling method')
-            scale_method = st.radio(
-                'Select scaling method for dot size based on p-value:',
-                options=['log10', 'linear'],
-                index=0,
-                help='log10: -log10(p) transformation (emphasizes small p-values)\n'
-                     'linear: 1-p linear scaling (proportional to significance)'
-            )
-
-            # P-value threshold setting for visualization
-            st.markdown('##### Threshold for visualization')
-            p_threshold_visualization = st.slider(
-                'Show dots only for p-values ≤ threshold',
-                min_value=0.0,
-                max_value=1.0,
-                value=0.05,
-                step=0.01,
-                format="%.2f",
-                help='Set the maximum P-value to display dots.\n'
-                     'Default (0.05) shows dots only for p≤0.05.\n'
-                     'Setting to 1.0 will display all P-values.'
-            )
-
-            # P-value threshold settings (for legend)
-            st.markdown('##### P-value thresholds for legend')
-            custom_thresholds = st.checkbox('Customize p-value thresholds', value=False)
-
-            if custom_thresholds:
-                p_threshold_1 = st.number_input('Threshold 1:', min_value=0.0, max_value=1.0, value=0.001, format="%.4f")
-                p_threshold_2 = st.number_input('Threshold 2:', min_value=0.0, max_value=1.0, value=0.01, format="%.4f")
-                p_threshold_3 = st.number_input('Threshold 3:', min_value=0.0, max_value=1.0, value=0.05, format="%.4f")
-                p_thresholds = sorted([p_threshold_1, p_threshold_2, p_threshold_3])
+        with st.expander('🌳 Clustering / Sort', expanded=False):
+            st.markdown('##### Clustering / Sort:')
+            if calc_z:
+                # NMF cannot handle negative values, so exclude it during Z-score transformation
+                clustering_type = st.radio("Clustering:", ('Nonclustering','Hierarchical','k-means','x-means', 'g-means (slow)'), label_visibility='collapsed')
             else:
-                p_thresholds = [0.001, 0.01, 0.05]
+                clustering_type = st.radio("Clustering:", ('Nonclustering','Hierarchical','k-means','x-means', 'g-means (slow)', 'NMF'), label_visibility='collapsed')
 
-            # Maximum -log10(p) value setting
-            max_log_p = st.slider('Max -log10(p) for scaling', min_value=2, max_value=10, value=5,
-                                 help='Controls the scaling range of dot size.\n'
-                                      'Larger value = size changes gradually up to smaller P-values\n'
-                                      'Smaller value = reaches maximum size earlier\n'
-                                      'Example: value 5 → max size at p≤0.00001, value 3 → max size at p≤0.001')
+            # Sort rows: an alternative way to control row order when clustering is off
+            # (placed inside the Clustering UI)
+            if clustering_type == 'Nonclustering':
+                st.caption('💡 Clustering off — you can choose the row (gene) order below')
+                sort_regions = st.selectbox("Sort rows (genes):",
+                    ('no', 'descend', 'ascend'),
+                    index=0, key="hm_sort_regions",
+                    help="Reorder rows (genes). no: keep original order, descend: descending, ascend: ascending.")
+                if sort_regions != 'no':
+                    sort_using = st.selectbox("Sort using:",
+                        ('mean', 'median', 'max', 'min', 'sum'),
+                        index=0, key="hm_sort_using",
+                        help="How to aggregate each row's value across all conditions (columns).\n"
+                             "mean=mean, median=median, max/min=extremes, sum=total")
+                else:
+                    sort_using = 'mean'
+            else:
+                # Sort is disabled when clustering is used (cluster order takes priority)
+                sort_regions = 'no'
+                sort_using = 'mean'
+                st.caption(f'💡 Using {clustering_type} — row order is determined by clustering')
+            if clustering_type != 'Nonclustering':
+                st.markdown('---')
+            if clustering_type == 'k-means':
+                from kneed import KneeLocator
+                from sklearn.cluster import KMeans
+                from sklearn.metrics import silhouette_score
+                from sklearn.preprocessing import StandardScaler
+                st.markdown('##### k-means options:')
+                elbow = st.checkbox("Draw elbow plot and determine K automaticllay?", value = False)
+                if "k" not in st.session_state:
+                    st.session_state.k = 3
+                else:
+                    k_number = st.session_state.k
+                if elbow:
+                    if st.button('Generate Elbow Plot'):
+                        with st.spinner('Generating elbow plot...'):
+                            try:
+                                sse = []
+                                K = range(1, 11)
+                                for k in K:
+                                    kmeans = KMeans(n_clusters=k, init='k-means++', n_init='auto', random_state=42)
+                                    kmeans.fit(df)
+                                    sse.append(kmeans.inertia_)
+                                fig, ax = plt.subplots()
+                                ax.plot(K, sse, 'bx-')
+                                ax.set_xlabel('k')
+                                ax.set_ylabel('Sum of squared distances')
+                                ax.set_title('Elbow Method For Optimal k')
+                                st.pyplot(fig)
+                                plt.close(fig)
 
-            st.info(f"💡 Dot size changes gradually from p={max(p_thresholds):.3f} to p={10**(-max_log_p):.1e}\n\n"
-                   f"**Explanation**: Dots with -log10(p-value) ≥ {max_log_p} (i.e., p≤{10**(-max_log_p):.1e}) will be maximum size")
+                                kl = KneeLocator(K, sse, curve="convex", direction="decreasing")
+                                if kl.elbow:
+                                    st.write(f"Optimal K suggested by elbow method: {kl.elbow}")
+                                    k_number = kl.elbow
+                                    st.session_state.k = k_number
+                                else:
+                                    st.write("Could not determine optimal K automatically. Please select K manually.")
+                            except Exception as e:
+                                st.error(f"An error occurred while generating the elbow plot: {str(e)}")
 
-            # Specify maximum dot size as percentage of cell height
-            max_dot_size_percent = st.slider('Max dot size (% of cell height)',
-                                            min_value=50, max_value=100, value=100, step=5,
-                                            help='Specify maximum dot size as percentage of cell height.')
+                else:
+                    k_number = int(st.number_input("K clusters:", value = 3))
+                    st.session_state.k = k_number
+                st.write("K number: " + str(k_number))
 
-    st.markdown('##### Clustering:')
-    if calc_z:
-        # Exclude NMF during Z-score transformation as NMF cannot handle negative values
-        clustering_type = st.radio("Clustering:", ('Nonclustering','Hierarchical','k-means','x-means', 'g-means'), label_visibility='collapsed')
-    else:
-        clustering_type = st.radio("Clustering:", ('Nonclustering','Hierarchical','k-means','x-means', 'g-means', 'NMF'), label_visibility='collapsed')
-    if clustering_type == 'k-means':
-        from kneed import KneeLocator
-        from sklearn.cluster import KMeans
-        from sklearn.metrics import silhouette_score
-        from sklearn.preprocessing import StandardScaler
-        st.markdown('##### k-means options:')
-        elbow = st.checkbox("Draw elbow plot and determine K automaticllay?", value = False)
-        if "k" not in st.session_state:
-            st.session_state.k = 3
-        else:
-            k_number = st.session_state.k
-        if elbow:
-            if st.button('Generate Elbow Plot'):
-                with st.spinner('Generating elbow plot...'):
-                    try:
-                        sse = []
-                        K = range(1, 11)
-                        for k in K:
-                            kmeans = KMeans(n_clusters=k, init='k-means++', n_init='auto', random_state=42)
-                            kmeans.fit(df)
-                            sse.append(kmeans.inertia_)
-                        fig, ax = plt.subplots()
-                        ax.plot(K, sse, 'bx-')
-                        ax.set_xlabel('k')
-                        ax.set_ylabel('Sum of squared distances')
-                        ax.set_title('Elbow Method For Optimal k')
-                        st.pyplot(fig)
+            elif clustering_type == 'NMF':
+                st.markdown('##### NMF options:')
+                st.markdown('NMF works best with non-negative data. Negative values will be set to 0.')
 
-                        kl = KneeLocator(K, sse, curve="convex", direction="decreasing")
-                        if kl.elbow:
-                            st.write(f"Optimal K suggested by elbow method: {kl.elbow}")
-                            k_number = kl.elbow
-                            st.session_state.k = k_number
-                        else:
-                            st.write("Could not determine optimal K automatically. Please select K manually.")
-                    except Exception as e:
-                        st.error(f"An error occurred while generating the elbow plot: {str(e)}")
+                with st.expander("ℹ️ About NMF (Non-negative Matrix Factorization)"):
+                    st.markdown("""
+                    **NMF** decomposes your data matrix into two non-negative matrices:
+                    - **W matrix**: Gene loadings on components (genes × components)
+                    - **H matrix**: Component loadings on samples (components × samples)
 
-        else:
-            k_number = int(st.number_input("K clusters:", value = 3))
-            st.session_state.k = k_number
-        st.write("K number: " + str(k_number))
+                    **When to use NMF:**
+                    - Best for count data (RNA-seq, ChIP-seq peaks)
+                    - Finding parts-based representations
+                    - Identifying additive biological processes
+                    - Topic modeling in gene expression
 
-    elif clustering_type == 'NMF':
-        st.markdown('##### NMF options:')
-        st.markdown('NMF works best with non-negative data. Negative values will be set to 0.')
+                    **Parameter Guide:**
+                    - **Number of components**: Start with 2-5 for exploratory analysis. More components = finer granularity
+                    - **Initialization methods**:
+                      - `nndsvd`: Best for sparse data (recommended for most genomics data)
+                      - `nndsvda`: NNDSVD with zeros filled with small random values
+                      - `nndsvdar`: NNDSVD with zeros filled with the data average
+                      - `random`: Random initialization (less reproducible)
+                    - **Max iterations**: Usually 200 is sufficient; increase if not converged
+                    """)
 
-        with st.expander("ℹ️ About NMF (Non-negative Matrix Factorization)"):
-            st.markdown("""
-            **NMF** decomposes your data matrix into two non-negative matrices:
-            - **W matrix**: Gene loadings on components (genes × components)
-            - **H matrix**: Component loadings on samples (components × samples)
+                if "n_components" not in st.session_state:
+                    st.session_state.n_components = 3
+                n_components = int(st.number_input("Number of components:", value = st.session_state.n_components, min_value=2, max_value=min(df.shape),
+                                                 help="Number of latent components to extract. Each component represents a pattern in your data."))
+                st.session_state.n_components = n_components
 
-            **When to use NMF:**
-            - Best for count data (RNA-seq, ChIP-seq peaks)
-            - Finding parts-based representations
-            - Identifying additive biological processes
-            - Topic modeling in gene expression
+                nmf_init = st.selectbox("Initialization method:", ('nndsvd', 'nndsvda', 'nndsvdar', 'random'), index=0,
+                                       help="Algorithm for matrix initialization. 'nndsvd' is recommended for sparse genomics data.")
 
-            **Parameter Guide:**
-            - **Number of components**: Start with 2-5 for exploratory analysis. More components = finer granularity
-            - **Initialization methods**:
-              - `nndsvd`: Best for sparse data (recommended for most genomics data)
-              - `nndsvda`: NNDSVD with zeros filled with small random values
-              - `nndsvdar`: NNDSVD with zeros filled with the data average
-              - `random`: Random initialization (less reproducible)
-            - **Max iterations**: Usually 200 is sufficient; increase if not converged
-            """)
+                nmf_max_iter = int(st.number_input("Max iterations:", value = 200, min_value=100, max_value=1000,
+                                                  help="Maximum number of iterations. Increase if the algorithm doesn't converge."))
 
-        if "n_components" not in st.session_state:
-            st.session_state.n_components = 3
-        n_components = int(st.number_input("Number of components:", value = st.session_state.n_components, min_value=2, max_value=min(df.shape),
-                                         help="Number of latent components to extract. Each component represents a pattern in your data."))
-        st.session_state.n_components = n_components
-
-        nmf_init = st.selectbox("Initialization method:", ('nndsvd', 'nndsvda', 'nndsvdar', 'random'), index=0,
-                               help="Algorithm for matrix initialization. 'nndsvd' is recommended for sparse genomics data.")
-
-        nmf_max_iter = int(st.number_input("Max iterations:", value = 200, min_value=100, max_value=1000,
-                                          help="Maximum number of iterations. Increase if the algorithm doesn't converge."))
-
-        st.write(f"Number of components: {n_components}")
+                st.write(f"Number of components: {n_components}")
 
 #    save_cluster = st.checkbox("Save cluster info?", value = False)
-    st.markdown('---')
-    y_c = False
-    x_c = False
-    if clustering_type == 'Hierarchical':
-        import fastcluster
-        y_c = st.checkbox("Cluster rows (Y axis)?", value = True)
-        x_c = st.checkbox("Cluster colums (X axis)?", value = False)
-        st.markdown('---')
-        method_type = st.radio("Clustering method:", ('average','weighted', 'ward', 'median','single','centroid'))
-        metric_type = st.radio("Clustering metric:", ('euclidean', 'seuclidean', 'sqeuclidean', 'minkowski', 'correlation', 'mahalanobis', 'cityblock', 'jaccard', 'jensenshannon'))
-        st.markdown('---')
+            y_c = False
+            x_c = False
+            if clustering_type == 'Hierarchical':
+                import fastcluster
+                y_c = st.checkbox("Cluster rows (Y axis)?", value = True)
+                x_c = st.checkbox("Cluster colums (X axis)?", value = False)
+                st.markdown('---')
+                method_type = st.radio("Clustering method:", ('average', 'ward', 'weighted', 'median','single','centroid'),
+                    help="average: average distance between clusters (UPGMA). Recommended together with correlation distance."
+                         "ward: minimizes within-cluster variance, producing evenly-sized clusters (fixed to euclidean).")
+                if method_type == 'ward':
+                    metric_type = 'euclidean'
+                    st.info("Ward linkage → euclidean distance (fixed)")
+                else:
+                    metric_type = st.radio(
+                        "Clustering metric:",
+                        ('correlation', 'spearman', 'cityblock', 'euclidean',
+                         'seuclidean', 'sqeuclidean', 'minkowski', 'mahalanobis',
+                         'jaccard', 'jensenshannon'),
+                        help=(
+                            "**For bulk RNA-seq:**\n"
+                            "• correlation (Pearson): similarity of expression pattern (recommended, no Z-score needed)\n"
+                            "• euclidean: absolute difference in expression level (Z-score recommended)\n\n"
+                            "**For scRNA-seq (Skinnider et al. 2019, Nat Methods):**\n"
+                            "• ⚠️ correlation (Pearson) / euclidean / jaccard perform worse\n"
+                            "• ✅ **cityblock (Manhattan)** is consistently among the best\n"
+                            "• ✅ **spearman** (rank correlation) is also among the best\n"
+                            "• Reason: scRNA-seq only measures relative abundance, so Pearson/Euclidean, "
+                            "which assume absolute values, tend to give misleading similarity"
+                        )
+                    )
+                    if metric_type in ('correlation', 'euclidean', 'jaccard'):
+                        st.caption(
+                            "ℹ️ For scRNA-seq data, this metric has been reported to underperform "
+                            "(Skinnider 2019). Consider **cityblock** or **spearman**."
+                        )
+                    elif metric_type in ('cityblock', 'spearman'):
+                        st.caption(
+                            "✅ Recommended metric for scRNA-seq (Skinnider 2019). "
+                            "correlation/euclidean are also reasonable for bulk RNA-seq."
+                        )
+                st.markdown('---')
+            cut_method = 'Number of clusters'
+            n_clusters_cut = 3
+            if clustering_type == 'Hierarchical':
+                cut_dendrogram = st.checkbox("Cut dendrogram into clusters?", value=False, key="hm_cut_dendro")
+                if cut_dendrogram:
+                    cut_method = st.radio(
+                        "Cut by:", ['Number of clusters', 'Height'], index=0,
+                        key="hm_cut_method", horizontal=True,
+                        help="Number of clusters: cuts into exactly this many clusters (maxclust)."
+                             "Height: cut using a dendrogram-height slider (distance)."
+                             "Both are reflected in the main heatmap; only Height shows an interactive"
+                             "height-adjustment display below the plot.")
+                    if cut_method == 'Number of clusters':
+                        n_clusters_cut = int(st.number_input(
+                            "Number of clusters:", value=3, min_value=2, max_value=50, key="hm_hc_nclust"))
+                    else:
+                        st.caption("↓ Adjust the height using the 'Interactive dendrogram cut' slider below the plot"
+                                   " (that value is also reflected in the main heatmap).")
+            else:
+                cut_dendrogram = False
+
+        with st.expander('✏️ Annotations & grid', expanded=False):
+            annot_on = st.checkbox('Show value on each cell?')
+            if annot_on:
+                annot = True
+                # Auto-estimate the number of decimal places from the data
+                try:
+                    _vals = df.select_dtypes(include=[np.number]).to_numpy()
+                    _flat = _vals[~np.isnan(_vals)]
+                    if len(_flat) == 0:
+                        auto_digit = 2
+                    elif np.all(_flat == _flat.astype(int)):
+                        auto_digit = 0  # all integers
+                    else:
+                        abs_max = np.max(np.abs(_flat))
+                        if abs_max >= 100:
+                            auto_digit = 1
+                        elif abs_max >= 10:
+                            auto_digit = 2
+                        elif abs_max >= 1:
+                            auto_digit = 2
+                        elif abs_max >= 0.1:
+                            auto_digit = 3
+                        else:
+                            auto_digit = 4
+                except Exception:
+                    auto_digit = 2
+
+                annot_digit = st.number_input(
+                    "Number of decimal places",
+                    min_value=0, max_value=10, value=auto_digit, step=1,
+                    help=f'auto-detected default = {auto_digit} (estimated from the data range)'
+                )
+                annot_digit = int(annot_digit)
+                fmt = "." + str(annot_digit) + 'f'
 
 
-    save_type = st.radio("Save heatmap as: (Preparing PDF may take a time.)", ('png','pdf'))
+            grid_on = st.checkbox('Show grid lines?')
+            if grid_on:
+                linewidths = st.number_input("Grid line width",  value=0.1, step=0.001, format="%.3f")
+                line_col = st.selectbox("Grid line color", ('white', 'black','red','blue','gray','yellow'), index=0)
+            else:
+                line_col = 'white'
+
+            # Boundary line options for clustering
+            show_boundary = st.checkbox('Show cluster boundary lines?', value=False)
+            if show_boundary:
+                boundary_line = st.number_input('Boundary line width', value=0.5, step=0.1, format="%.1f")
+                boundary_color = st.selectbox("Boundary line color", ('black', 'white', 'red','blue','gray','yellow'), index=0)
+                cluster_gap = st.number_input('Cluster gap (white band)', value=0.0, step=0.5, format="%.1f",
+                                               help="Add a white gap band between clusters")
+            else:
+                boundary_line = 0.0
+                boundary_color = 'black'
+                cluster_gap = 0.0
+
+            # Tick label display (placed as an extension of Annotation)
+            xticklabels = "auto"
+            yticklabels = "auto"
+            x_all = st.checkbox("Show all sample (column) names?", value=False)
+            y_all = st.checkbox("Show all gene (row) names? !!!Do not check this for a large number of genes!!!", value=False)
+            if x_all:
+                xticklabels = 1
+            if y_all:
+                yticklabels = 1
+
+        # === Default values (always defined, since downstream code references them) ===
+        dot_color = '#FFFFFF'
+        dot_alpha = 1.0
+        dot_edge_color = '#000000'
+        dot_edge_width = 0.1
+        scale_method = 'log10'
+        p_threshold_visualization = 1.0
+        p_thresholds = [0.001, 0.01, 0.05]
+        max_log_p = 5
+        max_dot_size_percent = 100
+        viz_mode = "Heatmap with overlay"
+        overlay_elements = ["Circles"]
+        # asterisk defaults
+        ast_style = 'tiered'
+        ast_t1 = 0.05; ast_t2 = 0.01; ast_t3 = 0.001
+        ast_color = 'auto'
+        ast_color_threshold = 1.5
+        ast_font_size = 10
+        # border defaults
+        bdr_t1 = 0.05; bdr_t2 = 0.01; bdr_t3 = 0.001
+        bdr_vary = False
+        bdr_color = '#000000'
+        bdr_width = 1.5
+        # bubble plot defaults
+        bubble_max_size_pct = 80
+        bubble_bg = '#FFFFFF'
+        bubble_show_grid = True
+        bubble_grid_color = '#D3D3D3'
+        bubble_edge_color = '#000000'
+        bubble_edge_width = 0.3
+        bubble_p_threshold = 0.05
+        bubble_scale_method = 'log10'
+        bubble_max_log_p = 5
+
+        # P-value visualization options (shown only in P-value overlay mode)
+        if use_pvalue_overlay_check and df_pvalues is not None:
+            with st.expander('🔬 P-value visualization', expanded=False):
+                # === Tier 2: Visualization mode ===
+                viz_mode = st.radio(
+                    'Visualization mode',
+                    ['Heatmap with overlay', 'Bubble plot (replace heatmap)'],
+                    index=0,
+                    horizontal=True,
+                    help='Heatmap with overlay: overlays circles/asterisks/borders etc. on a normal heatmap (recommended).\n'
+                         'Bubble plot: fully replaces the heatmap with bubbles (size = significance, color = value).'
+                )
+
+                # === Bubble plot specific options ===
+                if viz_mode == 'Bubble plot (replace heatmap)':
+                    st.info('💡 Bubble plot mode: replaces the heatmap with bubbles (color = value, size = significance). '
+                             '**Blocks that use clustering automatically fall back to heatmap mode.**')
+                    with st.expander('⚙️ Bubble plot options', expanded=False):
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            bubble_max_size_pct = st.slider('Max bubble size (% of cell height)',
+                                                             min_value=30, max_value=100, value=80, step=5)
+                            bubble_bg = st.color_picker('Background color', '#FFFFFF')
+                        with col2:
+                            bubble_show_grid = st.checkbox('Show grid lines', value=True)
+                            if bubble_show_grid:
+                                bubble_grid_color = st.color_picker('Grid color', '#D3D3D3')
+                            else:
+                                bubble_grid_color = '#D3D3D3'
+                        col3, col4 = st.columns(2)
+                        with col3:
+                            bubble_edge_color = st.color_picker('Bubble edge color', '#000000')
+                        with col4:
+                            bubble_edge_width = st.slider('Bubble edge width',
+                                                           min_value=0.0, max_value=2.0, value=0.3, step=0.1)
+                        bubble_p_threshold = st.slider(
+                            'Show bubbles only for p ≤ threshold',
+                            min_value=0.001, max_value=1.0, value=0.05, step=0.001,
+                            format="%.3f",
+                            help='Cells with a P-value larger than this are left blank (no bubble drawn)'
+                        )
+                        bubble_scale_method = st.radio(
+                            'Bubble size scaling',
+                            options=['log10', 'linear'],
+                            index=0, horizontal=True
+                        )
+                        bubble_max_log_p = st.slider('Max -log10(p) for scaling',
+                                                      min_value=2, max_value=10, value=5)
+                else:
+                    # Bubble defaults (used downstream)
+                    bubble_max_size_pct = 80
+                    bubble_bg = '#FFFFFF'
+                    bubble_show_grid = True
+                    bubble_grid_color = '#D3D3D3'
+                    bubble_edge_color = '#000000'
+                    bubble_edge_width = 0.3
+                    bubble_p_threshold = 0.05
+                    bubble_scale_method = 'log10'
+                    bubble_max_log_p = 5
+
+                # === Tier 3: Overlay elements (only shown in Heatmap mode; not needed in Bubble mode) ===
+                if viz_mode == 'Heatmap with overlay':
+                    sig_marker = st.radio(
+                        'Significance marker (XOR — choose one)',
+                        ['Circles (size = -log10(p))', 'Asterisks (* / ** / ***)', 'None'],
+                        index=0, horizontal=True,
+                        help='Circles and Asterisks are mutually exclusive, since they play the same "show significance" role.'
+                    )
+                    add_border = st.checkbox(
+                        'Add cell border to significant cells',
+                        value=False,
+                        help='Adds a border to significant cells (can be combined independently with Circles / Asterisks).'
+                    )
+
+                    overlay_elements = []
+                    if sig_marker.startswith('Circles'):
+                        overlay_elements.append('Circles')
+                    elif sig_marker.startswith('Asterisks'):
+                        overlay_elements.append('Asterisks')
+                    if add_border:
+                        overlay_elements.append('Cell border')
+
+                    if not overlay_elements:
+                        st.info('💡 Choose a significance marker or enable Cell border.')
+                else:
+                    # Bubble plot mode: overlays are not needed
+                    overlay_elements = []
+                    sig_marker = 'None'
+                    add_border = False
+
+                # === Circle (dot) options ===
+                if 'Circles' in overlay_elements:
+                    with st.expander('⚙️ Circle (dot) options', expanded=False):
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            dot_color = st.color_picker('Dot fill color', '#FFFFFF')
+                        with col2:
+                            dot_alpha = st.slider('Dot transparency', min_value=0.0, max_value=1.0, value=1.0, step=0.1)
+
+                        st.markdown('##### Dot edge (outline) settings')
+                        col3, col4 = st.columns(2)
+                        with col3:
+                            dot_edge_color = st.color_picker('Edge color', '#000000')
+                        with col4:
+                            dot_edge_width = st.slider('Edge width', min_value=0.0, max_value=3.0, value=0.1, step=0.1)
+
+                        st.markdown('##### Dot size scaling method')
+                        scale_method = st.radio(
+                            'Select scaling method for dot size based on p-value:',
+                            options=['log10', 'linear'],
+                            index=0,
+                            help='log10: -log10(p) transformation (emphasizes small p-values)\n'
+                                 'linear: 1-p linear scaling (proportional to significance)'
+                        )
+
+                        st.markdown('##### Threshold for visualization')
+                        p_threshold_visualization = st.slider(
+                            'Show dots only for p-values ≤ threshold',
+                            min_value=0.0, max_value=1.0, value=0.05, step=0.01, format="%.2f",
+                            help='Set the maximum P-value to display dots for. Default (0.05). 1.0 shows all P-values.'
+                        )
+
+                        st.markdown('##### P-value thresholds for legend')
+                        custom_thresholds = st.checkbox('Customize p-value thresholds', value=False)
+                        if custom_thresholds:
+                            p_threshold_1 = st.number_input('Threshold 1:', min_value=0.0, max_value=1.0, value=0.001, format="%.4f")
+                            p_threshold_2 = st.number_input('Threshold 2:', min_value=0.0, max_value=1.0, value=0.01, format="%.4f")
+                            p_threshold_3 = st.number_input('Threshold 3:', min_value=0.0, max_value=1.0, value=0.05, format="%.4f")
+                            p_thresholds = sorted([p_threshold_1, p_threshold_2, p_threshold_3])
+                        else:
+                            p_thresholds = [0.001, 0.01, 0.05]
+
+                        max_log_p = st.slider('Max -log10(p) for scaling', min_value=2, max_value=10, value=5,
+                                             help='Controls the scaling range of dot size.')
+                        st.info(f"💡 Dot size changes gradually from p={max(p_thresholds):.3f} to p={10**(-max_log_p):.1e}")
+                        max_dot_size_percent = st.slider('Max dot size (% of cell height)',
+                                                        min_value=50, max_value=100, value=100, step=5)
+
+                # === Asterisk options ===
+                if 'Asterisks' in overlay_elements:
+                    with st.expander('⚙️ Asterisk (* / ** / ***) options', expanded=False):
+                        ast_style = st.radio(
+                            'Marking style',
+                            ['single', 'tiered'],
+                            index=1,
+                            horizontal=True,
+                            help='single: a single `*` on every significant cell (only threshold 1 is used).\n'
+                                 'tiered: three levels, `*` / `**` / `***`.'
+                        )
+                        if ast_style == 'single':
+                            ast_t1 = st.number_input('Significance threshold (*)',
+                                                      min_value=0.0, max_value=1.0, value=0.05,
+                                                      format="%.4f", key='ast_t1_single')
+                        else:
+                            cols = st.columns(3)
+                            with cols[0]:
+                                ast_t1 = st.number_input('Threshold * (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.05,
+                                                          format="%.4f", key='ast_t1_tiered')
+                            with cols[1]:
+                                ast_t2 = st.number_input('Threshold ** (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.01,
+                                                          format="%.4f", key='ast_t2_tiered')
+                            with cols[2]:
+                                ast_t3 = st.number_input('Threshold *** (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.001,
+                                                          format="%.4f", key='ast_t3_tiered')
+                        cols2 = st.columns(2)
+                        with cols2[0]:
+                            ast_color = st.selectbox('Text color',
+                                                     ['auto', 'white', 'black', 'gray', 'red', 'yellow'],
+                                                     index=0,
+                                                     help='auto: white when |value| is above the threshold, black when below')
+                            if ast_color == 'auto':
+                                ast_color_threshold = st.slider('Auto color switch threshold (|value|)',
+                                                                min_value=0.5, max_value=5.0, value=1.5, step=0.1)
+                        with cols2[1]:
+                            ast_font_size = st.slider('Font size', min_value=6, max_value=24, value=10)
+
+                # === Cell border options ===
+                if 'Cell border' in overlay_elements:
+                    with st.expander('⚙️ Cell border options', expanded=False):
+                        bdr_vary = st.checkbox(
+                            'Vary border width by significance level',
+                            value=False,
+                            help='ON: makes the border thicker for `* < ** < ***`. OFF: same thickness for a single threshold.'
+                        )
+                        if bdr_vary:
+                            cols = st.columns(3)
+                            with cols[0]:
+                                bdr_t1 = st.number_input('Threshold * (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.05,
+                                                          format="%.4f", key='bdr_t1')
+                            with cols[1]:
+                                bdr_t2 = st.number_input('Threshold ** (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.01,
+                                                          format="%.4f", key='bdr_t2')
+                            with cols[2]:
+                                bdr_t3 = st.number_input('Threshold *** (≤)',
+                                                          min_value=0.0, max_value=1.0, value=0.001,
+                                                          format="%.4f", key='bdr_t3')
+                        else:
+                            bdr_t1 = st.number_input('Significance threshold',
+                                                      min_value=0.0, max_value=1.0, value=0.05,
+                                                      format="%.4f", key='bdr_t1_single')
+                        cols2 = st.columns(2)
+                        with cols2[0]:
+                            bdr_color = st.color_picker('Border color', '#000000')
+                        with cols2[1]:
+                            bdr_width = st.slider('Border width (base)',
+                                                  min_value=0.5, max_value=5.0, value=1.5, step=0.1,
+                                                  help='When vary is enabled, multiplied by x1.0 / x1.5 / x2.0 depending on level')
+
+        # === Build the pvalue_overlay_options dict (used downstream) ===
+        pvalue_overlay_options = {}
+        if use_pvalue_overlay_check and df_pvalues is not None:
+            if 'Circles' in overlay_elements:
+                pvalue_overlay_options['circle'] = dict(
+                    max_log_p=max_log_p,
+                    p_thresholds=p_thresholds,
+                    dot_color=dot_color,
+                    dot_alpha=dot_alpha,
+                    max_dot_size_percent=max_dot_size_percent,
+                    dot_edge_color=dot_edge_color,
+                    dot_edge_width=dot_edge_width,
+                    p_threshold_visualization=p_threshold_visualization,
+                    scale_method=scale_method,
+                )
+            if 'Asterisks' in overlay_elements:
+                pvalue_overlay_options['asterisk'] = dict(
+                    style=ast_style,
+                    thresholds=(ast_t1, ast_t2, ast_t3),
+                    color=ast_color,
+                    color_threshold=ast_color_threshold,
+                    font_size=ast_font_size,
+                )
+            if 'Cell border' in overlay_elements:
+                pvalue_overlay_options['border'] = dict(
+                    thresholds=(bdr_t1, bdr_t2, bdr_t3),
+                    vary_by_level=bdr_vary,
+                    color=bdr_color,
+                    base_width=bdr_width,
+                )
+
+        with st.expander('📐 Plot size & font', expanded=False):
+        ###### Plot size cannot currently be changed
+            py_x_size = 8
+            py_y_size = 8
+
+            st.markdown('#### Plot size')
+            py_x_size = float(st.text_input("Plot x size:", value = 8))
+            py_y_size = float(st.text_input("Plot y size:", value = 8))
+            st.markdown('#### Font size')
+        #    sns_font_scale = float(st.text_input("Font scale:", value = 1))
+            x_font_size = float(st.text_input("Sample name (column) font size:", value = 12))
+            y_font_size = float(st.text_input("Gene name (row) font size:", value = 12))
+            gene_italic = st.checkbox(
+                'Italicize gene names', value=False,
+                help="Displays the heatmap row labels (gene names) in italics.")
+            _gene_fs = 'italic' if gene_italic else 'normal'
+
+        # Bubble plot kwargs (built after the Plot size variables are defined) —
+        # shared with the bubble-replace path in the clustering / reorder blocks below
+        bubble_kwargs = dict(
+            cmap=cmap, vmin=v_min, vmax=v_max, center=v_center,
+            max_size_pct=bubble_max_size_pct,
+            scale_method=bubble_scale_method,
+            max_log_p=bubble_max_log_p,
+            p_threshold_visualization=bubble_p_threshold,
+            bg_color=bubble_bg,
+            show_grid=bubble_show_grid,
+            grid_color=bubble_grid_color,
+            edge_color=bubble_edge_color,
+            edge_width=bubble_edge_width,
+            x_font_size=x_font_size,
+            y_font_size=y_font_size,
+            cbar_label='value',
+        )
+
+    # save_type is fixed internally (both PNG/PDF download buttons are always shown)
+    save_type = 'png'
 
     show_cor = st.checkbox('Show correlation coeficient matrix?')
     st.write("Clustering: " + clustering_type)
 #    if "clustering" not in st.session_state:
 #        st.session_state.clustering = False
+    st.markdown("""
+        <style>
+        div.stButton > button:first-child {
+            background-color: #fff8b0;
+            color: #000;
+            border: 1px solid #d4c878;
+        }
+        div.stButton > button:first-child:hover {
+            background-color: #fff080;
+            border: 1px solid #b8a850;
+        }
+        </style>
+    """, unsafe_allow_html=True)
     make_plot = st.button('Make plot')
+    _btn_clicked = make_plot
     if make_plot:
-        make_plot = False
+        # Clear the previous run's leftovers in res_dir on every Make plot, so
+        # only the current render's outputs remain. This prevents stale cluster
+        # files from an old run leaking into the ZIP.
+        if os.path.isdir(res_dir):
+            for _old in os.listdir(res_dir):
+                _op = os.path.join(res_dir, _old)
+                try:
+                    if os.path.isfile(_op) or os.path.islink(_op):
+                        os.remove(_op)
+                    elif os.path.isdir(_op):
+                        shutil.rmtree(_op)
+                except Exception:
+                    pass
+        # Also discard lazily-generated caches (ZIP/PDF) from the previous run,
+        # so stale content is never downloaded (regenerated on demand).
+        for _k in ('heatmap_zip_bytes', 'heatmap_pdf_bytes'):
+            st.session_state.pop(_k, None)
 
-        # If both are False, also change clustering_type # This prevents it from going to X-means
+        # When both are False, clustering_type also changes # this is what prevents falling through to X-means
         if show_cor:
             correlation_coefficients = df.corr()
-            fig_c, ax_c = plt.subplots() # This format is required to avoid errors
+            fig_c, ax_c = plt.subplots() # this form is required, otherwise it errors
             ax_c = sns.heatmap(correlation_coefficients, vmax=1, vmin=-1, cmap='seismic', square=True,
                 annot=False, xticklabels=1, yticklabels=1)
             st.pyplot(fig_c)
             fig_c.savefig(res_dir + "/corrlation." + save_type, format=save_type)
+            plt.close(fig_c)
 
         df_file_name = file_name_head + '.Data4Heatmap.tsv'
         df.to_csv(res_dir + "/" + df_file_name,sep= '\t')
 
-        # Stouffer's method: Calculate combined P-value and add Combined column
+        # Stouffer's method: compute the combined p-value and add a Combined column
         if use_stouffer and df_nominal_pvalues is not None:
             st.markdown("---")
             st.markdown("##### Stouffer's method results")
             st.info("🔬 Combining p-values across conditions using Stouffer's method with BH correction...")
 
-            # Execute Stouffer analysis
+            # Run the Stouffer analysis
             combined_p, combined_fdr, mean_effects = stouffer_combine_pvalues(df_nominal_pvalues, df)
 
-            # Display results
+            # Show the results
             stouffer_results = pd.DataFrame({
                 'Gene': df.index,
                 'Mean_NES': mean_effects,
@@ -2082,50 +2569,85 @@ if df is not None:
             st.write("Top 10 genes by combined p-value:")
             st.dataframe(stouffer_results.head(10))
 
-            # Add Combined column to rightmost of df and df_pvalues
+            # Append the Combined column to the right of df and df_pvalues
             df['Combined'] = mean_effects
             df_pvalues['Combined'] = combined_fdr
 
-            # Save results to file
+            # Save the results to a file
             stouffer_file_name = file_name_head + '.Stouffer_results.tsv'
             stouffer_results.to_csv(res_dir + "/" + stouffer_file_name, sep='\t', index=False)
             st.success(f"✓ Stouffer's method results saved to: {stouffer_file_name}")
             st.write(f"📊 'Combined' column added to heatmap (mean NES as color, combined FDR as dot size)")
 
         if clustering_type =="Nonclustering":
-            g = sns.clustermap(df, center = v_center, cmap = cmap,
-                    vmin= v_min, vmax = v_max, row_cluster= False, col_cluster = False,
-                    xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths, linecolor=line_col,
-                     figsize = (py_x_size,py_y_size))
-            g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
+            # Apply sort
+            if sort_regions != 'no':
+                _exclude_cols = {'Combined'} if (use_stouffer and 'Combined' in df.columns) else set()
+                _numeric = [c for c in df.columns if c not in _exclude_cols]
+                if sort_using == 'mean':
+                    _sk = df[_numeric].mean(axis=1)
+                elif sort_using == 'median':
+                    _sk = df[_numeric].median(axis=1)
+                elif sort_using == 'max':
+                    _sk = df[_numeric].max(axis=1)
+                elif sort_using == 'min':
+                    _sk = df[_numeric].min(axis=1)
+                else:
+                    _sk = df[_numeric].sum(axis=1)
+                _order = _sk.sort_values(ascending=(sort_regions == 'ascend')).index
+                df = df.loc[_order]
+                if df_pvalues is not None:
+                    df_pvalues = df_pvalues.loc[_order]
 
-            # Add P-value dots
-            if use_pvalue_overlay_check and df_pvalues is not None:
-                df_pvalues_to_plot = df_pvalues.copy()
-
-                add_significance_dots(
-                    ax=g.ax_heatmap,
-                    data_matrix=df,
-                    pval_matrix=df_pvalues_to_plot,
-                    max_log_p=max_log_p,
-                    p_thresholds=p_thresholds,
-                    dot_color=dot_color,
-                    dot_alpha=dot_alpha,
-                    max_dot_size_percent=max_dot_size_percent,
-                    dot_edge_color=dot_edge_color,
-                    dot_edge_width=dot_edge_width,
-                    p_threshold_visualization=p_threshold_visualization,
-                    scale_method=scale_method
+            # Bubble plot mode: fully replaces the heatmap
+            if (use_pvalue_overlay_check and df_pvalues is not None
+                    and viz_mode == 'Bubble plot (replace heatmap)'):
+                fig_b, ax_b = plt.subplots(figsize=(py_x_size, py_y_size))
+                draw_bubble_plot(
+                    ax_b, df, df_pvalues,
+                    cmap=cmap, vmin=v_min, vmax=v_max, center=v_center,
+                    max_size_pct=bubble_max_size_pct,
+                    scale_method=bubble_scale_method,
+                    max_log_p=bubble_max_log_p,
+                    p_threshold_visualization=bubble_p_threshold,
+                    bg_color=bubble_bg,
+                    show_grid=bubble_show_grid,
+                    grid_color=bubble_grid_color,
+                    edge_color=bubble_edge_color,
+                    edge_width=bubble_edge_width,
+                    x_font_size=x_font_size,
+                    y_font_size=y_font_size,
+                    cbar_label='value',
                 )
+                st.pyplot(fig_b)
+                g = fig_b   # alias used for saving (bubble plot is a plain Figure, savefig is compatible)
+            else:
+                g = sns.clustermap(df, center = v_center, cmap = cmap,
+                        vmin= v_min, vmax = v_max, row_cluster= False, col_cluster = False,
+                        xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths, linecolor=line_col,
+                         figsize = (py_x_size,py_y_size))
+                g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
+                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size, fontstyle=_gene_fs)
 
-            st.pyplot(g)
+                # Add P-value dots
+                if use_pvalue_overlay_check and df_pvalues is not None:
+                    df_pvalues_to_plot = df_pvalues.copy()
+
+                    apply_pvalue_overlays(g.ax_heatmap, df, df_pvalues_to_plot, pvalue_overlay_options)
+
+                if (use_pvalue_overlay_check and df_pvalues is not None
+
+                        and viz_mode == "Bubble plot (replace heatmap)"):
+
+                    g = replace_clustermap_with_bubble(g, df, df_pvalues_to_plot, bubble_kwargs, (py_x_size, py_y_size))
+
+                st.pyplot(g)
 
             st.markdown('---')
 
         elif clustering_type == 'Hierarchical':
             with st.spinner('Performing hierarchical clustering...'):
-                # Exclude Combined column when using Stouffer for clustering
+                # Exclude the Combined column from clustering when Stouffer is used
                 has_combined = use_stouffer and 'Combined' in df.columns
                 if has_combined:
                     df_for_clustering = df.drop(columns=['Combined'])
@@ -2135,108 +2657,220 @@ if df is not None:
                     df_for_clustering = df
                     df_pvalues_for_clustering = df_pvalues
 
-                # Execute clustering computation (cacheable)
-                row_linkage, col_linkage, row_distances, col_distances  = perform_clustering_computation(df_for_clustering.values, method_type, metric_type)
+                # Run the clustering computation
+                row_linkage, col_linkage, row_distances, col_distances = perform_clustering_computation(df_for_clustering.values, method_type, metric_type)
 
-                # If Combined column exists: pre-sort only columns, let clustermap handle rows
-                if has_combined:
-                    # Get column order (only if x_c is True)
-                    if x_c:
-                        g_temp = sns.clustermap(df_for_clustering, col_linkage=col_linkage, col_cluster=True, row_cluster=False)
-                        col_order = g_temp.dendrogram_col.reordered_ind
-                        plt.close(g_temp.fig)
-                        # Sort columns and add Combined column to rightmost
-                        df_with_combined = df_for_clustering.iloc[:, col_order].copy()
-                        df_with_combined['Combined'] = df['Combined']
-                        # Same for P-values
-                        if df_pvalues is not None:
-                            df_pvalues_with_combined = df_pvalues_for_clustering.iloc[:, col_order].copy()
-                            df_pvalues_with_combined['Combined'] = df_pvalues['Combined']
-                        else:
-                            df_pvalues_with_combined = None
+                # --- Cut dendrogram into clusters ---
+                if cut_dendrogram and y_c:
+                    from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
+
+                    # Branch on cut_method. For Height, use the interactive slider's height
+                    # (session_state) and apply the same cut to the main heatmap too.
+                    if cut_method == 'Height':
+                        _max_h = float(row_linkage[:, 2].max())
+                        _cut_h_main = float(st.session_state.get('hm_interactive_cut_height', _max_h * 0.5))
+                        cluster_labels = fcluster(row_linkage, t=_cut_h_main, criterion='distance')
                     else:
-                        # No column clustering: add Combined as is
-                        df_with_combined = df_for_clustering.copy()
-                        df_with_combined['Combined'] = df['Combined']
-                        if df_pvalues is not None:
-                            df_pvalues_with_combined = df_pvalues_for_clustering.copy()
-                            df_pvalues_with_combined['Combined'] = df_pvalues['Combined']
-                        else:
-                            df_pvalues_with_combined = None
+                        cluster_labels = fcluster(row_linkage, t=n_clusters_cut, criterion='maxclust')
+                    n_clusters_actual = int(len(np.unique(cluster_labels)))
+                    df_clusters = pd.DataFrame({'cluster': cluster_labels}, index=df_for_clustering.index)
 
-                    # Cluster only rows (use row_linkage), don't cluster columns
-                    g = sns.clustermap(df_with_combined, row_linkage=row_linkage, col_linkage=None,
-                                      center=v_center, cmap=cmap, vmin=v_min, vmax=v_max,
-                                      row_cluster=y_c, col_cluster=False,
-                                      xticklabels=xticklabels, yticklabels=yticklabels,
-                                      annot=annot, fmt=fmt, linewidths=linewidths, linecolor=line_col,
-                                      figsize=(py_x_size, py_y_size))
+                    # Get the row order from the dendrogram
+                    dendro = scipy_dendrogram(row_linkage, no_plot=True)
+                    row_order = dendro['leaves']
+                    df_ordered = df_for_clustering.iloc[row_order]
+                    clusters_ordered = cluster_labels[row_order]
+
+                    # Renumber clusters in the order they first appear along the dendrogram
+                    seen = {}
+                    new_label = 0
+                    remapped = np.zeros_like(clusters_ordered)
+                    for i, c in enumerate(clusters_ordered):
+                        if c not in seen:
+                            seen[c] = new_label
+                            new_label += 1
+                        remapped[i] = seen[c]
+
+                    # Save cluster assignments
+                    df_clusters.to_csv(res_dir + "/" + file_name_head + f'.hierarchical_k{n_clusters_actual}.tsv', sep='\t')
+
+                    # Cluster sizes
+                    cluster_sizes = pd.Series(remapped).value_counts().sort_index()
+                    df_boundary_info = pd.DataFrame({
+                        'cluster': cluster_sizes.index,
+                        'size': cluster_sizes.values,
+                        'cumulative': cluster_sizes.cumsum().values,
+                    })
+                    _cut_desc = (f"height={_cut_h_main:.3g}" if cut_method == 'Height'
+                                 else f"k={n_clusters_cut}")
+                    st.write(f"Hierarchical clustering: {n_clusters_actual} clusters ({_cut_desc})")
+                    st.write(df_boundary_info)
+
+                    # Palette for the cluster color sidebar
+                    _hc_palette = sns.color_palette("tab10", max(n_clusters_actual, 1))
+
+                    if sort_regions != 'no':
+                        # --- Sorted: sort_within_clusters + color sidebar ---
+                        df_ordered_with_cluster = df_ordered.copy()
+                        df_ordered_with_cluster['_hc_cluster'] = remapped
+
+                        df_plot = sort_within_clusters(
+                            df_ordered_with_cluster, '_hc_cluster',
+                            sort_using=sort_using,
+                            ascending=(sort_regions == 'ascend'))
+                        plot_clusters = df_plot['_hc_cluster'].values
+                        df_plot = df_plot.drop('_hc_cluster', axis=1)
+
+                        # Append the Combined column to the right
+                        if has_combined:
+                            df_plot['Combined'] = df.loc[df_plot.index, 'Combined']
+
+                        # Color sidebar
+                        row_colors = pd.Series(
+                            [_hc_palette[int(c)] for c in plot_clusters],
+                            index=df_plot.index, name='Cluster')
+
+                        g = sns.clustermap(df_plot, center=v_center, cmap=cmap,
+                                vmin=v_min, vmax=v_max, row_cluster=False, col_cluster=x_c,
+                                col_linkage=col_linkage if x_c else None,
+                                row_colors=row_colors,
+                                xticklabels=xticklabels, yticklabels=yticklabels,
+                                annot=annot, fmt=fmt, linewidths=linewidths, linecolor=line_col,
+                                figsize=(py_x_size, py_y_size))
+
+                        # Draw boundary lines
+                        if show_boundary:
+                            boundaries = np.cumsum(np.bincount(plot_clusters.astype(int)))
+                            draw_cluster_boundaries(g, boundaries[:-1], boundary_color, boundary_line, cluster_gap)
+
+                        # P-value dots
+                        if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
+                            _pv = df_pvalues_for_clustering.loc[df_plot.index]
+                            if has_combined:
+                                _pv = _pv.copy()
+                                _pv['Combined'] = df_pvalues.loc[df_plot.index, 'Combined']
+                            apply_pvalue_overlays(g.ax_heatmap, df_plot, _pv, pvalue_overlay_options)
+
+                    else:
+                        # --- No sort: show dendrogram + color sidebar ---
+                        row_colors = pd.Series(
+                            [_hc_palette[int(seen[c])] for c in cluster_labels],
+                            index=df_for_clustering.index, name='Cluster')
+
+                        df_plot = df_for_clustering.copy()
+                        if has_combined:
+                            df_plot['Combined'] = df['Combined']
+
+                        g = sns.clustermap(df_plot, center=v_center, cmap=cmap,
+                                vmin=v_min, vmax=v_max, row_cluster=True, col_cluster=x_c,
+                                row_linkage=row_linkage,
+                                col_linkage=col_linkage if x_c else None,
+                                row_colors=row_colors,
+                                xticklabels=xticklabels, yticklabels=yticklabels,
+                                annot=annot, fmt=fmt, linewidths=linewidths, linecolor=line_col,
+                                figsize=(py_x_size, py_y_size))
+
+                        # P-value dots
+                        if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
+                            _pv = df_pvalues_for_clustering.copy()
+                            if has_combined:
+                                _pv['Combined'] = df_pvalues['Combined']
+                            if y_c:
+                                _ro = g.dendrogram_row.reordered_ind
+                                _pv = _pv.iloc[_ro, :]
+                            if x_c:
+                                _co = g.dendrogram_col.reordered_ind
+                                _pv = _pv.iloc[:, _co]
+                            apply_pvalue_overlays(g.ax_heatmap, df_plot, _pv, pvalue_overlay_options)
+
                     g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize=x_font_size)
                     g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
 
-                    # Add P-value dots (corresponding to row clustering order)
-                    if use_pvalue_overlay_check and df_pvalues_with_combined is not None:
-                        df_pvalues_ordered = df_pvalues_with_combined.copy()
-                        # Sort P-value data in row clustering order
-                        if y_c:
-                            row_order = g.dendrogram_row.reordered_ind
-                            df_pvalues_ordered = df_pvalues_ordered.iloc[row_order, :]
-
-                        add_significance_dots(
-                            ax=g.ax_heatmap,
-                            data_matrix=df_with_combined,
-                            pval_matrix=df_pvalues_ordered,
-                            max_log_p=max_log_p,
-                            p_thresholds=p_thresholds,
-                            dot_color=dot_color,
-                            dot_alpha=dot_alpha,
-                            max_dot_size_percent=max_dot_size_percent,
-                            dot_edge_color=dot_edge_color,
-                            dot_edge_width=dot_edge_width,
-                            p_threshold_visualization=p_threshold_visualization,
-                            scale_method=scale_method
-                        )
                 else:
-                    # If no Combined column: conventional processing
-                    g = plot_clustermap(
-                        df_for_clustering, row_linkage, col_linkage, v_center, cmap, v_min, v_max, y_c, x_c,
-                        xticklabels, yticklabels, annot, fmt, linewidths, line_col,
-                        py_x_size, py_y_size, x_font_size, y_font_size, gene_fontstyle=_gene_fs
-                    )
+                    # --- No cut: process as before ---
+                    if has_combined:
+                        if x_c:
+                            g_temp = sns.clustermap(df_for_clustering, col_linkage=col_linkage, col_cluster=True, row_cluster=False)
+                            col_order = g_temp.dendrogram_col.reordered_ind
+                            plt.close(g_temp.fig)
+                            df_with_combined = df_for_clustering.iloc[:, col_order].copy()
+                            df_with_combined['Combined'] = df['Combined']
+                            if df_pvalues is not None:
+                                df_pvalues_with_combined = df_pvalues_for_clustering.iloc[:, col_order].copy()
+                                df_pvalues_with_combined['Combined'] = df_pvalues['Combined']
+                            else:
+                                df_pvalues_with_combined = None
+                        else:
+                            df_with_combined = df_for_clustering.copy()
+                            df_with_combined['Combined'] = df['Combined']
+                            if df_pvalues is not None:
+                                df_pvalues_with_combined = df_pvalues_for_clustering.copy()
+                                df_pvalues_with_combined['Combined'] = df_pvalues['Combined']
+                            else:
+                                df_pvalues_with_combined = None
 
-                    # Add P-value dots (corresponding to clustering order)
-                    if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
-                        df_pvalues_ordered = df_pvalues_for_clustering.copy()
+                        g = sns.clustermap(df_with_combined, row_linkage=row_linkage, col_linkage=None,
+                                          center=v_center, cmap=cmap, vmin=v_min, vmax=v_max,
+                                          row_cluster=y_c, col_cluster=False,
+                                          xticklabels=xticklabels, yticklabels=yticklabels,
+                                          annot=annot, fmt=fmt, linewidths=linewidths, linecolor=line_col,
+                                          figsize=(py_x_size, py_y_size))
+                        g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize=x_font_size)
+                        g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
 
-                        # Sort P-value data in clustering order
-                        if y_c:  # Row clustering enabled
-                            row_order = g.dendrogram_row.reordered_ind
-                            df_pvalues_ordered = df_pvalues_ordered.iloc[row_order, :]
-
-                        if x_c:  # Column clustering enabled
-                            col_order = g.dendrogram_col.reordered_ind
-                            df_pvalues_ordered = df_pvalues_ordered.iloc[:, col_order]
-
-                        add_significance_dots(
-                            ax=g.ax_heatmap,
-                            data_matrix=df_for_clustering,
-                            pval_matrix=df_pvalues_ordered,
-                            max_log_p=max_log_p,
-                            p_thresholds=p_thresholds,
-                            dot_color=dot_color,
-                            dot_alpha=dot_alpha,
-                            max_dot_size_percent=max_dot_size_percent,
-                            dot_edge_color=dot_edge_color,
-                            dot_edge_width=dot_edge_width,
-                            p_threshold_visualization=p_threshold_visualization,
-                            scale_method=scale_method
+                        if use_pvalue_overlay_check and df_pvalues_with_combined is not None:
+                            df_pvalues_ordered = df_pvalues_with_combined.copy()
+                            if y_c:
+                                row_order = g.dendrogram_row.reordered_ind
+                                df_pvalues_ordered = df_pvalues_ordered.iloc[row_order, :]
+                            apply_pvalue_overlays(g.ax_heatmap, df_with_combined, df_pvalues_ordered, pvalue_overlay_options)
+                    else:
+                        g = plot_clustermap(
+                            df_for_clustering, row_linkage, col_linkage, v_center, cmap, v_min, v_max, y_c, x_c,
+                            xticklabels, yticklabels, annot, fmt, linewidths, line_col,
+                            py_x_size, py_y_size, x_font_size, y_font_size, gene_fontstyle=_gene_fs
                         )
+
+                        if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
+                            df_pvalues_ordered = df_pvalues_for_clustering.copy()
+                            if y_c:
+                                row_order = g.dendrogram_row.reordered_ind
+                                df_pvalues_ordered = df_pvalues_ordered.iloc[row_order, :]
+                            if x_c:
+                                col_order = g.dendrogram_col.reordered_ind
+                                df_pvalues_ordered = df_pvalues_ordered.iloc[:, col_order]
+                            apply_pvalue_overlays(g.ax_heatmap, df_for_clustering, df_pvalues_ordered, pvalue_overlay_options)
+
+            if (use_pvalue_overlay_check and df_pvalues is not None
+                    and viz_mode == "Bubble plot (replace heatmap)"):
+                # Fallback for branches where df_pvalues_ordered is not defined in the current scope
+                try:
+                    _bubble_pv = df_pvalues_ordered
+                except NameError:
+                    _bubble_pv = df_pvalues_for_clustering
+                g = replace_clustermap_with_bubble(g, df_for_clustering, _bubble_pv,
+                                                    bubble_kwargs, (py_x_size, py_y_size))
 
             st.pyplot(g)
 
+            # Save linkage data to session_state for interactive dendrogram cut
+            st.session_state['hm_row_linkage'] = row_linkage
+            st.session_state['hm_col_linkage'] = col_linkage
+            st.session_state['hm_df_for_clustering'] = df_for_clustering
+            st.session_state['hm_df_pvalues_for_clustering'] = df_pvalues_for_clustering if 'df_pvalues_for_clustering' in dir() else None
+            st.session_state['hm_has_combined'] = has_combined
+            st.session_state['hm_plot_params'] = {
+                'v_center': v_center, 'cmap': cmap, 'v_min': v_min, 'v_max': v_max,
+                'x_c': x_c, 'xticklabels': xticklabels, 'yticklabels': yticklabels,
+                'annot': annot, 'fmt': fmt, 'linewidths': linewidths, 'line_col': line_col,
+                'py_x_size': py_x_size, 'py_y_size': py_y_size,
+                'x_font_size': x_font_size, 'y_font_size': y_font_size,
+            }
+
         elif clustering_type == 'k-means':
+            #if st.button('Calculate k-means'):
             with st.spinner('Performing k-means clustering...'):
-                # Exclude Combined column when using Stouffer for clustering
+                # Exclude the Combined column from clustering when Stouffer is used
                 has_combined = use_stouffer and 'Combined' in df.columns
                 if has_combined:
                     df_for_clustering = df.drop(columns=['Combined'])
@@ -2256,11 +2890,13 @@ if df is not None:
                 cluster_file_name = file_name_head + '.k-' + str(k_number) + '.tsv'
 
                 df3.sort_values('cluster').to_csv(res_dir + "/" + cluster_file_name,sep= '\t')
-                df2 = df2.sort_values('cluster')
+                df2 = sort_within_clusters(df2, 'cluster',
+                    sort_using=sort_using,
+                    ascending=(sort_regions == 'ascend'))
                 df2_sorted = df2.copy(deep=True)
                 df2 = df2.drop('cluster', axis =1)
 
-                # Add Combined column to rightmost
+                # Append the Combined column to the right
                 if has_combined:
                     df2['Combined'] = df.loc[df2.index, 'Combined']
 
@@ -2269,43 +2905,34 @@ if df is not None:
                 xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                          figsize = (py_x_size,py_y_size))
                 g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
+                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size, fontstyle=_gene_fs)
                 if show_boundary:
-                    ax = g.ax_heatmap
                     cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
-                    for boundary in cluster_boundaries[:-1]:
-                        ax.axhline(y=boundary, color=boundary_color, linewidth=boundary_line)
-                    # Create df_boundary
+                    draw_cluster_boundaries(g, cluster_boundaries[:-1], boundary_color, boundary_line, cluster_gap)
+                    # Build a boundary dataframe
                     df_boundary = pd.DataFrame({
                         'position': cluster_boundaries
                     }, index=pd.Index(range(len(cluster_boundaries)), name='cluster'))
-                    # Calculate size (first row is same as position, thereafter is difference)
+                    # Compute size (first row equals position, later rows are the diff)
                     df_boundary['size'] = df_boundary['position'].diff().fillna(df_boundary['position'].iloc[0].astype(int))
                     st.write(df_boundary)
                     df_boundary.to_csv(res_dir  + "/" +  file_name_head + '_kmeans' + str(k_number) + '_ClusterSize.tsv',sep= '\t')
 
-                # Add P-value dots (corresponding to clustering order)
+                # Add P-value dots (matching the post-clustering order)
                 if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
-                    # Since df2 is sorted by clustering, also sort P-value data in same order
+                    # df2 is sorted by clustering order, so re-order the p-value data to match
                     df_pvalues_sorted = df_pvalues_for_clustering.loc[df2.index]
-                    # Add Combined column to rightmost
+                    # Append the Combined column to the right
                     if has_combined and df_pvalues is not None:
                         df_pvalues_sorted['Combined'] = df_pvalues.loc[df_pvalues_sorted.index, 'Combined']
 
-                    add_significance_dots(
-                        ax=g.ax_heatmap,
-                        data_matrix=df2,
-                        pval_matrix=df_pvalues_sorted,
-                        max_log_p=max_log_p,
-                        p_thresholds=p_thresholds,
-                        dot_color=dot_color,
-                        dot_alpha=dot_alpha,
-                        max_dot_size_percent=max_dot_size_percent,
-                        dot_edge_color=dot_edge_color,
-                        dot_edge_width=dot_edge_width,
-                        p_threshold_visualization=p_threshold_visualization,
-                        scale_method=scale_method
-                    )
+                    apply_pvalue_overlays(g.ax_heatmap, df2, df_pvalues_sorted, pvalue_overlay_options)
+
+            if (use_pvalue_overlay_check and df_pvalues is not None
+
+                    and viz_mode == "Bubble plot (replace heatmap)"):
+
+                g = replace_clustermap_with_bubble(g, df2, df_pvalues_sorted, bubble_kwargs, (py_x_size, py_y_size))
 
             st.pyplot(g)
 
@@ -2315,7 +2942,7 @@ if df is not None:
             st.write("Calculating x-means...")
             from pyclustering.cluster import xmeans
 
-            # Exclude Combined column when using Stouffer for clustering
+            # Exclude the Combined column from clustering when Stouffer is used
             if use_stouffer and 'Combined' in df.columns:
                 df_for_clustering = df.drop(columns=['Combined'])
                 df_pvalues_for_clustering = df_pvalues.drop(columns=['Combined']) if df_pvalues is not None else None
@@ -2324,7 +2951,7 @@ if df is not None:
                 df_for_clustering = df
                 df_pvalues_for_clustering = df_pvalues
 
-            initial_centers = xmeans.kmeans_plusplus_initializer(df_for_clustering, 2).initialize()
+            initial_centers = xmeans.kmeans_plusplus_initializer(df_for_clustering, 2).initialize() # search from k=2 upward
             xm = xmeans.xmeans(df_for_clustering, initial_centers=initial_centers, )
             xm.process()
             clusters = xm.predict(df_for_clustering)
@@ -2336,11 +2963,13 @@ if df is not None:
             cluster_file_name = file_name_head + '.xmeans.tsv'
 
             df3.sort_values('cluster').to_csv(res_dir  + "/" + cluster_file_name,sep= '\t')
-            df2 = df2.sort_values('cluster')
+            df2 = sort_within_clusters(df2, 'cluster',
+                sort_using=sort_using,
+                ascending=(sort_regions == 'ascend'))
             df2_sorted = df2.copy(deep=True)
             df2 = df2.drop('cluster', axis =1)
 
-            # Add Combined column to rightmost
+            # Append the Combined column to the right
             has_combined = use_stouffer and 'Combined' in df.columns
             if has_combined:
                 df2['Combined'] = df.loc[df2.index, 'Combined']
@@ -2350,51 +2979,42 @@ if df is not None:
             xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                      figsize = (py_x_size,py_y_size))
             g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
-            if boundary_line > 0:
-                ax = g.ax_heatmap
+            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size, fontstyle=_gene_fs)
+            if show_boundary:
                 cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
-                for boundary in cluster_boundaries[:-1]:
-                    ax.axhline(y=boundary, color=line_col, linewidth=boundary_line)
-                # Create df_boundary
+                draw_cluster_boundaries(g, cluster_boundaries[:-1], boundary_color, boundary_line, cluster_gap)
+                # Build a boundary dataframe
                 df_boundary = pd.DataFrame({
                     'position': cluster_boundaries
                 }, index=pd.Index(range(len(cluster_boundaries)), name='cluster'))
-                # Calculate size (first row is same as position, thereafter is difference)
+                # Compute size (first row equals position, later rows are the diff)
                 df_boundary['size'] = df_boundary['position'].diff().fillna(df_boundary['position'].iloc[0].astype(int))
                 st.write(df_boundary)
                 df_boundary.to_csv(res_dir  + "/" +  file_name_head + '_xmeans_ClusterSize.tsv',sep= '\t')
 
-            # Add P-value dots (corresponding to clustering order)
+            # Add P-value dots (matching the post-clustering order)
             if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
                 df_pvalues_sorted = df_pvalues_for_clustering.loc[df2.index]
-                # Add Combined column to rightmost
+                # Append the Combined column to the right
                 if has_combined and df_pvalues is not None:
                     df_pvalues_sorted['Combined'] = df_pvalues.loc[df_pvalues_sorted.index, 'Combined']
 
-                add_significance_dots(
-                    ax=g.ax_heatmap,
-                    data_matrix=df2,
-                    pval_matrix=df_pvalues_sorted,
-                    max_log_p=max_log_p,
-                    p_thresholds=p_thresholds,
-                    dot_color=dot_color,
-                    dot_alpha=dot_alpha,
-                    max_dot_size_percent=max_dot_size_percent,
-                    dot_edge_color=dot_edge_color,
-                    dot_edge_width=dot_edge_width,
-                    p_threshold_visualization=p_threshold_visualization,
-                    scale_method=scale_method
-                )
+                apply_pvalue_overlays(g.ax_heatmap, df2, df_pvalues_sorted, pvalue_overlay_options)
+
+            if (use_pvalue_overlay_check and df_pvalues is not None
+
+                    and viz_mode == "Bubble plot (replace heatmap)"):
+
+                g = replace_clustermap_with_bubble(g, df2, df_pvalues_sorted, bubble_kwargs, (py_x_size, py_y_size))
 
             st.pyplot(g)
 
             st.markdown('---')
 
-        elif clustering_type == 'g-means':
+        elif clustering_type == 'g-means (slow)':
             from pyclustering.cluster import gmeans
 
-            # Exclude Combined column when using Stouffer for clustering
+            # Exclude the Combined column from clustering when Stouffer is used
             if use_stouffer and 'Combined' in df.columns:
                 df_for_clustering = df.drop(columns=['Combined'])
                 df_pvalues_for_clustering = df_pvalues.drop(columns=['Combined']) if df_pvalues is not None else None
@@ -2405,7 +3025,7 @@ if df is not None:
 
             ar = df_for_clustering.to_numpy()
             with st.spinner('This takes a long time...'):
-                initial_centers = gmeans.kmeans_plusplus_initializer(ar, 2).initialize()
+                initial_centers = gmeans.kmeans_plusplus_initializer(ar, 2).initialize() # search from k=2 upward
                 gm = gmeans.gmeans(ar, initial_centers=initial_centers, )
                 gm.process()
                 clusters = gm.predict(ar)
@@ -2417,11 +3037,13 @@ if df is not None:
             cluster_file_name = file_name_head +  '.gmeans.tsv'
 
             df3.sort_values('cluster').to_csv(res_dir  + "/" + cluster_file_name,sep= '\t')
-            df2 = df2.sort_values('cluster')
+            df2 = sort_within_clusters(df2, 'cluster',
+                sort_using=sort_using,
+                ascending=(sort_regions == 'ascend'))
             df2_sorted = df2.copy(deep=True)
             df2 = df2.drop('cluster', axis =1)
 
-            # Add Combined column to rightmost
+            # Append the Combined column to the right
             has_combined = use_stouffer and 'Combined' in df.columns
             if has_combined:
                 df2['Combined'] = df.loc[df2.index, 'Combined']
@@ -2431,42 +3053,33 @@ if df is not None:
             xticklabels=xticklabels, yticklabels=yticklabels, annot = annot, fmt = fmt, linewidths= linewidths,linecolor=line_col,
                      figsize = (py_x_size,py_y_size))
             g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
-            if boundary_line > 0:
-                ax = g.ax_heatmap
+            g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size, fontstyle=_gene_fs)
+            if show_boundary:
                 cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
-                for boundary in cluster_boundaries[:-1]:
-                    ax.axhline(y=boundary, color=line_col, linewidth=boundary_line)
-                # Create df_boundary
+                draw_cluster_boundaries(g, cluster_boundaries[:-1], boundary_color, boundary_line, cluster_gap)
+                # Build a boundary dataframe
                 df_boundary = pd.DataFrame({
                     'position': cluster_boundaries
                 }, index=pd.Index(range(len(cluster_boundaries)), name='cluster'))
-                # Calculate size (first row is same as position, thereafter is difference)
+                # Compute size (first row equals position, later rows are the diff)
                 df_boundary['size'] = df_boundary['position'].diff().fillna(df_boundary['position'].iloc[0].astype(int))
                 st.write(df_boundary)
                 df_boundary.to_csv(res_dir  + "/" +  file_name_head + '_gmeans_ClusterSize.tsv',sep= '\t')
 
-            # Add P-value dots (corresponding to clustering order)
+            # Add P-value dots (matching the post-clustering order)
             if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
                 df_pvalues_sorted = df_pvalues_for_clustering.loc[df2.index]
-                # Add Combined column to rightmost
+                # Append the Combined column to the right
                 if has_combined and df_pvalues is not None:
                     df_pvalues_sorted['Combined'] = df_pvalues.loc[df_pvalues_sorted.index, 'Combined']
 
-                add_significance_dots(
-                    ax=g.ax_heatmap,
-                    data_matrix=df2,
-                    pval_matrix=df_pvalues_sorted,
-                    max_log_p=max_log_p,
-                    p_thresholds=p_thresholds,
-                    dot_color=dot_color,
-                    dot_alpha=dot_alpha,
-                    max_dot_size_percent=max_dot_size_percent,
-                    dot_edge_color=dot_edge_color,
-                    dot_edge_width=dot_edge_width,
-                    p_threshold_visualization=p_threshold_visualization,
-                    scale_method=scale_method
-                )
+                apply_pvalue_overlays(g.ax_heatmap, df2, df_pvalues_sorted, pvalue_overlay_options)
+
+            if (use_pvalue_overlay_check and df_pvalues is not None
+
+                    and viz_mode == "Bubble plot (replace heatmap)"):
+
+                g = replace_clustermap_with_bubble(g, df2, df_pvalues_sorted, bubble_kwargs, (py_x_size, py_y_size))
 
             st.pyplot(g)
 
@@ -2474,7 +3087,7 @@ if df is not None:
 
         elif clustering_type == 'NMF':
             with st.spinner('Performing NMF decomposition...'):
-                # Exclude Combined column when using Stouffer for clustering
+                # Exclude the Combined column from clustering when Stouffer is used
                 if use_stouffer and 'Combined' in df.columns:
                     df_for_clustering = df.drop(columns=['Combined'])
                     df_pvalues_for_clustering = df_pvalues.drop(columns=['Combined']) if df_pvalues is not None else None
@@ -2491,8 +3104,8 @@ if df is not None:
 
                 # Perform NMF
                 nmf_model = NMF(n_components=n_components, init=nmf_init, max_iter=nmf_max_iter, random_state=42)
-                W = nmf_model.fit_transform(df_nmf)
-                H = nmf_model.components_
+                W = nmf_model.fit_transform(df_nmf)  # Document-topic matrix (genes x components)
+                H = nmf_model.components_  # Topic-term matrix (components x samples)
 
                 # Assign each gene to the component with the highest weight
                 cluster_assignments = np.argmax(W, axis=1)
@@ -2518,11 +3131,13 @@ if df is not None:
                 H_df.to_csv(res_dir + "/" + file_name_head + f'.NMF_H_matrix_{n_components}comp.tsv', sep='\t')
 
                 # Sort genes by cluster for visualization
-                df2 = df2.sort_values('cluster')
+                df2 = sort_within_clusters(df2, 'cluster',
+                    sort_using=sort_using,
+                    ascending=(sort_regions == 'ascend'))
                 df2_sorted = df2.copy(deep=True)
                 df2 = df2.drop('cluster', axis=1)
 
-                # Add Combined column to rightmost
+                # Append the Combined column to the right
                 has_combined = use_stouffer and 'Combined' in df.columns
                 if has_combined:
                     df2['Combined'] = df.loc[df2.index, 'Combined']
@@ -2534,14 +3149,12 @@ if df is not None:
                     linewidths= linewidths, linecolor=line_col,
                     figsize = (py_x_size, py_y_size))
                 g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xmajorticklabels(), fontsize = x_font_size)
-                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize=y_font_size, fontstyle=_gene_fs)
+                g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_ymajorticklabels(), fontsize = y_font_size, fontstyle=_gene_fs)
 
                 # Add cluster boundaries
                 if show_boundary:
-                    ax = g.ax_heatmap
                     cluster_boundaries = np.cumsum(df2_sorted.groupby("cluster").size())
-                    for boundary in cluster_boundaries[:-1]:
-                        ax.axhline(y=boundary, color=boundary_color, linewidth=boundary_line)
+                    draw_cluster_boundaries(g, cluster_boundaries[:-1], boundary_color, boundary_line, cluster_gap)
 
                     # Create boundary dataframe
                     df_boundary = pd.DataFrame({
@@ -2552,27 +3165,20 @@ if df is not None:
                     st.write(df_boundary)
                     df_boundary.to_csv(res_dir + "/" + file_name_head + f'_NMF_{n_components}_ComponentSize.tsv', sep='\t')
 
-                # Add P-value dots (corresponding to clustering order)
+                # Add P-value dots (matching the post-clustering order)
                 if use_pvalue_overlay_check and df_pvalues_for_clustering is not None:
                     df_pvalues_sorted = df_pvalues_for_clustering.loc[df2.index]
-                    # Add Combined column to rightmost
+                    # Append the Combined column to the right
                     if has_combined and df_pvalues is not None:
                         df_pvalues_sorted['Combined'] = df_pvalues.loc[df_pvalues_sorted.index, 'Combined']
 
-                    add_significance_dots(
-                        ax=g.ax_heatmap,
-                        data_matrix=df2,
-                        pval_matrix=df_pvalues_sorted,
-                        max_log_p=max_log_p,
-                        p_thresholds=p_thresholds,
-                        dot_color=dot_color,
-                        dot_alpha=dot_alpha,
-                        max_dot_size_percent=max_dot_size_percent,
-                        dot_edge_color=dot_edge_color,
-                        dot_edge_width=dot_edge_width,
-                        p_threshold_visualization=p_threshold_visualization,
-                        scale_method=scale_method
-                    )
+                    apply_pvalue_overlays(g.ax_heatmap, df2, df_pvalues_sorted, pvalue_overlay_options)
+
+                if (use_pvalue_overlay_check and df_pvalues is not None
+
+                        and viz_mode == "Bubble plot (replace heatmap)"):
+
+                    g = replace_clustermap_with_bubble(g, df2, df_pvalues_sorted, bubble_kwargs, (py_x_size, py_y_size))
 
                 st.pyplot(g)
 
@@ -2583,15 +3189,15 @@ if df is not None:
                 # Display W matrix as heatmap
                 with st.expander("View Gene-Component Matrix (W)"):
                     st.markdown("**W matrix**: Shows how much each gene contributes to each component")
-                    # Adjust figure size based on W matrix size
-                    w_fig_height = min(max(len(df.index) * 0.15, 5), 20)
+                    # Adjust the figure size according to the size of the W matrix
+                    w_fig_height = min(max(len(df.index) * 0.15, 5), 20)  # scale height by gene count (min 5, max 20)
                     fig_w, ax_w = plt.subplots(figsize=(n_components + 2, w_fig_height))
 
-                    # Option to show only top genes
+                    # Option to show only the top genes per component
                     show_top_genes = st.checkbox("Show only top genes per component", value=True, key="w_matrix_top")
                     if show_top_genes:
                         top_n_genes = st.slider("Number of top genes per component:", min_value=5, max_value=50, value=20, key="w_matrix_topn")
-                        # Get top N genes for each component
+                        # Get the top N genes for each component
                         top_gene_indices = set()
                         for comp in range(n_components):
                             top_indices = np.argsort(W[:, comp])[-top_n_genes:]
@@ -2610,10 +3216,10 @@ if df is not None:
                     ax_w.set_ylabel("Genes")
                     st.pyplot(fig_w)
 
-                    # Display top genes per component in text
+                    # Show the top genes for each component as text
                     st.markdown("**Top genes per component:**")
                     for comp in range(n_components):
-                        top_gene_idx = np.argsort(W[:, comp])[-10:][::-1]
+                        top_gene_idx = np.argsort(W[:, comp])[-10:][::-1]  # top 10 genes
                         top_genes = df.index[top_gene_idx].tolist()
                         top_weights = W[top_gene_idx, comp]
                         st.write(f"Component_{comp}: {', '.join([f'{gene} ({weight:.3f})' for gene, weight in zip(top_genes[:5], top_weights[:5])])}")
@@ -2652,10 +3258,7 @@ if df is not None:
             else:
                 file_name = file_name_head + logmethod + '.heatmap.png'
         try:
-            with st.spinner('Generating figure files...'):
-                # Save both PNG and PDF
-                import io
-
+            with st.spinner('Generating figure...'):
                 # Generate filenames
                 if clustering_type == 'k-means':
                     base_filename = file_name_head + logmethod + '.k-' + str(k_number) + '.heatmap'
@@ -2667,14 +3270,16 @@ if df is not None:
                 png_filename = base_filename + '.png'
                 pdf_filename = base_filename + '.pdf'
 
-                # Save PNG
-                g.savefig(res_dir + "/" + png_filename, format='png', dpi=300, bbox_inches='tight')
-                # Save PDF
-                g.savefig(res_dir + "/" + pdf_filename, format='pdf', bbox_inches='tight')
-
-                # Store in session state for download buttons
-                st.session_state['heatmap_fig'] = g
+                # Save PNG to memory only (1x savefig)
+                _png_buf = io.BytesIO()
+                g.savefig(_png_buf, format='png', dpi=300, bbox_inches='tight')
+                st.session_state['heatmap_png_bytes'] = _png_buf.getvalue()
+                st.session_state['heatmap_png_filename'] = png_filename
+                st.session_state['heatmap_pdf_filename'] = pdf_filename
                 st.session_state['heatmap_base_filename'] = base_filename
+                # PDF is generated on-demand (deferred)
+                st.session_state['heatmap_fig'] = g
+                st.session_state['heatmap_pdf_bytes'] = None
 
         except Exception as e:
             st.error(f"Error saving figure: {str(e)}")
@@ -2682,40 +3287,167 @@ if df is not None:
         else:
             st.success("✓ Heatmap generated successfully!")
 
-            # Download buttons for PNG and PDF
-            col1, col2, col3 = st.columns(3)
+        # Close all matplotlib figures to free memory and prevent
+        # slow reruns (sidebar st.pyplot re-processing old figures)
+        plt.close('all')
 
-            with col1:
-                # PNG download
-                png_buffer = io.BytesIO()
-                g.savefig(png_buffer, format='png', dpi=300, bbox_inches='tight')
-                png_buffer.seek(0)
-                st.download_button(
-                    label="📥 Download PNG",
-                    data=png_buffer,
-                    file_name=png_filename,
-                    mime="image/png"
-                )
+    # --- Interactive dendrogram cut (runs on every rerun, not just Make plot) ---
+    if (cut_dendrogram and cut_method == 'Height'
+            and 'hm_row_linkage' in st.session_state and clustering_type == 'Hierarchical'):
+        st.markdown('---')
+        st.subheader("Interactive dendrogram cut (Height)")
+        st.caption("Adjusting the slider updates the clusters here in real time. "
+                   "The same height is also reflected in the main heatmap (applied on the "
+                   "next Make plot run, or check the preview below).")
 
-            with col2:
-                # PDF download
-                pdf_buffer = io.BytesIO()
-                g.savefig(pdf_buffer, format='pdf', bbox_inches='tight')
-                pdf_buffer.seek(0)
+        _rl = st.session_state['hm_row_linkage']
+        _cl = st.session_state['hm_col_linkage']
+        _df_c = st.session_state['hm_df_for_clustering']
+        _df_pv = st.session_state.get('hm_df_pvalues_for_clustering')
+        _has_comb = st.session_state.get('hm_has_combined', False)
+        _pp = st.session_state['hm_plot_params']
+        _max_h = float(_rl[:, 2].max())
+
+        cut_h = st.slider(
+            "Cut height:", min_value=0.0, max_value=_max_h,
+            value=_max_h * 0.5, step=_max_h / 200,
+            key="hm_interactive_cut_height")
+
+        from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
+
+        _clusters = fcluster(_rl, t=cut_h, criterion='distance')
+        _n_clusters = len(np.unique(_clusters))
+
+        # Remap cluster labels by dendrogram order
+        _dendro = scipy_dendrogram(_rl, no_plot=True)
+        _row_order = _dendro['leaves']
+        _clusters_ordered = _clusters[_row_order]
+        _seen = {}
+        _new_label = 0
+        _remapped = np.zeros_like(_clusters_ordered)
+        for _i, _c in enumerate(_clusters_ordered):
+            if _c not in _seen:
+                _seen[_c] = _new_label
+                _new_label += 1
+            _remapped[_i] = _seen[_c]
+
+        # Cluster info
+        _cluster_sizes = pd.Series(_remapped).value_counts().sort_index()
+        _col1, _col2 = st.columns([1, 3])
+        with _col1:
+            st.write(f"**{_n_clusters} clusters**")
+            _info_df = pd.DataFrame({
+                'Cluster': _cluster_sizes.index,
+                'Size': _cluster_sizes.values,
+            })
+            st.dataframe(_info_df, hide_index=True)
+        with _col2:
+            # Draw heatmap with cluster colors
+            _df_ordered = _df_c.iloc[_row_order]
+            _hc_palette = sns.color_palette("tab10", max(_n_clusters, 1))
+            _row_colors = pd.Series(
+                [_hc_palette[int(c)] for c in _remapped],
+                index=_df_ordered.index, name='Cluster')
+
+            _g = sns.clustermap(_df_ordered, center=_pp['v_center'], cmap=_pp['cmap'],
+                    vmin=_pp['v_min'], vmax=_pp['v_max'],
+                    row_cluster=False, col_cluster=_pp['x_c'],
+                    col_linkage=_cl if _pp['x_c'] else None,
+                    row_colors=_row_colors,
+                    xticklabels=_pp['xticklabels'], yticklabels=_pp['yticklabels'],
+                    annot=_pp['annot'], fmt=_pp['fmt'],
+                    linewidths=_pp['linewidths'], linecolor=_pp['line_col'],
+                    figsize=(_pp['py_x_size'], _pp['py_y_size']))
+
+            # Cluster boundaries
+            _boundaries = np.cumsum(np.bincount(_remapped.astype(int)))
+            draw_cluster_boundaries(_g, _boundaries[:-1], 'black', 1.0, 0)
+
+            _g.ax_heatmap.set_xticklabels(_g.ax_heatmap.get_xmajorticklabels(), fontsize=_pp['x_font_size'])
+            _g.ax_heatmap.set_yticklabels(_g.ax_heatmap.get_ymajorticklabels(), fontsize=_pp['y_font_size'])
+            st.pyplot(_g)
+            plt.close(_g.fig)
+
+        # Export cluster assignments
+        _full_remap = {}
+        for _orig, _new in _seen.items():
+            _full_remap[_orig] = _new
+        _cluster_labels_all = pd.DataFrame({
+            'cluster': [_full_remap[c] for c in _clusters]
+        }, index=_df_c.index)
+        _tsv = _cluster_labels_all.to_csv(sep='\t')
+        st.download_button("📥 Download cluster assignments (TSV)", _tsv,
+                         f"hierarchical_cut_h{cut_h:.2f}_k{_n_clusters}.tsv",
+                         "text/tab-separated-values", key="hm_interactive_dl")
+
+    # Display cached heatmap when not actively plotting (persists across reruns)
+    # --- Display & download (both after Make plot and on reruns) ---
+    if 'heatmap_png_bytes' in st.session_state and st.session_state['heatmap_png_bytes']:
+        if not _btn_clicked:
+            st.image(st.session_state['heatmap_png_bytes'])
+            st.success("✓ Previous render (change options and click Make plot to update)")
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.download_button(
+                label="📥 Download PNG",
+                data=st.session_state['heatmap_png_bytes'],
+                file_name=st.session_state.get('heatmap_png_filename', 'heatmap.png'),
+                mime="image/png",
+                key="cached_dl_png"
+            )
+        with col2:
+            # PDF: generate on first download click (deferred)
+            if st.session_state.get('heatmap_pdf_bytes'):
                 st.download_button(
                     label="📥 Download PDF",
-                    data=pdf_buffer,
-                    file_name=pdf_filename,
-                    mime="application/pdf"
+                    data=st.session_state['heatmap_pdf_bytes'],
+                    file_name=st.session_state.get('heatmap_pdf_filename', 'heatmap.pdf'),
+                    mime="application/pdf",
+                    key="cached_dl_pdf"
                 )
+            else:
+                if st.button("📄 Generate PDF", key="gen_pdf"):
+                    _fig = st.session_state.get('heatmap_fig')
+                    if _fig is not None:
+                        with st.spinner("Generating PDF..."):
+                            _pdf_buf = io.BytesIO()
+                            _fig.savefig(_pdf_buf, format='pdf', bbox_inches='tight')
+                            st.session_state['heatmap_pdf_bytes'] = _pdf_buf.getvalue()
+                            plt.close(_fig.fig if hasattr(_fig, 'fig') else _fig)
+                            del st.session_state['heatmap_fig']
+                        st.rerun()
+        with col3:
+            # ZIP: generate on demand
+            if st.button("📦 Generate ZIP", key="gen_zip"):
+                import zipfile as _zf
+                _zip_buf = io.BytesIO()
+                with _zf.ZipFile(_zip_buf, 'w', _zf.ZIP_DEFLATED) as zf:
+                    _base = st.session_state.get('heatmap_base_filename', 'heatmap')
+                    zf.writestr(_base + '.png', st.session_state['heatmap_png_bytes'])
+                    if st.session_state.get('heatmap_pdf_bytes'):
+                        zf.writestr(_base + '.pdf', st.session_state['heatmap_pdf_bytes'])
+                    # Bundle all result tables in res_dir (cluster assignments .k-N /
+                    # .hierarchical_kN / xmeans / gmeans / NMF, ClusterSize, Data4Heatmap
+                    # etc.). Previously make_archive(root_dir=res_dir) zipped the whole
+                    # res_dir, but the move to lazy ZIP generation (a9e6872) narrowed
+                    # this down to only Data4Heatmap.tsv, dropping the per-gene cluster
+                    # assignment files — this restores them.
+                    if os.path.isdir(res_dir):
+                        for _f in sorted(os.listdir(res_dir)):
+                            _p = os.path.join(res_dir, _f)
+                            if (os.path.isfile(_p)
+                                    and _f.lower().endswith(('.tsv', '.csv', '.txt'))):
+                                zf.write(_p, _f)
+                st.session_state['heatmap_zip_bytes'] = _zip_buf.getvalue()
+                st.rerun()
 
-            with col3:
-                # ZIP download (all results)
-                shutil.make_archive(temp_dir + "/Heatmap", format='zip', root_dir=res_dir)
-                with open(temp_dir + "/Heatmap.zip", "rb") as fp:
-                    st.download_button(
-                        label="📦 Download All (ZIP)",
-                        data=fp,
-                        file_name=file_name_head + logmethod + '_' + clustering_type + ".Heatmap.zip",
-                        mime="application/zip"
-                    )
+            if st.session_state.get('heatmap_zip_bytes'):
+                _base = st.session_state.get('heatmap_base_filename', 'heatmap')
+                st.download_button(
+                    label="📦 Download ZIP",
+                    data=st.session_state['heatmap_zip_bytes'],
+                    file_name=_base + '.zip',
+                    mime="application/zip",
+                    key="cached_dl_zip"
+                )

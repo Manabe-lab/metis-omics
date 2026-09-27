@@ -84,6 +84,55 @@ def check_species_index(lst):
         return 0  # Mouse
 
 
+
+def guess_species_from_genes(gene_ids):
+    """Guess species and ID type from gene IDs/symbols.
+
+    Supported IDs:
+      - ENSEMBL: ENSMUSG... -> mouse / ENSG... -> human (called at >=30%)
+      - ENTREZ: all digits (>=90%) -> species cannot be determined
+      - SYMBOL: ALL CAPS (TP53) -> human / Title case (Trp53) -> mouse
+        (called when one is >=1.5x the other)
+
+    Args:
+        gene_ids: iterable of gene names (only the first 300 are inspected)
+
+    Returns:
+        (species, id_type, reason) — 3-tuple
+        species: 'human' | 'mouse' | None (undetermined)
+        id_type: 'SYMBOL' | 'ENTREZ' | 'ENSEMBL' | 'UNKNOWN'
+        reason:  message describing the basis of the call
+    """
+    sample = [str(g) for g in list(gene_ids)[:300]
+              if g is not None and str(g).strip() and str(g).lower() != 'nan']
+    if not sample:
+        return None, "UNKNOWN", "no genes"
+    # Ensembl
+    n_ensmusg = sum(1 for g in sample if g.upper().startswith("ENSMUSG"))
+    n_ensg = sum(1 for g in sample if g.upper().startswith("ENSG"))
+    if n_ensmusg >= 0.3 * len(sample):
+        return "mouse", "ENSEMBL", f"ENSMUSG… IDs detected ({n_ensmusg}/{len(sample)})"
+    if n_ensg >= 0.3 * len(sample):
+        return "human", "ENSEMBL", f"ENSG… IDs detected ({n_ensg}/{len(sample)})"
+    # Entrez (all digits)
+    n_digit = sum(1 for g in sample if g.isdigit())
+    if n_digit >= 0.9 * len(sample):
+        return None, "ENTREZ", f"Entrez IDs (numeric {n_digit}/{len(sample)}) — species cannot be auto-detected, please select manually"
+    # Symbol pattern matching
+    # human: TP53, ABCA1, MIR21 (all caps, digit OK)
+    # mouse: Trp53, Abca1, mt-Co1 (Title case)
+    human_re = re.compile(r"^[A-Z][A-Z0-9.\-]+$")
+    mouse_re = re.compile(r"^[A-Z][a-z][A-Za-z0-9.\-]*$")
+    n_human = sum(1 for g in sample if human_re.match(g))
+    n_mouse = sum(1 for g in sample if mouse_re.match(g))
+    if n_mouse > n_human * 1.5:
+        return "mouse", "SYMBOL", f"mouse symbol pattern ({n_mouse}/{len(sample)}, e.g. {sample[0]})"
+    if n_human > n_mouse * 1.5:
+        return "human", "SYMBOL", f"human symbol pattern ({n_human}/{len(sample)}, e.g. {sample[0]})"
+    return None, "SYMBOL", f"undetermined (human={n_human}, mouse={n_mouse})"
+
+
+
 def make_r_compatible_column_names(df):
     def clean_column_name(name):
         # Prepend X_ if name starts with digit
@@ -271,8 +320,14 @@ def server_h5ad_selector(prefix="", file_extensions=('.h5ad',),
     )
 
 
+
 def server_h5ad_saver(adata, default_name, prefix=""):
-    """Server-side h5ad file saver UI."""
+    """Server-side h5ad file saver UI (tree view).
+
+    Picks a base directory via a selectbox, then picks a destination folder
+    beneath it using server_folder_tree_saver (single selection, with the
+    option to create a new subfolder).
+    """
     base_key = f'{prefix}_save'
 
     available_dirs = {k: v for k, v in H5AD_SAVE_DIRECTORIES.items()
@@ -285,54 +340,31 @@ def server_h5ad_saver(adata, default_name, prefix=""):
                              key=f'{base_key}_base')
     base_path = available_dirs[base_name]
 
-    # Subdirectory navigation
-    cur_key = f'{base_key}_cur'
-    if cur_key not in st.session_state or \
-       not st.session_state[cur_key].startswith(base_path):
-        st.session_state[cur_key] = base_path
-    cur_path = st.session_state[cur_key]
-
-    if not os.path.isdir(cur_path):
-        st.session_state[cur_key] = base_path
-        cur_path = base_path
-
-    try:
-        subdirs = sorted([d for d in os.listdir(cur_path)
-                          if os.path.isdir(os.path.join(cur_path, d))
-                          and not d.startswith('.')])
-    except PermissionError:
-        st.warning("Permission denied.")
+    slug = "".join(c if c.isalnum() else "_" for c in base_name)
+    folder = server_folder_tree_saver(
+        label="Save folder",
+        root_dir=base_path,
+        key_prefix=f'{base_key}_{slug}',
+        last_dir_key="last_scrna_save",
+    )
+    if not folder:
         return
 
-    choices = ["(Current folder)"]
-    if cur_path != base_path:
-        choices.append("Parent folder")
-    choices.extend(subdirs)
-
-    nav = st.selectbox("Save folder", choices, key=f'{base_key}_nav')
-    if nav == "Parent folder" and cur_path != base_path:
-        st.session_state[cur_key] = os.path.dirname(cur_path)
-        st.rerun()
-    elif nav not in ("(Current folder)", "Parent folder"):
-        st.session_state[cur_key] = os.path.join(cur_path, nav)
-        st.rerun()
-
-    rel = cur_path.replace(base_path, "") or "/"
-    st.caption(f"{base_name}{rel}")
-
-    # Filename input
-    fname = st.text_input("Filename", value=default_name, key=f'{base_key}_fname')
+    fname = st.text_input("Filename", value=default_name,
+                          key=f'{base_key}_fname').strip()
+    if not fname:
+        return
     if not fname.endswith('.h5ad'):
         fname += '.h5ad'
 
-    save_path = os.path.join(cur_path, fname)
+    save_path = os.path.join(folder, fname)
 
-    # Overwrite warning
     if os.path.exists(save_path):
-        st.warning(f"{fname} already exists. It will be overwritten.")
+        st.warning(f"⚠️ {fname} already exists. It will be overwritten.")
 
     if st.button("Save to server", key=f'{base_key}_btn', type="primary"):
         with st.spinner("Saving..."):
+            os.makedirs(folder, exist_ok=True)
             adata.write_h5ad(save_path)
         st.success(f"Saved: {save_path}")
         # Invalidate server cache for this file
@@ -376,257 +408,6 @@ def server_file_browser(
     )
 
 
-
-def server_folder_saver(
-    files_to_save,
-    root_dir=NGS_ROOT_DIR,
-    key_prefix="saver",
-):
-    """Save result files to a folder.
-
-    Args:
-        files_to_save: list of (filename, source_path) tuples
-        root_dir: Root directory
-        key_prefix: session_state key prefix
-    """
-    import streamlit as st
-
-    base_key = f'{key_prefix}_sv'
-
-    if not os.path.isdir(root_dir):
-        st.warning(f"Directory not found: {root_dir}")
-        return
-
-    # --- Folder selection ---
-    cur_key = f'{base_key}_cur'
-    if cur_key not in st.session_state or \
-       not st.session_state[cur_key].startswith(root_dir):
-        st.session_state[cur_key] = root_dir
-    cur_path = st.session_state[cur_key]
-
-    if not os.path.isdir(cur_path):
-        st.session_state[cur_key] = root_dir
-        cur_path = root_dir
-
-    try:
-        subdirs = sorted([d for d in os.listdir(cur_path)
-                          if os.path.isdir(os.path.join(cur_path, d))
-                          and not d.startswith('.')])
-    except PermissionError:
-        st.warning("Permission denied.")
-        return
-
-    choices = ["(Current folder)"]
-    if cur_path != root_dir:
-        choices.append("Parent folder")
-    choices.extend(subdirs)
-
-    # Breadcrumb
-    rel = os.path.relpath(cur_path, root_dir)
-    if rel == ".":
-        rel = "/"
-    else:
-        rel = "/" + rel
-    root_label = os.path.basename(root_dir)
-    st.caption(f"{root_label}{rel}")
-
-    # Subfolder tree
-    if subdirs:
-        cur_name = os.path.basename(cur_path) or root_label
-        tree = f"{cur_name}/\n" + "\n".join([f"  {d}/" for d in subdirs[:-1]] +
-                                             [f"  {subdirs[-1]}/"])
-        st.code(tree, language="text")
-
-    nav = st.selectbox("Save to", choices, key=f'{base_key}_nav')
-    if nav == "Parent folder" and cur_path != root_dir:
-        st.session_state[cur_key] = os.path.dirname(cur_path)
-        st.rerun()
-    elif nav not in ("(Current folder)", "Parent folder"):
-        st.session_state[cur_key] = os.path.join(cur_path, nav)
-        st.rerun()
-
-    # New subfolder
-    new_folder = st.text_input("New subfolder (optional)", key=f'{base_key}_new')
-
-    dest_dir = cur_path
-    if new_folder:
-        dest_dir = os.path.join(cur_path, new_folder.strip())
-
-    # Overwrite warning
-    existing = [fn for fn, _ in files_to_save
-                if os.path.exists(os.path.join(dest_dir, fn))]
-    if existing:
-        st.warning(f"Files to be overwritten: {', '.join(existing[:5])}")
-
-    if st.button("Save to folder", key=f'{base_key}_btn', type="primary"):
-        os.makedirs(dest_dir, exist_ok=True)
-        saved = 0
-        for fname, src_path in files_to_save:
-            dst = os.path.join(dest_dir, fname)
-            shutil.copy2(src_path, dst)
-            saved += 1
-        st.success(f"{saved} files saved to `{dest_dir}`")
-
-
-def load_h5ad_hybrid(prefix=""):
-    """Unified h5ad loader: upload / server / shared session.
-
-    Returns:
-        (adata, source_name) or (None, None)
-    """
-    sources = ["Upload", "Load from server"]
-    shared = st.session_state.get('shared_adata')
-    shared_info = st.session_state.get('shared_adata_info', {})
-    if shared is not None:
-        label = "Use result from previous app"
-        if shared_info:
-            label += (f" ({shared_info.get('source', '')}"
-                      f" - {shared_info.get('app', '')},"
-                      f" {shared_info.get('n_obs', '?')} cells)")
-        sources.append(label)
-
-    source = st.radio("File source", sources, horizontal=True,
-                      key=f'{prefix}_source')
-
-    if source == "Upload":
-        uploaded = st.file_uploader("h5ad file", type=['h5ad'],
-                                    key=f'{prefix}_upload')
-        if uploaded is None:
-            return None, None
-        file_hash = hashlib.md5(uploaded.getvalue()).hexdigest()
-        with st.spinner("Loading..."):
-            adata = _load_h5ad_upload(uploaded, file_hash)
-        return adata, uploaded.name
-
-    elif source == "Load from server":
-        path = server_h5ad_selector(prefix)
-        if path is None:
-            return None, None
-        mtime = os.path.getmtime(path)
-        with st.spinner("Loading..."):
-            adata = _load_h5ad_server(path, mtime)
-        return adata, os.path.basename(path)
-
-    else:  # Use result from previous app
-        return shared, shared_info.get('source', 'shared')
-
-
-def share_adata(adata, source_name, app_name):
-    """Share adata result to session_state for use in other apps."""
-    st.session_state['shared_adata'] = adata
-    st.session_state['shared_adata_info'] = {
-        'source': source_name,
-        'app': app_name,
-        'n_obs': adata.n_obs,
-        'n_vars': adata.n_vars,
-    }
-
-
-def break_ties_with_lfc(score, key=None, cap=1e-6):
-    """Deterministically separate tied scores in a GSEA rank file using a
-    secondary key (signed LFC x inv) [Layer 2]. Shared by GSEApy / rnkgene / decoupler.
-
-    - Final order = (score descending, key descending, gene name ascending)
-    - Each tie group is spread by a tiny amount that stays inside the local gap to
-      the neighbouring distinct scores, so the relative order of genes whose
-      original scores differed can never change
-    - GSEA/fgsea re-sorts by value, so the values themselves (not the row order)
-      have to be made distinct
-    - The p=0 group is already separated by a wide margin (+-324 + LFC) by the
-      caller (Layer 1) and is therefore not tied; this function leaves it alone.
-      Only genuine ties in the middle or ties caused by rounding are nudged apart.
-
-    Parameters
-    ----------
-    score : pd.Series  index=gene
-    key   : pd.Series or None  secondary key (signed LFC x inv_parameter). With None,
-            determinism comes from the gene name alone (e.g. single stat/effect column mode).
-    cap   : float  maximum separation width per tie group (small enough to
-            essentially preserve the |score|^p weighting)
-
-    Returns
-    -------
-    new_score : pd.Series  perturbed scores (index=gene)
-    detail    : pd.DataFrame or None  the genes separated out of ties, with
-                [orig_score, tiebreak_key, new_score] (index=gene). None if there were no ties.
-    """
-    import numpy as np
-    import pandas as pd
-
-    if score.is_unique:                       # all score values distinct = no ties
-        return score, None
-    sc = score.to_numpy(dtype=float)
-    n = len(sc)
-    if key is not None:
-        kk = np.asarray(key, dtype=float)      # comes from the same df as score, so already aligned
-        kk = np.where(np.isnan(kk), 0.0, kk)
-    else:
-        kk = np.zeros(n)
-    gstr = np.asarray(score.index).astype(str)
-    # Order: score desc -> key desc -> gene name asc (handled positionally, without reindex)
-    order = np.lexsort((gstr, -kk, -sc))
-    s = sc[order]
-    ks = kk[order]                     # key after reordering (aligned with score)
-    new = s.copy()
-    affected = np.zeros(n, dtype=bool)
-    i = 0
-    while i < n:
-        j = i
-        while j + 1 < n and s[j + 1] == s[i]:
-            j += 1
-        r = j - i + 1
-        if r > 1:
-            S = s[i]
-            up = (s[i - 1] - S) if i > 0 else np.inf
-            dn = (S - s[j + 1]) if j + 1 < n else np.inf
-            local = min(up, dn)
-            if not np.isfinite(local):
-                local = 1.0
-            band = min(0.49 * local, cap)
-            # Offset by the RANK of the key -> identical keys get an identical offset
-            # (= the tie is kept). Only genuinely different keys are separated; ties are
-            # never broken by fabricating an order from the gene name.
-            # Floating-point noise (1 ULP ~ 1e-15) can make two FCs differ by a hair, so
-            # distinctness is judged after rounding to a meaningful number of digits.
-            grp_keys = np.round(ks[i:j + 1], 10)
-            uniq_keys = np.unique(grp_keys)[::-1]      # distinct keys, descending
-            d = len(uniq_keys)
-            if d > 1:                                  # only break the tie when the key can tell them apart
-                half_d = max((d - 1) / 2.0, 1)
-                rank_map = {kv: u for u, kv in enumerate(uniq_keys)}
-                for m in range(r):
-                    u = rank_map[grp_keys[m]]
-                    new[i + m] = S + band * ((d - 1) / 2.0 - u) / half_d
-                    affected[i + m] = (new[i + m] != s[i + m])
-            # d == 1: score and key are both equal (after rounding) = indistinguishable
-            # -> leave the tie in place (and keep it out of the detail table)
-        i = j + 1
-    new_full = np.empty(n)
-    new_full[order] = new
-    aff_full = np.zeros(n, dtype=bool)
-    aff_full[order] = affected
-    new_score = pd.Series(new_full, index=score.index)
-    detail = pd.DataFrame({
-        'orig_score': sc[aff_full],
-        'tiebreak_key': kk[aff_full],
-        'new_score': new_full[aff_full],
-    }, index=score.index[aff_full])
-    return new_score, detail
-
-
-def show_tie_break_info(st, detail, key_name="LFC"):
-    """Shared helper that renders the detail returned by break_ties_with_lfc in Streamlit."""
-    if detail is None or len(detail) == 0:
-        return
-    n = len(detail)
-    n_groups = detail['orig_score'].nunique()
-    st.info(
-        f"🔗 Tie-break: separated tied scores for {n} genes in {n_groups} group(s) "
-        f"using {key_name} (surrounding order preserved, fully reproducible)."
-    )
-    with st.expander("Tie-break details (before → after)", expanded=False):
-        st.dataframe(detail.sort_values('new_score', ascending=False),
-                     use_container_width=True)
 
 
 def _fmt_file_size(size):
@@ -1175,8 +956,7 @@ def server_folder_tree_saver(
         if is_empty:
             if st.button(f"🗑 Delete empty folder: {os.path.basename(sel)}/",
                          key=f'{base_key}_rmdir',
-                         help="Only empty folders can be deleted "
-                              "(fails if the folder has contents)"):
+                         help="Only empty folders can be deleted (fails if the folder has contents)"):
                 try:
                     os.rmdir(sel)
                 except OSError as e:
@@ -1198,165 +978,213 @@ def server_folder_tree_saver(
     return dest
 
 
-SCALA_PF_ROOT = os.environ.get(
-    "SCALA_PF_DIR", os.path.expanduser("~/scala_personal_folders"))
+def server_folder_saver(
+    files_to_save,
+    root_dir=NGS_ROOT_DIR,
+    key_prefix="saver",
+):
+    """Save result files to a folder (tree view).
 
-
-class ServerUploadedFile:
-    """Wrap a server-side file so it behaves like st.file_uploader's UploadedFile.
-
-    Lets a path chosen with server_file_tree_browser be passed straight into
-    existing upload-oriented code (anything using .name / .size / .read() /
-    .seek() / .getvalue() / .getbuffer()). It implements read/seek/tell/
-    readinto, so file-like consumers such as sc.read_h5ad(file) also work.
-    No OS file handle is held (the file is opened and closed on each read),
-    so the object can be hashed (pickled) directly as an st.cache_data arg.
-    """
-
-    def __init__(self, path):
-        self.path = path
-        self.name = os.path.basename(path)
-        self.size = os.path.getsize(path)
-        self._mtime = os.path.getmtime(path)
-        self._pos = 0
-
-    def __reduce__(self):
-        # For st.cache_data hashing/pickling. path + size + mtime identify
-        # the file (streamlit's fallback hashes each element of __reduce__).
-        return (ServerUploadedFile, (self.path,), dict(self.__dict__))
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-
-    def read(self, size=-1):
-        with open(self.path, "rb") as f:
-            f.seek(self._pos)
-            data = f.read() if size is None or size < 0 else f.read(size)
-            self._pos = f.tell()
-        return data
-
-    def readinto(self, b):
-        data = self.read(len(b))
-        n = len(data)
-        b[:n] = data
-        return n
-
-    def seek(self, offset, whence=0):
-        if whence == 1:
-            self._pos += offset
-        elif whence == 2:
-            self._pos = self.size + offset
-        else:
-            self._pos = offset
-        return self._pos
-
-    def tell(self):
-        return self._pos
-
-    def getvalue(self):
-        # Like BytesIO.getvalue: return the whole content regardless of position
-        with open(self.path, "rb") as f:
-            return f.read()
-
-    def getbuffer(self):
-        return memoryview(self.getvalue())
-
-
-def server_save_file(default_name, key_prefix, write_fn,
-                     label="💾 Save result to server",
-                     root_dir=SCALA_PF_ROOT,
-                     last_dir_key="last_result_save"):
-    """UI widget that saves a result file to a folder on the server.
-
-    Renders "destination folder tree + file name + save button" inside an
-    expander. Intended to sit next to an existing download button.
+    Compatibility wrapper for the old folder-navigation UI; folder selection
+    is delegated to server_folder_tree_saver (single selection, with the
+    option to create a new subfolder).
 
     Args:
-        default_name: initial file name (e.g. "sample_velocity.h5ad")
-        key_prefix: session_state key prefix (unique within the page)
-        write_fn: callback write_fn(dest_path) that writes the actual file.
-                  e.g. lambda p: adata.write_h5ad(p)
-                       lambda p: open(p, "wb").write(buf.getvalue())
-        root_dir: destination root (default: SCALA Personal Folders)
-        last_dir_key: user_prefs key remembering the last destination
-
-    Returns:
-        saved path | None
+        files_to_save: list of (filename, source_path) tuples
+        root_dir: Root directory
+        key_prefix: session_state key prefix
     """
     import streamlit as st
-    saved = None
-    with st.expander(label, expanded=False):
-        folder = server_folder_tree_saver(
-            label="Destination folder", root_dir=root_dir,
-            key_prefix=f"{key_prefix}_dir", last_dir_key=last_dir_key)
-        name = st.text_input("File name", value=default_name,
-                             key=f"{key_prefix}_name").strip()
-        if folder and name:
-            dest = os.path.join(folder, name)
-            if os.path.exists(dest):
-                st.warning(f"A file with this name exists "
-                           f"(saving will overwrite): `{dest}`")
-            if st.button("💾 Save", key=f"{key_prefix}_btn", type="primary"):
-                try:
-                    write_fn(dest)
-                except Exception as e:
-                    st.error(f"Save error: {e}")
-                else:
-                    st.success(f"✓ Saved: `{dest}`")
-                    saved = dest
-        else:
-            st.info("Specify a destination folder and a file name.")
-    return saved
+
+    base_key = f'{key_prefix}_sv'
+
+    dest_dir = server_folder_tree_saver(
+        label="Save folder",
+        root_dir=root_dir,
+        key_prefix=base_key,
+        require_subdir=False,
+    )
+    if not dest_dir:
+        return
+
+    # Overwrite warning
+    existing = [fn for fn, _ in files_to_save
+                if os.path.exists(os.path.join(dest_dir, fn))]
+    if existing:
+        st.warning(f"Files to be overwritten: {', '.join(existing[:5])}")
+
+    if st.button("Save to folder", key=f'{base_key}_btn', type="primary"):
+        os.makedirs(dest_dir, exist_ok=True)
+        saved = 0
+        for fname, src_path in files_to_save:
+            dst = os.path.join(dest_dir, fname)
+            shutil.copy2(src_path, dst)
+            saved += 1
+        st.success(f"{saved} files saved to `{dest_dir}`")
 
 
-def guess_species_from_genes(gene_ids):
-    """Guess species and ID type from gene IDs/symbols.
-
-    Supported IDs:
-      - ENSEMBL: ENSMUSG... -> mouse / ENSG... -> human (called at >=30%)
-      - ENTREZ: all digits (>=90%) -> species cannot be determined
-      - SYMBOL: ALL CAPS (TP53) -> human / Title case (Trp53) -> mouse
-        (called when one is >=1.5x the other)
-
-    Args:
-        gene_ids: iterable of gene names (only the first 300 are inspected)
+def load_h5ad_hybrid(prefix=""):
+    """Unified h5ad loader: upload / server / shared session.
 
     Returns:
-        (species, id_type, reason) — 3-tuple
-        species: 'human' | 'mouse' | None (undetermined)
-        id_type: 'SYMBOL' | 'ENTREZ' | 'ENSEMBL' | 'UNKNOWN'
-        reason:  message describing the basis of the call
+        (adata, source_name) or (None, None)
     """
-    sample = [str(g) for g in list(gene_ids)[:300]
-              if g is not None and str(g).strip() and str(g).lower() != 'nan']
-    if not sample:
-        return None, "UNKNOWN", "no genes"
-    # Ensembl
-    n_ensmusg = sum(1 for g in sample if g.upper().startswith("ENSMUSG"))
-    n_ensg = sum(1 for g in sample if g.upper().startswith("ENSG"))
-    if n_ensmusg >= 0.3 * len(sample):
-        return "mouse", "ENSEMBL", f"ENSMUSG… IDs detected ({n_ensmusg}/{len(sample)})"
-    if n_ensg >= 0.3 * len(sample):
-        return "human", "ENSEMBL", f"ENSG… IDs detected ({n_ensg}/{len(sample)})"
-    # Entrez (all digits)
-    n_digit = sum(1 for g in sample if g.isdigit())
-    if n_digit >= 0.9 * len(sample):
-        return None, "ENTREZ", f"Entrez IDs (numeric {n_digit}/{len(sample)}) — species cannot be auto-detected, please select manually"
-    # Symbol pattern matching
-    # human: TP53, ABCA1, MIR21 (all caps, digit OK)
-    # mouse: Trp53, Abca1, mt-Co1 (Title case)
-    human_re = re.compile(r"^[A-Z][A-Z0-9.\-]+$")
-    mouse_re = re.compile(r"^[A-Z][a-z][A-Za-z0-9.\-]*$")
-    n_human = sum(1 for g in sample if human_re.match(g))
-    n_mouse = sum(1 for g in sample if mouse_re.match(g))
-    if n_mouse > n_human * 1.5:
-        return "mouse", "SYMBOL", f"mouse symbol pattern ({n_mouse}/{len(sample)}, e.g. {sample[0]})"
-    if n_human > n_mouse * 1.5:
-        return "human", "SYMBOL", f"human symbol pattern ({n_human}/{len(sample)}, e.g. {sample[0]})"
-    return None, "SYMBOL", f"undetermined (human={n_human}, mouse={n_mouse})"
+    sources = ["Upload", "Load from server"]
+    shared = st.session_state.get('shared_adata')
+    shared_info = st.session_state.get('shared_adata_info', {})
+    if shared is not None:
+        label = "Use result from previous app"
+        if shared_info:
+            label += (f" ({shared_info.get('source', '')}"
+                      f" - {shared_info.get('app', '')},"
+                      f" {shared_info.get('n_obs', '?')} cells)")
+        sources.append(label)
+
+    source = st.radio("File source", sources, horizontal=True,
+                      key=f'{prefix}_source')
+
+    if source == "Upload":
+        uploaded = st.file_uploader("h5ad file", type=['h5ad'],
+                                    key=f'{prefix}_upload')
+        if uploaded is None:
+            return None, None
+        file_hash = hashlib.md5(uploaded.getvalue()).hexdigest()
+        with st.spinner("Loading..."):
+            adata = _load_h5ad_upload(uploaded, file_hash)
+        return adata, uploaded.name
+
+    elif source == "Load from server":
+        path = server_h5ad_selector(prefix)
+        if path is None:
+            return None, None
+        mtime = os.path.getmtime(path)
+        with st.spinner("Loading..."):
+            adata = _load_h5ad_server(path, mtime)
+        return adata, os.path.basename(path)
+
+    else:  # Use result from previous app
+        return shared, shared_info.get('source', 'shared')
 
 
+def share_adata(adata, source_name, app_name):
+    """Share adata result to session_state for use in other apps."""
+    st.session_state['shared_adata'] = adata
+    st.session_state['shared_adata_info'] = {
+        'source': source_name,
+        'app': app_name,
+        'n_obs': adata.n_obs,
+        'n_vars': adata.n_vars,
+    }
 
+
+def break_ties_with_lfc(score, key=None, cap=1e-6):
+    """Deterministically separate tied scores in a GSEA rank file using a
+    secondary key (signed LFC x inv) [Layer 2]. Shared by GSEApy / rnkgene / decoupler.
+
+    - Final order = (score descending, key descending, gene name ascending)
+    - Each tie group is spread by a tiny amount that stays inside the local gap to
+      the neighbouring distinct scores, so the relative order of genes whose
+      original scores differed can never change
+    - GSEA/fgsea re-sorts by value, so the values themselves (not the row order)
+      have to be made distinct
+    - The p=0 group is already separated by a wide margin (+-324 + LFC) by the
+      caller (Layer 1) and is therefore not tied; this function leaves it alone.
+      Only genuine ties in the middle or ties caused by rounding are nudged apart.
+
+    Parameters
+    ----------
+    score : pd.Series  index=gene
+    key   : pd.Series or None  secondary key (signed LFC x inv_parameter). With None,
+            determinism comes from the gene name alone (e.g. single stat/effect column mode).
+    cap   : float  maximum separation width per tie group (small enough to
+            essentially preserve the |score|^p weighting)
+
+    Returns
+    -------
+    new_score : pd.Series  perturbed scores (index=gene)
+    detail    : pd.DataFrame or None  the genes separated out of ties, with
+                [orig_score, tiebreak_key, new_score] (index=gene). None if there were no ties.
+    """
+    import numpy as np
+    import pandas as pd
+
+    if score.is_unique:                       # all score values distinct = no ties
+        return score, None
+    sc = score.to_numpy(dtype=float)
+    n = len(sc)
+    if key is not None:
+        kk = np.asarray(key, dtype=float)      # comes from the same df as score, so already aligned
+        kk = np.where(np.isnan(kk), 0.0, kk)
+    else:
+        kk = np.zeros(n)
+    gstr = np.asarray(score.index).astype(str)
+    # Order: score desc -> key desc -> gene name asc (handled positionally, without reindex)
+    order = np.lexsort((gstr, -kk, -sc))
+    s = sc[order]
+    ks = kk[order]                     # key after reordering (aligned with score)
+    new = s.copy()
+    affected = np.zeros(n, dtype=bool)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and s[j + 1] == s[i]:
+            j += 1
+        r = j - i + 1
+        if r > 1:
+            S = s[i]
+            up = (s[i - 1] - S) if i > 0 else np.inf
+            dn = (S - s[j + 1]) if j + 1 < n else np.inf
+            local = min(up, dn)
+            if not np.isfinite(local):
+                local = 1.0
+            band = min(0.49 * local, cap)
+            # Offset by the RANK of the key -> identical keys get an identical offset
+            # (= the tie is kept). Only genuinely different keys are separated; ties are
+            # never broken by fabricating an order from the gene name.
+            # Floating-point noise (1 ULP ~ 1e-15) can make two FCs differ by a hair, so
+            # distinctness is judged after rounding to a meaningful number of digits.
+            grp_keys = np.round(ks[i:j + 1], 10)
+            uniq_keys = np.unique(grp_keys)[::-1]      # distinct keys, descending
+            d = len(uniq_keys)
+            if d > 1:                                  # only break the tie when the key can tell them apart
+                half_d = max((d - 1) / 2.0, 1)
+                rank_map = {kv: u for u, kv in enumerate(uniq_keys)}
+                for m in range(r):
+                    u = rank_map[grp_keys[m]]
+                    new[i + m] = S + band * ((d - 1) / 2.0 - u) / half_d
+                    affected[i + m] = (new[i + m] != s[i + m])
+            # d == 1: score and key are both equal (after rounding) = indistinguishable
+            # -> leave the tie in place (and keep it out of the detail table)
+        i = j + 1
+    new_full = np.empty(n)
+    new_full[order] = new
+    aff_full = np.zeros(n, dtype=bool)
+    aff_full[order] = affected
+    new_score = pd.Series(new_full, index=score.index)
+    detail = pd.DataFrame({
+        'orig_score': sc[aff_full],
+        'tiebreak_key': kk[aff_full],
+        'new_score': new_full[aff_full],
+    }, index=score.index[aff_full])
+    return new_score, detail
+
+
+def show_tie_break_info(st, detail, key_name="LFC"):
+    """Shared helper that renders the detail returned by break_ties_with_lfc in Streamlit."""
+    if detail is None or len(detail) == 0:
+        return
+    n = len(detail)
+    n_groups = detail['orig_score'].nunique()
+    st.info(
+        f"🔗 Tie-break: separated tied scores for {n} genes in {n_groups} group(s) "
+        f"using {key_name} (surrounding order preserved, fully reproducible)."
+    )
+    with st.expander("Tie-break details (before → after)", expanded=False):
+        st.dataframe(detail.sort_values('new_score', ascending=False),
+                     use_container_width=True)
+
+
+@st.cache_data
 def calc_rank(df, P_column, FC_column, rank_metric, Gene_column, inv_switch,
               stat_col=None, stat_dist='wald', stat_df=None):
     """Rank-score computation for GSEA/decoupleR (shared by rnkgene / GSEApy / decoupleR).
@@ -1591,6 +1419,116 @@ def set_japanese_font(prefer=None):
     matplotlib.rcParams["font.sans-serif"] = [chosen] + [f for f in _ss if f != chosen]
     matplotlib.rcParams["axes.unicode_minus"] = False   # render minus sign correctly
     return chosen
+
+
+SCALA_PF_ROOT = os.environ.get(
+    "SCALA_PF_DIR", os.path.expanduser("~/scala_personal_folders"))
+
+
+class ServerUploadedFile:
+    """Wrap a server-side file so it behaves like st.file_uploader's UploadedFile.
+
+    Lets a path chosen with server_file_tree_browser be passed straight into
+    existing upload-oriented code (anything using .name / .size / .read() /
+    .seek() / .getvalue() / .getbuffer()). It implements read/seek/tell/
+    readinto, so file-like consumers such as sc.read_h5ad(file) also work.
+    No OS file handle is held (the file is opened and closed on each read),
+    so the object can be hashed (pickled) directly as an st.cache_data arg.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.name = os.path.basename(path)
+        self.size = os.path.getsize(path)
+        self._mtime = os.path.getmtime(path)
+        self._pos = 0
+
+    def __reduce__(self):
+        # For st.cache_data hashing/pickling. path + size + mtime identify
+        # the file (streamlit's fallback hashes each element of __reduce__).
+        return (ServerUploadedFile, (self.path,), dict(self.__dict__))
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+    def read(self, size=-1):
+        with open(self.path, "rb") as f:
+            f.seek(self._pos)
+            data = f.read() if size is None or size < 0 else f.read(size)
+            self._pos = f.tell()
+        return data
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        n = len(data)
+        b[:n] = data
+        return n
+
+    def seek(self, offset, whence=0):
+        if whence == 1:
+            self._pos += offset
+        elif whence == 2:
+            self._pos = self.size + offset
+        else:
+            self._pos = offset
+        return self._pos
+
+    def tell(self):
+        return self._pos
+
+    def getvalue(self):
+        # Like BytesIO.getvalue: return the whole content regardless of position
+        with open(self.path, "rb") as f:
+            return f.read()
+
+    def getbuffer(self):
+        return memoryview(self.getvalue())
+
+
+def server_save_file(default_name, key_prefix, write_fn,
+                     label="💾 Save result to server",
+                     root_dir=SCALA_PF_ROOT,
+                     last_dir_key="last_result_save"):
+    """UI widget that saves a result file to a folder on the server.
+
+    Renders "destination folder tree + file name + save button" inside an
+    expander. Intended to sit next to an existing download button.
+
+    Args:
+        default_name: initial file name (e.g. "sample_velocity.h5ad")
+        key_prefix: session_state key prefix (unique within the page)
+        write_fn: callback write_fn(dest_path) that writes the actual file.
+                  e.g. lambda p: adata.write_h5ad(p)
+                       lambda p: open(p, "wb").write(buf.getvalue())
+        root_dir: destination root (default: SCALA Personal Folders)
+        last_dir_key: user_prefs key remembering the last destination
+
+    Returns:
+        saved path | None
+    """
+    import streamlit as st
+    saved = None
+    with st.expander(label, expanded=False):
+        folder = server_folder_tree_saver(
+            label="Destination folder", root_dir=root_dir,
+            key_prefix=f"{key_prefix}_dir", last_dir_key=last_dir_key)
+        name = st.text_input("File name", value=default_name,
+                             key=f"{key_prefix}_name").strip()
+        if folder and name:
+            dest = os.path.join(folder, name)
+            if os.path.exists(dest):
+                st.warning(f"A file with this name exists (saving will overwrite): `{dest}`")
+            if st.button("💾 Save", key=f"{key_prefix}_btn", type="primary"):
+                try:
+                    write_fn(dest)
+                except Exception as e:
+                    st.error(f"Save error: {e}")
+                else:
+                    st.success(f"✓ Saved: `{dest}`")
+                    saved = dest
+        else:
+            st.info("Specify a destination folder and a file name.")
+    return saved
 
 
 if __name__ == '__main__':
