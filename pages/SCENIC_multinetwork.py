@@ -3012,8 +3012,7 @@ def add_visualization_settings(st):
             index=interactive_options.index("static_spring"),  # default = static_spring
             help=("For disconnected multi-target networks, static_spring/barnes_hut/repulsion etc. "
                   "will overlap the subnetworks. Choosing **sfdp** computes coordinates on the "
-                  "Python side and places nodes with physics off, so disconnected components are "
-                  "reliably separated.")
+                  "Python side and places nodes with physics off, so disconnected components are reliably separated.")
         )
 
     layout_kwargs = {}
