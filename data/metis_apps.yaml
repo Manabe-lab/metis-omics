@@ -1,0 +1,1949 @@
+_meta:
+  generated_from: metis.py
+  generator: scripts/regen_app_catalog.py
+  n_apps: 153
+  n_with_description: 152
+  n_missing_description: 1
+  note: 'purpose is auto-extracted from the metis.py home() docstring. use_cases / methods / inputs / outputs / limitations
+    / related are placeholders meant to be filled in by hand over time. Regenerate with: python scripts/regen_app_catalog.py
+    (note: existing manual edits are NOT preserved across a regeneration, except for purpose)'
+apps:
+- name: Bulk RNA-seq Workflow Guide
+  path: pages/bulk_rnaseq_guide.py
+  category: Home
+  tags:
+  - Home
+  purpose: Guide to bulk RNA-seq analysis with an overall flow chart, question-based quick reference, and example scenarios
+    that jump to the right app
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scRNA-seq Workflow Guide
+  path: pages/scrnaseq_guide.py
+  category: Home
+  tags:
+  - Home
+  purpose: Guide that navigates the many scRNA-seq apps with a pipeline diagram, question-based quick reference, and example
+    scenarios
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: ChIP/CUT&RUN/ATAC Workflow Guide
+  path: pages/chip_atac_guide.py
+  category: Home
+  tags:
+  - Home
+  purpose: Guide to the peak-related apps, from FASTQ → peak calling → differential binding → motif analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: FASTQ → RNA-seq count table
+  path: pages/fastq2rna.py
+  category: NGS Pipeline
+  tags:
+  - NGS Pipeline
+  - NGS
+  purpose: 'Bulk RNA-seq count-table pipeline (fastp → STAR+featureCounts/Homer or Salmon+tximport). Data sources: SFTP /
+    Azenta OSS / Upload / GEO·SRA (public data fetched automatically by accession)'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: FASTQ → ChIP/CUT&RUN/ATAC BAM
+  path: pages/fastq2chip.py
+  category: NGS Pipeline
+  tags:
+  - NGS Pipeline
+  - NGS
+  purpose: 'BAM/bigWig generation pipeline for ChIP-seq/CUT&RUN/ATAC-seq (fastp → STAR EndToEnd → dedup). Data sources: SFTP
+    / Azenta OSS / Upload / GEO·SRA'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: FASTQ → scRNA (Cell Ranger)
+  path: pages/fastq2scrna.py
+  category: NGS Pipeline
+  tags:
+  - NGS Pipeline
+  - NGS
+  purpose: 'scRNA-seq pipeline with Cell Ranger count/multi (GEM-X v4 supported). Supports mkfastq from BCL runs, hashtag
+    demultiplexing (multi), and LLM-assisted sample sheet parsing. Data sources: local sequencer / Azenta OSS / SFTP / Upload
+    / Dropbox / Google Drive / GEO·SRA. In GEO mode, the sample list is fetched from an accession, the LLM proposes an analysis
+    plan (sample selection, whether processed data can be reused), and samples are downloaded → analyzed → deleted one at
+    a time to save disk space'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Rhapsody FASTQ → scRNA (BD pipeline)
+  path: pages/rhapsody2scRNA.py
+  category: NGS Pipeline
+  tags:
+  - NGS Pipeline
+  - NGS
+  purpose: Analyze BD Rhapsody FASTQ with the official CWL pipeline (cwltool + docker)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Bulk RNA-seq QC (STAR/featureCounts/fastp, gene-category, outlier)
+  path: pages/bulk_qc.py
+  category: NGS Pipeline
+  tags:
+  - NGS Pipeline
+  - NGS
+  purpose: Aggregates STAR/featureCounts/fastp QC logs, runs gene-category QC and PCA-Mahalanobis outlier detection, and exports
+    a covariate TSV for DE
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Data file browser
+  path: pages/data_file_browser.py
+  category: File operation
+  tags:
+  - File operation
+  purpose: Unified data-file management page (merges the former File explorer / File uploader / SCALA file browser). Tree-based
+    folder navigation, creation, renaming, deletion and moving; file upload (into folders only, not the root) and download
+    (folders as zip)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Download public data for SCALA and cellxgene
+  path: pages/download.py
+  category: File operation
+  tags:
+  - File operation
+  purpose: Download files from GEO/ArrayExpress etc. that can be analyzed in SCALA/cellxgene
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Count Data Normalization
+  path: pages/normalization.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Normalization of RNA-seq count data; preprocessing with QC PCA, heatmap, box plot, etc.
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Count to TPM
+  path: pages/count2tpm.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Convert raw count data to TPM
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Homer or DESeq2 to Data
+  path: pages/1_Homer to Data.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Convert Homer output files to data-only files. Extract rlog data from DESeq2
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Manipulate Data Table
+  path: pages/4_Manipulate Data Table.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Delete/extract rows and columns of a data table. Reorder columns, rename rows/columns
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Merge Data Files
+  path: pages/merge_data.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Merge data files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Filter and Transform Data
+  path: pages/5_Filter Log Z-score.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Data filtering. XY transposition of data
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Spread Sheet
+  path: pages/SpreadSheet.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Spreadsheet
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Batch removal by Combat-seq
+  path: pages/combat-seq.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Batch-effect removal with Combat-seq
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Filter X/Y Chromosome Genes
+  path: pages/filter_xy_genes.py
+  category: Data Normalization/Manipulation
+  tags:
+  - Data Normalization/Manipulation
+  purpose: Filter genes on the X/Y chromosomes (remove/extract/classify)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Update Gene Symbol
+  path: pages/2_Update Gene Symbol.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Update gene symbols
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Gene Symbol to Ensembl ID
+  path: pages/3_Homer to Ensembl.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Convert gene symbols to Ensembl IDs
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Ensembl ID to Gene Symbol
+  path: pages/Ensembl2Symbol.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Can also handle duplicated genes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Mouse Human Symbol Conversion
+  path: pages/mouse-human.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Convert gene symbols between mouse and human using the MGI ortholog table (supports both gene lists and expression
+    matrices)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GMT Mouse Human Conversion
+  path: pages/gmt-mouse-human.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Convert gene symbols in gmt files. Format checking available
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Microarray Gene Name Filter
+  path: pages/microarray_gene_filter.py
+  category: Gene name conversion
+  tags:
+  - Gene name conversion
+  purpose: Extract and filter gene information from microarray data. Also supports aggregation of duplicated genes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: DESeq2 etc
+  path: pages/DE_count.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: DE analysis of RNA-seq raw counts unified on one page (DESeq2 / edgeR / limma-voom). voom variants (voomWithQualityWeights
+    / voomLmFit) and TREAT selectable
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: DE method comparison (DESeq2/edgeR/limma)
+  path: pages/DE_rpy2.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Run DESeq2 / edgeR / limma-voom simultaneously on the same data and compare the significant genes of the 3 methods
+    in a 3-way Venn diagram
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Compare DEA results (Venn / UpSet)
+  path: pages/CompareDE.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Compare multiple separately computed DE result tables as gene sets (configurable significance and FC thresholds)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: DESeq2-LRT etc
+  path: pages/Calc_DESeq2_LRT.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: ANOVA-like, time-series analysis. LRT; supports continuous/categorical covariates and polynomial terms
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: impulseDE2
+  path: pages/impulsede2-streamlit-app.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Parametric time-course analysis with impulseDE2
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Mfuzz clustering (time-course)
+  path: pages/rnaseq-mfuzz-streamlit-app.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Soft clustering with Mfuzz; classification of temporal expression patterns
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: DE (proportion / non-count)
+  path: pages/DE_proportion.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: DE analysis of non-count data (proportions, continuous values, AUC, log-TPM, methylation β, qPCR, etc.). limma
+    eBayes / Beta regression / GLM
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Ratio/composition comparison
+  path: pages/analyze_freq.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Between-group comparison of proportions for scRNA-seq clusters / FACS gated subsets / other compositional counts.
+    7 methods including Beta-binomial / Dirichlet / Propeller
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Permutation test
+  path: pages/permutation_test.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Freedman-Lane test with batch / simple permutation test (adjustable cap on the number of genes)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Distribution comparison (KS / AD)
+  path: pages/KStest.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Two-group distribution comparison with the Kolmogorov-Smirnov test + Anderson-Darling k-sample test
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GSEA ranking file (.rnk)
+  path: pages/8_rnkgene.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Generate a GSEA ranking file (.rnk) from DE results
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Bulk deconvolution (cell-type proportion)
+  path: pages/bulk_deconvolution.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Estimate cell-type proportions from bulk RNA-seq expression matrices (MCPcounter / BisqueRNA / MuSiC / DWLS / BayesPrism
+    / ImmuCellAI / BRETIGEA). Covers all cell types, e.g. immune + fibroblast/cardiomyocyte
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Immune deconvolution comparison (immunedeconv)
+  path: pages/immunedeconv_compare.py
+  category: Data Analysis
+  tags:
+  - Data Analysis
+  purpose: Run and compare multiple immune deconvolution methods from immunedeconv in one batch (quanTIseq / EPIC / MCPcounter
+    / xCell / CIBERSORT / TIMER / ConsensusTME / ABIS / ESTIMATE; mMCPcounter etc. for mouse)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: PCA
+  path: pages/pca.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: PCA, UMAP, tSNE, MDS
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: PCA statistics
+  path: pages/pca_statistics.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: Statistical analysis of PCA component scores against covariates. OLS, LMM, Freedman-Lane permutation test. Also
+    supports estimated marginal means (EMM)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Volcano plot
+  path: pages/7_Volcano Plot.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: Create volcano plots from DEG results (customizable gene labels, point attributes, legend)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Heatmap
+  path: pages/Heatmap.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: Create heatmaps with hierarchical clustering from expression matrices (z-score transformation, p-value overlay
+    supported)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Box_Violin plot
+  path: pages/Boxplot.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: Draw per-gene expression box/violin plots and run between-group statistical tests (with multiple-testing correction)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Venn_Upset Plot
+  path: pages/venn_upset.py
+  category: Data Visualization
+  tags:
+  - Data Visualization
+  purpose: Venn diagrams and UpSet plots
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: decoupleR
+  path: pages/decoupler_app.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Signaling pathway and TF activity. GSEA with mSigDB also available. Publication-quality enrichment plots
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GSEApy
+  path: pages/GSEApy.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: GSEA
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GSEA comparison (bubble/heatmap)
+  path: pages/GSEA_compare.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Compare multiple GSEApy/GSEA results (per condition) as a Term × condition bubble plot (color=NES, size=-log10
+    FDR) or heatmap. Automatic column detection, FDR filtering, sorting, term-name formatting (prefix removal / abbreviation-preserving
+    Title Case), PNG/PDF export
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: aPEAR Enrichment Network
+  path: pages/aPEAR.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Network visualization of pathway enrichment results. Clustering and labeling based on gene overlap
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: PADOG
+  path: pages/PADOG.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Pathway Analysis with Down-weighting of Overlapping Genes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: PPI analysis
+  path: pages/StringDB.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Protein-protein interaction analysis with STRING-db
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Network Topology Analysis (NTA)
+  path: pages/network_topology_analysis.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: 'Neighborhood gene prioritization with Random Walk with Restart in WebGestaltR (supports 49 networks: PPI/FunMap/TF/miRNA
+    etc.)'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Gene set DB Manager
+  path: pages/database_manager.py
+  category: Pathway Analysis
+  tags:
+  - Pathway Analysis
+  - pathway
+  purpose: Check diffs between local DBs of mSigDB / Enrichr (automatic Human/Mouse conversion) / OmniPath and remote sources,
+    and batch-update
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: WGCNA
+  path: pages/PyWGCNA.py
+  category: WGCNA
+  tags:
+  - WGCNA
+  purpose: WGCNA analysis with WGCNApy or R WGCNA
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: WGCNA network plot
+  path: pages/WGCNA_plot.py
+  category: WGCNA
+  tags:
+  - WGCNA
+  purpose: Network display of WGCNA modules
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: WGCNA hub UMAP
+  path: pages/WGCNAumap.py
+  category: WGCNA
+  tags:
+  - WGCNA
+  purpose: UMAP display of WGCNA module genes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: WGCNA objects comparison
+  path: pages/PyWGCNA_comparison.py
+  category: WGCNA
+  tags:
+  - WGCNA
+  purpose: Display relationships between WGCNA modules
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Generate gmt from cluster info
+  path: pages/cluster2gmt.py
+  category: WGCNA
+  tags:
+  - WGCNA
+  purpose: Create gmt files from cluster results or WGCNA module genes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Seurat → h5ad conversion
+  path: pages/sc_convert.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Convert Seurat objects to AnnData (h5ad)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Dimension reduction
+  path: pages/dimension_reduction.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: 'Dimensionality reduction of scRNA-seq data (h5ad): UMAP, t-SNE, Diffusion Map, PHATE, PaCMAP, TriMap, etc.'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Clustering
+  path: pages/sc_clustering.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Leiden/Louvain clustering
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Batch integration
+  path: pages/sc_integration.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Batch integration with Harmony, scVI, scANVI, BBKNN, etc.
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Subset / Merge h5ad
+  path: pages/sc_subset_merge.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Subset h5ad files and merge multiple files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Cell cycle scoring
+  path: pages/sc_cell_cycle.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: S/G2M-phase scoring and regression of the cell cycle effect
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Edit metadata
+  path: pages/edit_metadata.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Edit and add metadata of h5ad files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellTypist annotation
+  path: pages/celltypist.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Machine-learning based automatic cell type annotation. 60 pretrained models available
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SingleR annotation
+  path: pages/singleR.py
+  category: scRNA-seq Manipulation
+  tags:
+  - scRNA-seq Manipulation
+  - scRNA-seq
+  purpose: Automatic cell type annotation by correlation with celldex reference profiles (SingleR; with UMAP display and CellTypist
+    comparison)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Pseudobulk
+  path: pages/pseudobulk.py
+  category: scRNA-seq Cell Aggregation
+  tags:
+  - scRNA-seq Cell Aggregation
+  - scRNA-seq
+  purpose: Create pseudobulk data from AnnData (h5ad)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Metacells by SEACells
+  path: pages/SEAcells.py
+  category: scRNA-seq Cell Aggregation
+  tags:
+  - scRNA-seq Cell Aggregation
+  - scRNA-seq
+  purpose: Create metacells with SEACells
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Random pseudo-replicates
+  path: pages/pseudoreplicates.py
+  category: scRNA-seq Cell Aggregation
+  tags:
+  - scRNA-seq Cell Aggregation
+  - scRNA-seq
+  purpose: Create pseudo-replicates by random cell splitting
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Feature & Expression plots
+  path: pages/sc_visualization.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Visualize gene expression and metadata on UMAP/tSNE
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Marker gene analysis
+  path: pages/sc_markers.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Marker gene analysis between clusters
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Marker identification (NS-Forest/COSG/scGeneFit)
+  path: pages/marker_gene_identification.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Identify cell-type marker genes with multiple methods (COSG / NS-Forest v4 / scGeneFit) and compare the selected
+    gene sets by overlap (UpSet/Venn)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Pseudobulk DEA (RUV)
+  path: pages/pseudobulk_DEA.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: h5ad → pseudobulk → RUV correction → differential expression analysis with edgeR/DESeq2
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: memento DE analysis
+  path: pages/Memento.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Differential expression analysis with memento
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: memento 2D analysis
+  path: pages/Memento2D.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: memento two-dimensional analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scCODA compositional analysis
+  path: pages/sccoda_analysis.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Differential cell-type composition analysis with scCODA. Hierarchical Bayesian model
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Milo differential abundance
+  path: pages/sc_milo.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Neighborhood-level differential abundance analysis (pertpy)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CINEMA-OT perturbation analysis
+  path: pages/sc_cinemaot.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Causal treatment-effect estimation at single-cell level with ICA + Optimal Transport (pertpy)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Geneformer perturbation
+  path: pages/geneformer_analysis.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: In silico perturbation analysis with a Transformer foundation model
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellOracle perturbation
+  path: pages/celloracle_perturbation.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Build cluster-specific GRNs and predict the effects of TF KO/overexpression in silico as vector fields
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Palantir trajectory
+  path: pages/palantir.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: 'Diffusion-map based trajectory analysis with Palantir. Computes pseudotime, differentiation potential (entropy),
+    and fate probabilities. Works with any representation: PCA/Harmony/scVI/MNN, etc.'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Spectra gene programs
+  path: pages/spectra.py
+  category: scRNA-seq Analysis
+  tags:
+  - scRNA-seq Analysis
+  - scRNA-seq
+  purpose: Supervised gene-program analysis. Discovers interpretable gene programs by combining gene sets and cell type information.
+    Built-in immune gene sets (Human/Mouse)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: COMPASS metabolic analysis
+  path: pages/compass_analysis.py
+  category: scRNA-seq Pathway
+  tags:
+  - scRNA-seq Pathway
+  - scRNA-seq
+  - pathway
+  purpose: Single-cell metabolic flux analysis. Estimates metabolic reaction activity from gene expression via FBA
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: COMPASS postprocess
+  path: pages/compass_postprocess.py
+  category: scRNA-seq Pathway
+  tags:
+  - scRNA-seq Pathway
+  - scRNA-seq
+  - pathway
+  purpose: Differential analysis of COMPASS results (Wilcoxon test, Cohen's d, volcano plot, subsystem aggregation)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scFEA metabolic analysis
+  path: pages/scFEA_analysis.py
+  category: scRNA-seq Pathway
+  tags:
+  - scRNA-seq Pathway
+  - scRNA-seq
+  - pathway
+  purpose: Fast metabolic flux estimation with a Graph Neural Network
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scFEA postprocess
+  path: pages/scFEA_postprocess.py
+  category: scRNA-seq Pathway
+  tags:
+  - scRNA-seq Pathway
+  - scRNA-seq
+  - pathway
+  purpose: Differential analysis of scFEA results. Supports both Flux and Balance modes
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SCENIC heatmap
+  path: pages/SCENICviewer.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Heatmap display of the SCENIC gene regulatory network
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Prepare regulon data for heatmap
+  path: pages/prepare_scenic_data.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Preprocess SCENIC regulon data for heatmaps
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SCENIC CSI
+  path: pages/SCENICcsi.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Compute the connection specificity index (CSI) of SCENIC regulons
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SCENIC network analysis
+  path: pages/SCENIC_network2.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Network display of SCENIC regulons centered on a transcription factor or its targets. Includes community detection,
+    feed-forward loop detection, AUCell differential analysis, feedback loop detection, and TF family annotation
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SCENIC multinetwork analysis
+  path: pages/SCENIC_multinetwork.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Network display of SCENIC regulons centered on multiple transcription factors/targets
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Differential regulon activity
+  path: pages/differential_regulon.py
+  category: SCENIC
+  tags:
+  - SCENIC
+  purpose: Wilcoxon test of SCENIC AUC between two conditions (cell-level + pseudobulk), extraction of differential regulons
+    per cell type
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Velocyto (BAM → loom)
+  path: pages/velocyto.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Counts spliced and unspliced reads from a BAM file and writes a loom file
+    for RNA velocity analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Data filtering
+  path: pages/velocity_filter.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Filter and merge velocyto-generated loom files based on the cells of an h5ad file
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scVelo analysis
+  path: pages/velocity_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: RNA velocity analysis with scVelo
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: scVelo visualization
+  path: pages/velocity_visualization.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Visualization of scVelo results (velocity stream, grid, phase portraits, etc.)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellRank analysis
+  path: pages/cellrank_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Cell fate and lineage analysis with CellRank
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellRank visualization
+  path: pages/cellrank_visualization.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Visualization of CellRank results (terminal states, fate probabilities, gene trends, etc.)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: DeepVelo analysis
+  path: pages/deepvelo_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Deep-learning based RNA velocity estimation
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: PyVIA analysis
+  path: pages/pyvia_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Trajectory inference and pseudotime analysis with VIA (Vertex-level Information-theoretic Accelerated)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: UniTVelo analysis
+  path: pages/unitvelo_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Unified-time RNA velocity analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: noSpliceVelo analysis
+  path: pages/nosplicevelo_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: RNA velocity analysis without spliced/unspliced separation
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: RegVelo analysis
+  path: pages/regvelo_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: 'RNA velocity constrained by a prior GRN, estimated with RegVelo (input: scVelo-processed h5ad + GRN)'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: RegVelo perturbation
+  path: pages/regvelo_perturbation.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Run in silico TF knockouts with a trained RegVelo model and screen effects on cell fate
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Pseudotime gene expression
+  path: pages/pseudotime_gene_expression.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Visualization of gene-expression trends and cluster density along pseudotime
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Dynamo analysis
+  path: pages/dynamo_analysis.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Advanced RNA velocity analysis and vector-field reconstruction with Dynamo
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Dynamo visualization
+  path: pages/dynamo_visualization.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Visualization of Dynamo results (streamline, vector field, topography, etc.)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Dynamo perturbation
+  path: pages/dynamo_perturbation_v2.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Gene perturbation simulation analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Dynamo LAP
+  path: pages/dynamo_lap_correct.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Least Action Path (optimal transition path) analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: TFvelo analysis
+  path: pages/TFvelo.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Transcription factor velocity analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: TFvelo to Dynamo
+  path: pages/tfvelo_to_dynamo.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: Convert TFvelo results to Dynamo format
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: VeloViz
+  path: pages/veloviz.py
+  category: RNA velocity
+  tags:
+  - RNA velocity
+  purpose: 2D embedding that takes RNA velocity information into account
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: LIANA LR analysis
+  path: pages/liana_steady.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: Ligand-receptor analysis with LIANA+
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: LIANA comparison
+  path: pages/liana_comparison.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: Between-condition comparison with LIANA
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellChat
+  path: pages/cellchat.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: CellChat analysis. Faithful Python implementation of the R version, from h5ad files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellChat comparison
+  path: pages/cellchat_comparison.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: Two-condition comparison, from an h5ad file containing both conditions
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellChat permutation test
+  path: pages/cellchat_permutation.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: Permutation test for the two-condition comparison
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: CellChat R qs to python
+  path: pages/cellchatR2py.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  purpose: Convert SCALA CellChat result qs files for use in metis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Genome Browser (IGV)
+  path: pages/genome_browser.py
+  category: IGV
+  tags:
+  - IGV
+  purpose: Browse server-side BAM/bigWig/BED files in a self-hosted IGV Web App
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Sort BAM file
+  path: pages/bam-sorter.py
+  category: BAM / BED operation
+  tags:
+  - BAM / BED operation
+  - BAM/BED
+  purpose: Sort BAM files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Merge BAM files
+  path: pages/bam-merge.py
+  category: BAM / BED operation
+  tags:
+  - BAM / BED operation
+  - BAM/BED
+  purpose: Merge BAM files. Duplicate marking supported
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: BAM to bigWig/bedgraph
+  path: pages/bam2bedgraph.py
+  category: BAM / BED operation
+  tags:
+  - BAM / BED operation
+  - BAM/BED
+  purpose: Convert BAM to bigWig/bedGraph
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Bed to fasta
+  path: pages/bed2fa.py
+  category: BAM / BED operation
+  tags:
+  - BAM / BED operation
+  - BAM/BED
+  purpose: Can also handle MACS peak files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Peak Caller Suite
+  path: pages/peak-caller-suite.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Integrated peak calling. Run MACS3/SEACR/GoPeaks/Homer/Omnipeak together and compare the results
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: SEACR peak caller
+  path: pages/seacr-streamlit-app.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Peak calling for CUT&RUN with SEACR v1.4, run in the background
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GoPeaks / Summit
+  path: pages/gopeaks-peak-calling-app.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Peak callers for CUT&TAG/CUT&RUN (ATAC-seq also supported). Summit is the fast, low-memory variant
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: LanceOtron peak caller
+  path: pages/lanceotron.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Deep learning peak caller (bigWig input)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Macs3 peak caller
+  path: pages/macs3-peak-calling-app.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Peak calling with MACS3 callpeak / HMMRATAC (ATAC-seq), run in the background
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Homer peak caller
+  path: pages/homer-peaks.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Peak detection with findPeaks from a Homer tag directory, run in the background
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Omnipeak peak caller
+  path: pages/omnipeak.py
+  category: Peak Calling
+  tags:
+  - Peak Calling
+  - ChIP-seq/ATAC-seq
+  purpose: Omnipeak, an HMM-based general-purpose peak caller (narrow/mixed/broad marks supported)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: deepTools Heatmap/Profile
+  path: pages/deeptools-heatmap.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Visualize ChIP signal from BAM/bigWig and peak BED via computeMatrix → plotHeatmap/plotProfile
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: BAM QC Dashboard
+  path: pages/bam-qc-dashboard.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Quality-control dashboard for BAM files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: IDR Analysis
+  path: pages/idr-analysis.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Peak reproducibility assessment with the Irreproducible Discovery Rate
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Blacklist filter
+  path: pages/filter_blacklist.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Filter peaks overlapping a blacklist
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Annotate_Filter peaks
+  path: pages/bed-peak-filter.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Annotation of peak/bed files and annotation-based filtering
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Bed length/score filter
+  path: pages/peak-filter.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Filter peaks by length or score. Also shows the peak-length distribution
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Bed peak merger
+  path: pages/peak_merge.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Merge multiple peak files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Peak comparison
+  path: pages/peak_compare.py
+  category: Peak QC / Filtering
+  tags:
+  - Peak QC / Filtering
+  - ChIP-seq/ATAC-seq
+  purpose: Compare peak files
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Peak counter for histogram/heatmap
+  path: pages/homer-quantification.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Generate data for histograms/heatmaps with Homer annotatePeaks
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Heatmap for genome occupancy
+  path: pages/genome_occupancy_heatmap.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Heatmap display of genome occupancy
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Peak counter for differential analysis
+  path: pages/peak-counts.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Peak counting for differential analysis
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Differential binding (no replicate)
+  path: pages/diff_peaks.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: 'Differential binding detection between two conditions without replicates. 4 methods: MACS3 bdgdiff, Homer getDifferentialPeaks,
+    MAnorm, union peak + log2FC'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Differential binding (with replicates)
+  path: pages/diff_peaks_replicated.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Differential binding analysis with replicates. csaw (sliding window + edgeR QL), MAnorm2 (ChIP-seq oriented normalization)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Homer Motif Analysis
+  path: pages/homer-motif.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Motif analysis with Homer findMotifsGenome.pl
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: STREME Motif Analysis
+  path: pages/streme.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Motif analysis with STREME from the MEME Suite
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Motif Re-annotation (Tomtom)
+  path: pages/motif-reannotation.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Match de novo motifs from HOMER/STREME against JASPAR 2026 / HOCOMOCO v14 / CisBP 3.1 (Codebook 2026) with Tomtom,
+    producing a q-value-ranked list of candidate TFs
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: ChIP-Atlas Enrichment (TF occupancy)
+  path: pages/chipatlas-enrichment.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Overlap input peaks with public TF ChIP-seq experiments from ChIP-Atlas and rank actually-bound TFs by Fisher's
+    exact test + BH correction. Occupancy evidence independent of motifs
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Motif → TF Inference Pipeline
+  path: pages/motif-tf-pipeline.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Run HOMER → Tomtom re-identification → ChIP-Atlas occupancy → (optional) TOBIAS footprint → (optional) TF expression
+    → integrated TF × evidence table in one go
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: ChromHMM Chromatin State
+  path: pages/chromhmm.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Infer chromatin states from histone modification ChIP-seq (BinarizeBam → LearnModel)
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: TOBIAS Footprinting
+  path: pages/tobias-footprinting.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: TF footprint analysis with TOBIAS. Estimates TF binding activity from ATAC-seq data
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: chromVAR TF motif accessibility
+  path: pages/chromvar_analysis.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Compute TF deviation z-scores for JASPAR motifs from an ATAC-seq peak × sample count matrix. Per-sample TF activity
+    assessment complementary to TOBIAS
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Super-Enhancer (ROSE2)
+  path: pages/super_enhancer.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: Identify super-enhancers with ROSE2 from H3K27ac / BRD4 etc. peaks + BAM. Inflection-point method on the ranked
+    enhancer plot
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: GREAT (BED → enrichment)
+  path: pages/great_enrichment.py
+  category: Downstream Analysis
+  tags:
+  - Downstream Analysis
+  purpose: cis-regulatory enrichment analysis for peak BED regions (rGREAT). Supports GO / MSigDB collections, 4 genomes (hg19/hg38/mm10/mm39),
+    fully local implementation
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
