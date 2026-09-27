@@ -27,6 +27,16 @@ from pathlib import Path
 
 import pandas as pd
 
+_HOME = str(Path.home())
+_EXTRA_PATHS = [
+    os.path.join(_HOME, "Programs", "homer", "bin"),
+    os.path.join(_HOME, "Programs", "NGStools"),
+    os.path.join(_HOME, "Programs", "scripts"),
+    os.path.join(_HOME, "bin"),
+]
+_ENV = os.environ.copy()
+_ENV["PATH"] = os.pathsep.join(_EXTRA_PATHS) + os.pathsep + _ENV.get("PATH", "")
+
 
 def now_iso():
     return datetime.now().isoformat(timespec='seconds')
@@ -49,7 +59,7 @@ def update_status(job_dir, **kwargs):
 def run_cmd(command, logger):
     logger.info(f"Running: {command}")
     result = subprocess.run(command, shell=True, capture_output=True,
-                            text=True)
+                            text=True, env=_ENV)
     if result.returncode != 0:
         raise RuntimeError(f"Command failed: {command}\n{result.stderr}")
     if result.stderr:

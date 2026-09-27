@@ -2493,6 +2493,7 @@ def get_edge_chip_scores(tf_network: nx.DiGraph,
     
     return edge_scores
 
+@st.cache_data
 def determine_species(regulon_file) -> str:
     """Determine species from regulon file contents"""
     content = regulon_file.getvalue().decode('utf-8').splitlines()
