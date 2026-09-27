@@ -235,7 +235,7 @@ if uploaded_h5ad is not None:
 
     # Get available pseudotime columns
     pseudotime_cols = []
-    priority_names = ['velocity_pseudotime', 'latent_time', 'dpt_pseudotime', 'pseudotime']
+    priority_names = ['velocity_pseudotime', 'latent_time', 'dpt_pseudotime', 'monocle3_pseudotime', 'palantir_pseudotime', 'pseudotime']
 
     # Check for priority names first
     for name in priority_names:
