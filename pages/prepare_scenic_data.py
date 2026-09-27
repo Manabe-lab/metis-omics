@@ -9,6 +9,7 @@ import warnings
 import zipfile
 import io
 import plotly.express as px
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 warnings.filterwarnings('ignore')
 
 # Cache functions for data loading
@@ -124,6 +125,15 @@ if 'metadata' not in st.session_state:
     st.session_state.metadata = None
 if 'selected_identity' not in st.session_state:
     st.session_state.selected_identity = None
+# Original (unfiltered) data — kept so the subset feature can be reset
+if 'auc_data_original' not in st.session_state:
+    st.session_state.auc_data_original = None
+if 'metadata_original' not in st.session_state:
+    st.session_state.metadata_original = None
+if 'subset_active' not in st.session_state:
+    st.session_state.subset_active = False
+if 'subset_filters' not in st.session_state:
+    st.session_state.subset_filters = {}
 
 # File upload section
 st.header("1. Data Upload")
@@ -134,38 +144,178 @@ with col1:
     auc_file = st.file_uploader("Upload AUC_per_cell.txt", type=['txt', 'tsv'])
     if auc_file is not None:
         try:
-            st.session_state.auc_data = load_auc_data(auc_file, auc_file.name)
-            st.success(f"AUC data loaded: {st.session_state.auc_data.shape[0]} regulons × {st.session_state.auc_data.shape[1]} cells")
+            loaded = load_auc_data(auc_file, auc_file.name)
+            st.session_state.auc_data_original = loaded
+            st.session_state.auc_data = loaded
+            st.success(f"AUC data loaded: {loaded.shape[0]} regulons × {loaded.shape[1]} cells")
             with st.expander("Preview AUC data"):
-                st.dataframe(st.session_state.auc_data.iloc[:5, :5])
+                st.dataframe(loaded.iloc[:5, :5])
         except Exception as e:
             st.error(f"Error loading AUC data: {e}")
 
 with col2:
     st.subheader("Metadata")
     metadata_option = st.radio("Choose metadata source:", ["meta.tsv file", "h5ad file"])
-    
+
     if metadata_option == "meta.tsv file":
         meta_file = st.file_uploader("Upload meta.tsv", type=['tsv', 'txt'])
         if meta_file is not None:
             try:
-                st.session_state.metadata = load_metadata_tsv(meta_file, meta_file.name)
-                st.success(f"Metadata loaded: {st.session_state.metadata.shape[0]} cells × {st.session_state.metadata.shape[1]} features")
+                loaded = load_metadata_tsv(meta_file, meta_file.name)
+                st.session_state.metadata_original = loaded
+                st.session_state.metadata = loaded
+                st.success(f"Metadata loaded: {loaded.shape[0]} cells × {loaded.shape[1]} features")
                 with st.expander("Preview metadata"):
-                    st.dataframe(st.session_state.metadata.head())
+                    st.dataframe(loaded.head())
             except Exception as e:
                 st.error(f"Error loading metadata: {e}")
-    
+
     else:  # h5ad file
         h5ad_file = st.file_uploader("Upload h5ad file", type=['h5ad'])
+        if h5ad_file is None:
+            _server_h5ad = server_file_tree_browser(
+                label="Or select an h5ad from the server (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                key_prefix="psd_h5ad", multiple=False)
+            if _server_h5ad:
+                h5ad_file = ServerUploadedFile(_server_h5ad)
         if h5ad_file is not None:
             try:
-                st.session_state.metadata = load_metadata_h5ad(h5ad_file, h5ad_file.name)
-                st.success(f"Metadata loaded from h5ad: {st.session_state.metadata.shape[0]} cells × {st.session_state.metadata.shape[1]} features")
+                loaded = load_metadata_h5ad(h5ad_file, h5ad_file.name)
+                st.session_state.metadata_original = loaded
+                st.session_state.metadata = loaded
+                st.success(f"Metadata loaded from h5ad: {loaded.shape[0]} cells × {loaded.shape[1]} features")
                 with st.expander("Preview metadata"):
-                    st.dataframe(st.session_state.metadata.head())
+                    st.dataframe(loaded.head())
             except Exception as e:
                 st.error(f"Error loading h5ad file: {e}")
+
+# (Optional) Subset cells by metadata
+if st.session_state.metadata_original is not None:
+    st.header("1.5 (Optional) Subset cells by metadata")
+    st.caption(
+        "Restrict cells using any metadata column (e.g. only condition='MI', a specific patient, "
+        "or a specific cell type). Both AUC data and metadata are subset in sync."
+    )
+
+    enable_subset = st.checkbox(
+        "Enable subsetting",
+        value=st.session_state.subset_active,
+        key="enable_subset_checkbox",
+        help="When ON, cells are restricted according to the metadata conditions specified below"
+    )
+
+    if enable_subset:
+        meta_orig = st.session_state.metadata_original
+        # Candidate columns: object/category/bool dtypes only (continuous values aren't suited to subsetting)
+        candidate_cols = [c for c in meta_orig.columns
+                          if meta_orig[c].dtype == 'object'
+                          or meta_orig[c].dtype.name == 'category'
+                          or meta_orig[c].dtype == 'bool']
+
+        if not candidate_cols:
+            st.warning("No subsettable columns found (an object/category/bool column is required)")
+        else:
+            filter_cols = st.multiselect(
+                "Filter columns (select one or more)",
+                candidate_cols,
+                default=list(st.session_state.subset_filters.keys()),
+                key="subset_filter_cols",
+                help="Select the columns to filter on. Multiple columns are combined with AND."
+            )
+
+            new_filters = {}
+            for col in filter_cols:
+                unique_vals = sorted([str(v) for v in meta_orig[col].dropna().unique()])
+                prev_default = st.session_state.subset_filters.get(col, unique_vals)
+                # Keep only previous selections that are still valid candidates
+                prev_default = [v for v in prev_default if v in unique_vals]
+                if not prev_default:
+                    prev_default = unique_vals
+                selected_vals = st.multiselect(
+                    f"Keep values for '{col}'",
+                    unique_vals,
+                    default=prev_default,
+                    key=f"subset_vals_{col}"
+                )
+                new_filters[col] = selected_vals
+
+            # Preview: number of cells after filtering
+            mask = pd.Series(True, index=meta_orig.index)
+            for col, vals in new_filters.items():
+                mask &= meta_orig[col].astype(str).isin(vals)
+            preview_n = int(mask.sum())
+            total_n = int(len(meta_orig))
+            pct = (preview_n / total_n * 100) if total_n > 0 else 0
+            st.info(f"📊 After filtering: **{preview_n} / {total_n} cells ({pct:.1f}%)** remain")
+
+            cols_btn = st.columns(2)
+            with cols_btn[0]:
+                if st.button("Apply subset", type="primary", key="apply_subset_btn"):
+                    if preview_n == 0:
+                        st.error("No cells match the filter conditions. Please review the filters.")
+                    else:
+                        # Filter metadata
+                        meta_filtered = meta_orig.loc[mask].copy()
+                        # Filter AUC data (keep only the columns for the corresponding cells)
+                        auc_orig = st.session_state.auc_data_original
+                        common_cells = list(meta_filtered.index.intersection(auc_orig.columns))
+                        if not common_cells:
+                            st.error("No cells in common with the AUC data. Please check that cell IDs are consistent.")
+                        else:
+                            st.session_state.metadata = meta_filtered.loc[common_cells]
+                            st.session_state.auc_data = auc_orig[common_cells]
+                            st.session_state.subset_active = True
+                            st.session_state.subset_filters = new_filters
+                            # Clear cached calculation results
+                            for key in ['z_scores', 'rss', 'mean_auc_by_celltype',
+                                        'z_scores_unfiltered', 'rss_unfiltered',
+                                        'mean_auc_by_celltype_unfiltered',
+                                        'last_identity']:
+                                if key in st.session_state:
+                                    del st.session_state[key]
+                            st.success(
+                                f"✅ Subset applied: AUC = {st.session_state.auc_data.shape[0]} regulons × "
+                                f"{st.session_state.auc_data.shape[1]} cells, "
+                                f"Metadata = {st.session_state.metadata.shape[0]} cells"
+                            )
+                            st.rerun()
+
+            with cols_btn[1]:
+                if st.button("Reset (use full data)", key="reset_subset_btn"):
+                    st.session_state.metadata = st.session_state.metadata_original
+                    st.session_state.auc_data = st.session_state.auc_data_original
+                    st.session_state.subset_active = False
+                    st.session_state.subset_filters = {}
+                    for key in ['z_scores', 'rss', 'mean_auc_by_celltype',
+                                'z_scores_unfiltered', 'rss_unfiltered',
+                                'mean_auc_by_celltype_unfiltered',
+                                'last_identity']:
+                        if key in st.session_state:
+                            del st.session_state[key]
+                    st.success("✅ Subset cleared (using full data)")
+                    st.rerun()
+    else:
+        # When the checkbox is OFF, clear the subset
+        if st.session_state.subset_active:
+            st.session_state.metadata = st.session_state.metadata_original
+            st.session_state.auc_data = st.session_state.auc_data_original
+            st.session_state.subset_active = False
+            st.session_state.subset_filters = {}
+
+    # Show current status
+    if st.session_state.subset_active:
+        active_filters_str = ", ".join(
+            f"{k}={v}" for k, v in st.session_state.subset_filters.items()
+        )
+        st.markdown(
+            f"🟢 **Subset applied**: {active_filters_str}  → "
+            f"{st.session_state.metadata.shape[0]} cells"
+        )
+    else:
+        st.markdown(
+            f"⚪ **Using full data**: {st.session_state.metadata.shape[0]} cells"
+        )
 
 # Cell identity selection
 if st.session_state.metadata is not None:

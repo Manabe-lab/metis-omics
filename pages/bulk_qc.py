@@ -3,19 +3,18 @@ Bulk RNA-seq QC — aggregate and visualize STAR / featureCounts / fastp QC repo
 
 Parses the following files produced by the Fastq2RNA pipeline (`Fastq2RNA.py`)
 and builds a sample x metric QC table:
-  - STAR `Log.final.out`        : mapping rate, mismatch rate, …
-  - featureCounts `*.summary`   : per-reason read counts for Assigned / Unassigned_*
-  - fastp `*.json` (optional)   : before/after total reads, Q20/Q30, adapter trimming
+  - STAR `Log.final.out`        : mapping rate, mismatch rate, ...
+  - featureCounts `*.summary`   : Assigned / Unassigned_* read counts by reason
+  - fastp `*.json` (optional)   : before/after total reads, Q20/Q30, adapter trim
 
-Combines metrics from multiple samples into a single table, visualizes them
-with heatmaps / bar plots, and flags samples with threshold-based warnings.
-Manual covariates (RIN, mito%, etc.) can be merged in, and the result exported
-as a TSV that can be fed directly into the "Add additional covariates" field
-of `DE_count.py`.
+Combines metrics from multiple samples into one table, visualizes them with
+heatmaps / bar plots, and shows threshold-based warnings. Manual covariates
+(RIN, mito%, etc.) can be merged in, and the result can be exported as a TSV
+ready to feed into "Add additional covariates" on the `DE_count.py` page.
 
-The UI has a 6-tab layout (STAR / featureCounts / fastp / Gene category /
-Outlier / Summary & Export). Includes gene-category QC (ribo/mito/rRNA/Hb/
-top-N %) and PCA-Mahalanobis multivariate outlier detection.
+The UI has 6 tabs (STAR / featureCounts / fastp / Gene category / Outlier /
+Summary & Export), including gene-category QC (ribo/mito/rRNA/Hb/top-N %) and
+multivariate outlier detection via PCA + Mahalanobis distance.
 """
 
 import os
@@ -38,20 +37,19 @@ from helper_func import (mk_temp_dir, clear_old_directories, clear_old_files,
 
 st.set_page_config(page_title="Bulk RNA-seq QC", page_icon="🧫", layout="wide")
 st.title("Bulk RNA-seq QC")
-st.caption("Aggregate STAR / featureCounts / fastp QC reports and generate a "
-           "QC table usable as covariates on the \"DESeq2 etc\" differential "
-           "expression page")
+st.caption("Aggregates STAR / featureCounts / fastp QC reports and builds a QC "
+           "table usable as a covariate on the DE analysis page (\"DESeq2 etc\")")
 
 st.markdown("""
-**What this page does** — evaluate sample quality across the board from
-fastq2rna results, from spotting samples that should be excluded from the
-analysis to building covariates for statistical correction.
+**What this page does** — cross-evaluates sample quality from fastq2rna results,
+helping you find samples to exclude from analysis and build covariates for
+statistical correction.
 
-- **STAR / featureCounts / fastp tabs**: compare each tool's QC metrics (mapping rate, read assignment, Q30, etc.) across all samples via heatmaps and bar plots (with threshold-based warnings)
-- **Gene category tab**: compute ribosomal / mitochondrial / rRNA / hemoglobin gene fractions and top-N gene concentration from the count matrix (detect high mito% = cell death, high Hb% = blood contamination, etc.)
-- **Outlier tab**: multivariate outlier detection via PCA + Mahalanobis distance (catches samples that look normal on any single metric but stand out overall)
-- **Summary & Export tab**: merge in manual covariates such as RIN and export a TSV that can be fed directly into "Add additional covariates" on the "DESeq2 etc" differential expression page
-  (for correction in human samples or multi-batch experiments with large quality variation. For homogeneous standard experiments, QC review and outlier exclusion alone are usually sufficient — see the Summary & Export tab help for details)
+- **STAR / featureCounts / fastp tabs**: compare each tool's QC metrics (mapping rate, read assignment, Q30, etc.) across all samples with heatmaps and bar plots (with threshold-based warnings)
+- **Gene category tab**: from a count matrix, computes the fraction of ribosomal / mitochondrial / rRNA / hemoglobin genes and the concentration in the top-N genes (detects e.g. high mito% = cell death, high Hb% = blood contamination)
+- **Outlier tab**: multivariate outlier detection via PCA + Mahalanobis distance (catches samples that look normal on any single metric but are off overall)
+- **Summary & Export tab**: merges in manual covariates such as RIN and exports a TSV that can be fed directly into "Add additional covariates" on the DE analysis page ("DESeq2 etc")
+  (useful for correction in human samples or multi-batch experiments with high quality variance. For homogeneous standard experiments, checking QC and excluding outlier samples is usually sufficient — see the Summary & Export tab's help for details)
 """)
 
 
@@ -59,8 +57,8 @@ analysis to building covariates for statistical correction.
 #  Parsers
 # =============================================================================
 
-# Keys retained as QC from STAR's Log.final.out (key → output column name).
-# For "%" fields, the parser strips the "%" and converts to float.
+# Keys kept as QC from STAR Log.final.out (key -> output column name).
+# For items whose value is a %, the parser strips the trailing `%` and casts to float.
 # Reference: STAR manual §6.4 "Log.final.out".
 _STAR_KEYMAP = {
     "Number of input reads":                          "input_reads",
@@ -87,7 +85,7 @@ _STAR_KEYMAP = {
 
 def _to_num(s):
     """Convert a STAR value string to float (NaN-safe).
-    Handles '`-nan%`', '0.00%', '12,345', etc.
+    Handles `-nan%`, `0.00%`, `12,345`, etc.
     """
     if s is None:
         return np.nan
@@ -102,8 +100,8 @@ def _to_num(s):
 
 
 def parse_star_log(text, sample_name):
-    """Parse a single STAR `Log.final.out` file into a dict.
-    text is the file content (string); sample_name is decided by the caller.
+    """Parse one STAR `Log.final.out` file into a dict.
+    `text` is the file content (string); `sample_name` is decided by the caller.
     """
     rec = {"sample": sample_name}
     for line in text.splitlines():
@@ -115,7 +113,7 @@ def parse_star_log(text, sample_name):
         if key in _STAR_KEYMAP:
             rec[_STAR_KEYMAP[key]] = _to_num(val)
 
-    # Derived metric: unmapped_pct = mm + short + other (STAR doesn't report an aggregate)
+    # Derived metric: unmapped_pct = mm + short + other (STAR doesn't output an aggregate)
     unm_parts = [rec.get("unmap_mm_pct"), rec.get("unmap_short_pct"),
                  rec.get("unmap_other_pct")]
     if any(pd.notna(v) for v in unm_parts):
@@ -123,8 +121,8 @@ def parse_star_log(text, sample_name):
     else:
         rec["unmapped_pct"] = np.nan
 
-    # mapping_pct = unique + multi (matches STAR's own definition of "mapped".
-    # too-many-loci is part of "multi" in STAR's model but counted separately in Log.final.out)
+    # mapping_pct = unique + multi (matches STAR's "mapped" definition;
+    # too-many-loci is part of "multi" in STAR but counted separately in Log.final.out)
     map_parts = [rec.get("uniq_mapped_pct"), rec.get("multi_mapped_pct")]
     if any(pd.notna(v) for v in map_parts):
         rec["mapping_pct"] = float(np.nansum(map_parts))
@@ -137,27 +135,27 @@ def parse_star_log(text, sample_name):
 def parse_fc_summary(text, single_sample_name=None):
     """Parse a featureCounts `.summary` file.
 
-    format:
+    Format:
         Status  <bam1>  <bam2>  ...
         Assigned  123  456
         Unassigned_NoFeatures  ...
         Unassigned_MultiMapping  ...
         ...
 
-    Since the pipeline runs featureCounts once for all samples together, a
+    The pipeline usually runs featureCounts on all samples at once, so a
     single file often contains multiple columns (Fastq2RNA.py L623-631).
-    Column names have suffixes like `_Aligned.sortedByCoord.out.bam` stripped
-    off to derive the sample name.
+    Common suffixes such as `_Aligned.sortedByCoord.out.bam` are stripped
+    from the column names to derive the sample name.
 
-    For the 1-sample-1-file case (per-sample summary), single_sample_name can
-    override the column name, but normally the sample name is derived
+    For the single-sample-per-file case (per-sample summary), the column name
+    can be overridden with `single_sample_name`; otherwise it is derived
     automatically from the column name.
 
     Returns:
         list[dict]: one dict per sample (sample, fc_* keys)
     """
     df = pd.read_csv(io.StringIO(text), sep="\t", index_col=0)
-    # column name = BAM path → basename, strip suffix
+    # column name = BAM path -> basename, strip suffix
     new_cols = []
     for c in df.columns:
         b = os.path.basename(str(c))
@@ -167,7 +165,7 @@ def parse_fc_summary(text, single_sample_name=None):
             if b.endswith(suf):
                 b = b[: -len(suf)]
                 break
-        # strip STAR's `_`-delimited suffix (e.g. `sample_Aligned`)
+        # remove STAR's `_`-delimited suffix (e.g. `sample_Aligned`)
         b = re.sub(r"_?Aligned$", "", b)
         new_cols.append(b)
     df.columns = new_cols
@@ -196,9 +194,9 @@ def parse_fc_summary(text, single_sample_name=None):
 
 
 def parse_fastp_json(obj, sample_name):
-    """Convert a single fastp JSON into a dict. obj is the already-loaded
-    (json.load'd) dict. Canonical keys: `summary.before_filtering`,
-    `summary.after_filtering`, `adapter_cutting`, `filtering_result`.
+    """Convert one fastp JSON into a dict. `obj` is an already `json.load`-ed dict.
+    Canonical keys: `summary.before_filtering`, `summary.after_filtering`,
+    `adapter_cutting`, `filtering_result`.
     """
     rec = {"sample": sample_name}
     summary = obj.get("summary", {})
@@ -230,9 +228,9 @@ def parse_fastp_json(obj, sample_name):
 # =============================================================================
 
 def _star_sample_name(filename, full_path=None):
-    """Infer the sample name from a STAR Log.final.out filename.
-    Priority order:
-      1. Parent directory name (pipeline output format `{sample}/Log.final.out`)
+    """Guess the sample name from a STAR Log.final.out filename.
+    Priority:
+      1. Parent directory name (pipeline output in `{sample}/Log.final.out` form)
       2. Filename prefix (`{sample}.Log.final.out` or `{sample}_Log.final.out`)
     """
     if full_path:
@@ -248,7 +246,7 @@ def _star_sample_name(filename, full_path=None):
 
 
 def _fastp_sample_name(filename, full_path=None):
-    """Infer the sample name from a fastp json filename.
+    """Guess the sample name from a fastp json filename.
     The pipeline outputs `fastp_reports/{sample}.json` (Fastq2RNA L310, L329).
     """
     base = os.path.basename(filename)
@@ -260,7 +258,7 @@ def _fastp_sample_name(filename, full_path=None):
 # =============================================================================
 
 def _extract_zip(zfile, dst):
-    """Extract an uploaded zip into dst. Returns the list of extracted file paths."""
+    """Extract an uploaded zip into `dst`. Returns the list of extracted file paths."""
     z = zipfile.ZipFile(zfile)
     z.extractall(dst)
     extracted = []
@@ -280,7 +278,7 @@ def _read_text(path):
 # =============================================================================
 
 def _apply_pub_axes(fig):
-    """Publication-style plotly axis styling (same convention as pca.py)."""
+    """Publication-style axes for plotly (same convention as pca.py)."""
     common = dict(showline=True, linecolor='black', linewidth=1,
                   ticks='outside', zeroline=False, showgrid=False, mirror=False)
     fig.update_xaxes(**common)
@@ -348,8 +346,8 @@ def fc_stack_bar(df_fc):
 
 def metrics_heatmap(df_qc, cols=None):
     """Metric x sample heatmap (per-metric z-score).
-    Since metrics differ widely in scale, this uses a row z-score
-    (scipy.stats.zscore with nan_policy='omit').
+    Because metric scales differ widely, each row is z-scored
+    (via scipy.stats.zscore with nan_policy='omit').
     """
     from scipy.stats import zscore
     use_df = df_qc.set_index("sample")
@@ -359,7 +357,7 @@ def metrics_heatmap(df_qc, cols=None):
     use_df = use_df.select_dtypes(include=[np.number]).copy()
     if use_df.shape[1] == 0 or use_df.shape[0] == 0:
         return None
-    # transpose so the z-score is computed per metric (row), then transpose back
+    # row (metric) z-score, so transpose, z-score, and transpose back
     z = use_df.T.apply(lambda r: pd.Series(
         zscore(r.values, nan_policy='omit'), index=r.index), axis=1)
     z = z.replace([np.inf, -np.inf], np.nan)
@@ -387,8 +385,8 @@ DEFAULT_WARNINGS = [
 
 
 def evaluate_warnings(df_qc, rules):
-    """rules is a list of (key, label, op, cut) tuples.
-    Returns: list[(sample, message, severity)] severity = 'warn'|'fail'
+    """`rules` is a list of (key, label, op, cut).
+    Returns: list[(sample, message, severity)] where severity = 'warn'|'fail'
     """
     out = []
     for key, label, op, cut in rules:
@@ -400,7 +398,7 @@ def evaluate_warnings(df_qc, rules):
                 continue
             ok = (v < cut) if op == "<" else (v > cut)
             if ok:
-                # format the cut value into the label
+                # format the cutoff value into the label
                 try:
                     msg = label.format(cut=cut)
                 except Exception:
@@ -413,8 +411,7 @@ def evaluate_warnings(df_qc, rules):
 #  Session-state
 # =============================================================================
 
-# Streamlit reruns the script on tab switch, so parse results are kept in
-# session_state.
+# Streamlit reruns on tab switch, so keep parse results in session_state.
 for k in ("star_records", "fc_records", "fastp_records", "extra_cov_df"):
     if k not in st.session_state:
         st.session_state[k] = None
@@ -444,14 +441,14 @@ with st.sidebar:
     strip_suffix = st.text_input(
         "Strip suffix (regex)",
         value=r"_S\d+_L\d+$|_R1$|_R2$",
-        help="Removes any matching part from the sample name (leave blank to "
-             "do nothing). E.g. strips Illumina suffixes like `_S1_L001`.")
+        help="Removes any matched portion from the sample name (leave blank to do "
+             "nothing). E.g. strips Illumina suffixes like `_S1_L001`.")
 
     st.markdown("---")
     st.caption(
         "The exported QC table TSV is in a format that can be fed into "
-        "'Add additional covariates' on the \"DESeq2 etc\" differential "
-        "expression page (rows = samples, columns = metrics).")
+        "'Add additional covariates' on the DE analysis page (\"DESeq2 etc\") "
+        "(rows = sample, columns = each metric).")
 
 
 _CUSTOM_RULES = [
@@ -474,7 +471,7 @@ def _clean_name(name):
 
 
 def _scan_server(root_path, max_depth, file_kind):
-    """Recursively scan under root and return file paths matching kind.
+    """Recursively scan under `root_path` and return file paths matching `file_kind`.
     file_kind: 'STAR' (Log.final.out) / 'FC' (.summary) / 'fastp' (.json)
     """
     if not os.path.isdir(root_path):
@@ -505,7 +502,7 @@ def _scan_server(root_path, max_depth, file_kind):
 #  Tabs
 # =============================================================================
 # Each tab has its own file-input UI (Upload / Server scan).
-# A centralized Upload tab was removed based on user feedback.
+# The centralized Upload tab has been removed (user feedback).
 
 tab_star, tab_fc, tab_fp, tab_gene, tab_outlier, tab_summary = st.tabs([
     "🌟 STAR", "🧮 featureCounts", "✂️ fastp",
@@ -523,7 +520,7 @@ with tab_star:
         _star_files = st.file_uploader(
             "STAR Log.final.out (multiple selection allowed)",
             type=None, accept_multiple_files=True, key="bqc_star_up",
-            help="Filename format `{sample}.Log.final.out` or `{sample}_Log.final.out`.")
+            help="Filename in `{sample}.Log.final.out` or `{sample}_Log.final.out` form.")
         if _star_files and st.button("Parse STAR files", key="bqc_star_parse_up",
                                       type="primary"):
             _recs = []
@@ -540,7 +537,7 @@ with tab_star:
         _star_path = st.text_input(
             "Server folder (recursive scan)",
             value="", key="bqc_star_path",
-            help="Recursively scans under this folder for `*Log.final.out` files.")
+            help="Recursively scans under this folder and extracts `*Log.final.out`.")
         _star_depth = st.number_input(
             "Max recursion depth", min_value=1, max_value=10, value=6, step=1,
             key="bqc_star_depth")
@@ -570,7 +567,7 @@ with tab_star:
     st.markdown("---")
     recs = st.session_state.star_records
     if not recs:
-        st.info("Please load STAR Log.final.out file(s).")
+        st.info("Please load STAR Log.final.out files.")
     else:
         df_star = pd.DataFrame(recs)
         st.markdown(f"##### {len(df_star)} samples parsed")
@@ -622,7 +619,7 @@ with tab_fc:
         _fc_path = st.text_input(
             "Server folder (recursive scan)",
             value="", key="bqc_fc_path",
-            help="Recursively scans under this folder for `*.summary` files.")
+            help="Recursively scans under this folder and extracts `*.summary`.")
         _fc_depth = st.number_input(
             "Max recursion depth", min_value=1, max_value=10, value=6, step=1,
             key="bqc_fc_depth")
@@ -653,7 +650,7 @@ with tab_fc:
     st.markdown("---")
     recs = st.session_state.fc_records
     if not recs:
-        st.info("Please load featureCounts `.summary` file(s).")
+        st.info("Please load featureCounts `.summary` files.")
     else:
         df_fc = pd.DataFrame(recs)
         st.markdown(f"##### {len(df_fc)} samples parsed")
@@ -696,9 +693,9 @@ with tab_fp:
         _fp_path = st.text_input(
             "Server folder (recursive scan)",
             value="", key="bqc_fp_path",
-            help="Recursively scans under this folder for fastp-format "
-                 "`*.json` files. A JSON is treated as fastp output only if "
-                 "it contains `summary.before_filtering`.")
+            help="Recursively scans under this folder and extracts fastp-format "
+                 "`*.json` files. Only classified as fastp if the JSON contains "
+                 "`summary.before_filtering`.")
         _fp_depth = st.number_input(
             "Max recursion depth", min_value=1, max_value=10, value=6, step=1,
             key="bqc_fp_depth")
@@ -730,7 +727,7 @@ with tab_fp:
     st.markdown("---")
     recs = st.session_state.fastp_records
     if not recs:
-        st.info("Please load fastp JSON file(s) (optional).")
+        st.info("Please load fastp JSON files (optional).")
     else:
         df_fp = pd.DataFrame(recs)
         st.markdown(f"##### {len(df_fp)} samples parsed")
@@ -766,19 +763,18 @@ with tab_fp:
 # -----------------------------------------------------------------------------
 # Tab: Gene category QC
 # -----------------------------------------------------------------------------
-# Load a count matrix (gene x sample) and compute per-sample % of reads
-# attributable to ribosomal protein / mitochondrial / rRNA / top-N expressed
-# genes. A standard bulk RNA-seq QC metric (applying scanpy/Seurat-style
-# single-cell QC to bulk data).
+# Loads a count matrix (gene x sample) and computes the per-sample % of reads
+# in ribosomal protein / mitochondrial / rRNA / top-N expressed genes. A
+# standard bulk RNA-seq QC metric (applying scanpy/Seurat-style sc QC to bulk).
 with tab_gene:
     st.markdown("#### Gene category QC")
-    st.caption("Using a count matrix as input, compute the **fraction of "
-               "reads** per sample attributable to ribosomal protein / "
-               "mitochondrial / rRNA / top-N expressed genes. A quality "
-               "metric for bulk RNA-seq library prep (detects rRNA "
-               "contamination, mito % over-representation, etc.).")
+    st.caption("Takes a count matrix as input and computes, per sample, the "
+               "**fraction of reads** in ribosomal protein / mitochondrial / "
+               "rRNA / top-N expressed genes. A quality metric for bulk "
+               "RNA-seq library prep (detects e.g. rRNA contamination, "
+               "mito % over-representation).")
 
-    # --- input: count matrix ---
+    # --- Input: count matrix ---
     _gc_mode = st.radio("Count matrix input", ["Upload", "Server file"],
                         horizontal=True, key="bqc_gc_mode")
     _cts_df = None
@@ -786,7 +782,7 @@ with tab_gene:
         _cts_file = st.file_uploader(
             "Count matrix (gene x sample, TSV/CSV)",
             type=["tsv", "txt", "csv"], key="bqc_gc_up",
-            help="Column 1 = gene name, remaining columns = samples. "
+            help="Column 1 is the gene name, remaining columns are samples. "
                  "E.g. counts_salmon.tsv")
         if _cts_file is not None:
             try:
@@ -798,7 +794,7 @@ with tab_gene:
         _gc_path = st.text_input(
             "Server file path", value="",
             key="bqc_gc_server_path",
-            help="e.g. /data/ngs_results/sample1/salmon_out/counts_salmon.tsv")
+            help="E.g. /data/ngs_results/sample1/salmon_out/counts_salmon.tsv")
         if _gc_path and os.path.isfile(_gc_path):
             try:
                 _sep = "," if _gc_path.endswith(".csv") else "\t"
@@ -821,8 +817,7 @@ with tab_gene:
         species = st.radio(
             "Species", ['mouse', 'human'], index=_sp_idx,
             horizontal=True, key="bqc_gc_species",
-            help=f"🔍 auto-detected: {_det_sp or 'unknown'} ({_det_reason}). "
-                 "Can be overridden manually.")
+            help=f"🔍 auto: {_det_sp or 'unknown'} ({_det_reason}). Can be overridden manually")
 
         # --- Gene category regex (scanpy / Seurat convention) ---
         if species == 'mouse':
@@ -845,11 +840,11 @@ with tab_gene:
         _gc_n = st.number_input(
             "Top-N expressed genes (saturation indicator)",
             min_value=5, max_value=100, value=10, step=5, key="bqc_gc_topn",
-            help="What % of total reads the top N expressed genes account "
-                 "for combined. >50% suggests low library complexity.")
+            help="What % of total reads the sum of the top N expressed genes "
+                 "accounts for. Above 50% suggests low library complexity.")
 
-        # show gene count per category
-        st.markdown("##### Genes detected:")
+        # show gene counts per category
+        st.markdown("##### Detected gene counts:")
         st.write(
             f"- Ribosomal protein (`{_rp_re.pattern}`): **{len(_ribo_genes)}** genes "
             f"(e.g. {', '.join(_ribo_genes[:5].tolist())})")
@@ -859,7 +854,7 @@ with tab_gene:
         st.write(
             f"- rRNA (`{_rrna_re.pattern}`): **{len(_rrna_genes)}** genes "
             f"(e.g. {', '.join(_rrna_genes[:5].tolist())})" if len(_rrna_genes) > 0
-            else f"- rRNA (`{_rrna_re.pattern}`): **0** genes — normal for polyA-selected / Ribo-Zero libraries")
+            else f"- rRNA (`{_rrna_re.pattern}`): **0** genes — normal for polyA-selected / Ribo-Zero kit data")
         st.write(
             f"- Hemoglobin (`{_hb_re.pattern}`): **{len(_hb_genes)}** genes "
             f"(e.g. {', '.join(_hb_genes[:5].tolist())})")
@@ -897,7 +892,7 @@ with tab_gene:
                 f'top{int(_gc_n)}_pct': np.round(_topn_pct.values, 2),
             })
 
-            # per-sample warnings (thresholds: scanpy/Seurat convention + bulk RNA-seq rules of thumb)
+            # per-sample warnings (thresholds: scanpy/Seurat convention + bulk RNA-seq rule of thumb)
             _warnings = []
             for _, r in _gc_df.iterrows():
                 _w = []
@@ -911,7 +906,7 @@ with tab_gene:
 
             st.session_state.bqc_gc_df = _gc_df
 
-        # display results (persisted in session_state if present)
+        # show results (persist across reruns via session_state)
         if 'bqc_gc_df' in st.session_state and st.session_state.bqc_gc_df is not None:
             _gc_df = st.session_state.bqc_gc_df
             st.markdown("##### Per-sample gene category %:")
@@ -951,8 +946,7 @@ with tab_gene:
                 file_name="bulk_qc_gene_category.tsv",
                 mime="text/tab-separated-values",
                 key="bqc_gc_download",
-                help="Can be reused as 'Extra covariates' on the \"DESeq2 etc\" "
-                     "differential expression page")
+                help="Can be reused as 'Extra covariates' on the DE analysis page (\"DESeq2 etc\")")
 
 
 # -----------------------------------------------------------------------------
@@ -960,10 +954,10 @@ with tab_gene:
 # -----------------------------------------------------------------------------
 #
 # Computes the Mahalanobis distance in PCA space and flags outlier samples
-# using a chi-squared distribution threshold. When group differences are
-# large (e.g. treatment vs. control), an all-mixed Mahalanobis distance can
-# mistake the condition structure itself for an outlier, so when groups are
-# supplied, **group-residual** (sample - group_mean) is used by default.
+# using a chi-squared-distribution threshold. When condition differences are
+# large (e.g. LPA vs ctrl), the all-mixed Mahalanobis distance can mistake the
+# condition structure itself for an outlier, so when a group is provided the
+# default is to compute on the **group-residual** (sample - group_mean).
 #
 # References:
 #   - Mahalanobis 1936 PNAS India 25:49-55 (original Mahalanobis distance)
@@ -972,35 +966,35 @@ with tab_gene:
 # -----------------------------------------------------------------------------
 with tab_outlier:
     st.markdown("#### Multivariate outlier detection (Mahalanobis distance)")
-    st.caption("Computes each sample's Mahalanobis distance in the space of "
-               "the top K PCs and flags outliers using a chi-squared "
-               "distribution threshold. When groups are supplied to correct "
-               "for condition differences, **group-residual** "
-               "(sample - group mean) is used by default (ON). "
+    st.caption("Computes each sample's Mahalanobis distance in the top-K PC "
+               "space and flags outlier samples using a chi-squared-distribution "
+               "threshold. If a group is provided to correct for condition "
+               "differences, the computation uses the **group-residual** "
+               "(sample - group mean) by default (ON). "
                "Refs: Mahalanobis 1936; Rousseeuw & Van Driessen 1999 (FastMCD); "
                "Law et al 2014 (log-CPM).")
 
-    # --- input: count matrix ---
+    # --- Input: count matrix ---
     _od_input_mode = st.radio(
         "Count matrix input", ["Upload", "Server file", "Reuse Gene category tab"],
         horizontal=True, key="bqc_od_input_mode",
-        help="**Reuse**: reuse the matrix loaded on the 🧬 Gene category tab")
+        help="**Reuse**: reuse the matrix loaded in the 🧬 Gene category tab")
     _od_cts = None
     if _od_input_mode == "Reuse Gene category tab":
-        # Intended to reuse the matrix loaded on the gene category tab.
-        # If gene category has already been run once in the same session,
-        # bqc_gc_df exists, but its underlying matrix isn't stored, so
-        # rather than force a re-upload, just show a notice and let the
-        # user re-specify the path/file below.
-        st.info("To reuse the count matrix loaded on the Gene category tab, "
-                "please specify the same file here again (the matrix itself "
-                "is not stored in session state).")
+        # Intended to reuse the matrix loaded in the Gene category tab.
+        # bqc_gc_df exists if Gene category has already run in this session,
+        # but the underlying matrix itself is not saved, so rather than
+        # forcing a re-upload, we just show a note and fall back to letting
+        # the user specify the path/file again.
+        st.info("To reuse the count matrix loaded in the Gene category tab, "
+                "please specify the same file here as well (the matrix itself "
+                "is not kept in session state).")
         _od_input_mode = "Server file"  # fall through to server file
     if _od_input_mode == "Upload":
         _od_file = st.file_uploader(
             "Count matrix (gene x sample, TSV/CSV)",
             type=["tsv", "txt", "csv"], key="bqc_od_up",
-            help="Raw counts are recommended (CPM normalization is done internally)")
+            help="Raw counts recommended (CPM normalization is done internally)")
         if _od_file is not None:
             try:
                 _sep = "," if _od_file.name.endswith(".csv") else "\t"
@@ -1010,7 +1004,7 @@ with tab_outlier:
     elif _od_input_mode == "Server file":
         _od_path = st.text_input(
             "Server file path", value="", key="bqc_od_server_path",
-            help="e.g. /data/ngs_results/sample1/salmon_out/counts_salmon.tsv")
+            help="E.g. /data/ngs_results/sample1/salmon_out/counts_salmon.tsv")
         if _od_path and os.path.isfile(_od_path):
             try:
                 _sep = "," if _od_path.endswith(".csv") else "\t"
@@ -1030,14 +1024,14 @@ with tab_outlier:
         _od_group_str = st.text_input(
             "Group labels (comma-separated, in sample order)",
             value="", key="bqc_od_group",
-            help="e.g. ctrl,ctrl,ctrl,ctrl,treatA,treatA,treatA,treatA,treatB,treatB,treatB,treatB,...  "
-                 "(leave blank to compute with all samples mixed)")
+            help="E.g. ctrl,ctrl,ctrl,ctrl,LPA,LPA,LPA,LPA,LPC,LPC,LPC,LPC,...  "
+                 "(leave blank to compute with all samples pooled)")
         _od_groups = None
         if _od_group_str.strip():
             _od_groups = [g.strip() for g in _od_group_str.split(",")]
             if len(_od_groups) != _od_cts.shape[1]:
-                st.error(f"Number of groups ({len(_od_groups)}) != number of "
-                         f"samples ({_od_cts.shape[1]}). Please fix this.")
+                st.error(f"Number of groups ({len(_od_groups)}) does not match "
+                         f"number of samples ({_od_cts.shape[1]}). Please fix this.")
                 _od_groups = None
             else:
                 _od_grp_sizes = pd.Series(_od_groups).value_counts()
@@ -1051,53 +1045,52 @@ with tab_outlier:
                 "Top N variable genes (for PCA)",
                 min_value=200, max_value=20000, value=2000, step=200,
                 key="bqc_od_topvar",
-                help="Uses the top-N highest-variance log-CPM genes as PCA "
-                     "input. Too large includes noisy genes; too small can "
-                     "erase condition differences.")
+                help="Uses the top N genes by log-CPM variance as PCA input. "
+                     "Too large includes noisy genes; too small can erase "
+                     "condition differences.")
         with _od_p2:
             _od_K = st.number_input(
                 "Number of PCs (K)",
                 min_value=2, max_value=10, value=3, step=1, key="bqc_od_K",
-                help="Number of PCs used for the Mahalanobis calculation. "
-                     "Default 3. Increase K to include higher-order PCs.")
+                help="Number of PCs used for the Mahalanobis computation. "
+                     "Default 3. Increase K to include higher PCs.")
         with _od_p3:
             _od_alpha = st.number_input(
                 "Cutoff alpha (chi^2)",
                 min_value=0.001, max_value=0.10, value=0.025, step=0.005,
                 format="%.3f", key="bqc_od_alpha",
-                help="Cutoff is the (1-alpha) quantile of chi^2(K). "
+                help="Uses the (1-alpha) quantile of chi^2(K) as the cutoff. "
                      "alpha=0.025 is standard; use 0.01 for a stricter cutoff.")
 
         _od_use_resid = False
         if _od_groups is not None:
             _od_use_resid = st.checkbox(
-                "Group-residual mode (correct via sample - group mean before Mahalanobis)",
+                "Group-residual mode (correct with sample - group mean before Mahalanobis)",
                 value=True, key="bqc_od_resid",
                 help="ON (recommended): removes condition differences before "
-                     "judging outliers, preventing false positives when "
-                     "distributions shift substantially between conditions. "
-                     "OFF: computed with all samples mixed (the condition "
-                     "structure itself can appear as an outlier).")
+                     "flagging outliers. Prevents false positives when "
+                     "distributions shift strongly by condition. "
+                     "OFF: computes with all samples pooled (the condition "
+                     "structure itself can show up as an outlier).")
         else:
             st.caption("⚠️ No group specified. Computing in all-mixed mode. "
-                       "If condition differences are large, specifying groups "
+                       "If condition differences are large, specifying a group "
                        "and using residual mode is recommended.")
 
         _od_robust = st.checkbox(
             "Robust estimation (MCD) — not recommended for small n",
             value=False, key="bqc_od_robust",
             help="Minimum Covariance Determinant (Rousseeuw & Van Driessen 1999). "
-                 "ON: robust estimation less sensitive to outliers, but "
-                 "requires **n >= ~4xK** (Hubert et al 2008). At the typical "
-                 "bulk RNA-seq n=4-12 this tends to be too aggressive and "
-                 "over-flags samples. Group-residual mode also breaks down "
-                 "if any group's n is smaller than the number of PCs. "
-                 "OFF (default): standard mean/covariance estimate, sufficient "
-                 "when expecting ≤1-2 outliers.")
+                 "ON: robust estimation less sensitive to outliers, but requires "
+                 "**n >= ~4xK** (Hubert et al 2008). Typical bulk RNA-seq n=4-12 "
+                 "is often too small, causing over-flagging. "
+                 "Also breaks down in group-residual mode if any group's n is "
+                 "smaller than the number of PCs. "
+                 "OFF (default): standard mean/covariance estimation. Sufficient "
+                 "when you expect ~1-2 outliers at most.")
         if _od_robust and _od_cts.shape[1] < 4 * int(_od_K):
-            st.warning(f"⚠️ n={_od_cts.shape[1]} is small for MCD relative to "
-                       f"K={int(_od_K)} (rule of thumb: n >= {4*int(_od_K)}). "
-                       "Watch out for over-flagging.")
+            st.warning(f"⚠️ n={_od_cts.shape[1]} is small for MCD given K={int(_od_K)} "
+                       f"(rule of thumb: n >= {4*int(_od_K)}). Watch out for over-flagging.")
 
         if st.button("Detect outliers", key="bqc_od_btn", type="primary"):
             with st.spinner("Computing PCA + Mahalanobis..."):
@@ -1105,7 +1098,7 @@ with tab_outlier:
                     # 1) Normalize: log2(CPM + 0.5) — Law et al 2014 voom
                     _lib = _od_cts.sum(axis=0)
                     if (_lib == 0).any():
-                        st.error("Some sample(s) have library size = 0. "
+                        st.error("Some samples have library size = 0. "
                                  "Please check the matrix.")
                         st.stop()
                     _cpm = _od_cts.div(_lib, axis=1) * 1e6
@@ -1145,7 +1138,7 @@ with tab_outlier:
                             _md_sq = _mcd.mahalanobis(_scores)
                             _method = "MCD (robust)"
                         except Exception as _e:
-                            st.warning(f"MCD failed ({_e}). Falling back to standard estimation")
+                            st.warning(f"MCD failed ({_e}). Falling back to standard estimation.")
                     if _md_sq is None:
                         _mu = _scores.mean(axis=0)
                         try:
@@ -1178,7 +1171,7 @@ with tab_outlier:
                     st.session_state.bqc_od_scores  = _scores_df
                     st.session_state.bqc_od_var     = _pca_.explained_variance_ratio_
                 except Exception as _e:
-                    st.error(f"Calculation failed: {_e}")
+                    st.error(f"Computation failed: {_e}")
 
         # --- Display (persist across reruns) ---
         if ('bqc_od_table' in st.session_state
@@ -1212,7 +1205,7 @@ with tab_outlier:
             _ng_msk = _scores_df.index.isin(_ol_set)
 
             _figo = go.Figure()
-            # color by group if groups were specified
+            # color by group if a group was provided
             if (_od_tbl['group'] != '-').any():
                 _g_map = dict(zip(_od_tbl['sample'], _od_tbl['group']))
                 _colors_set = list(plt.cm.tab10.colors)
@@ -1268,13 +1261,13 @@ with tab_outlier:
 # -----------------------------------------------------------------------------
 with tab_summary:
     # ---- Manual covariate upload ----
-    # (Ported over from the old Upload tab. Loads manual covariates such as
-    # RIN, mito%, and batch from CSV/TSV/Excel and left-joins them into the
-    # merged QC table.)
+    # (ported from the old Upload tab. Loads manual covariates (RIN, mito%,
+    # batch, etc.) from CSV/TSV/Excel and left-joins them into the merged
+    # QC table.)
     with st.expander("📎 Manual covariates (optional): RIN, batch, extraction date, etc."):
         st.caption("Upload RIN, mito%, extraction batch, etc. as CSV/TSV/Excel. "
-                   "Column 1 is used as the sample name; the remaining columns "
-                   "are merged into the QC table.")
+                   "Column 1 is treated as the sample name; the remaining "
+                   "columns are merged into the QC table.")
         _cov_file = st.file_uploader(
             "Covariate file (sample x cov)",
             type=["csv", "tsv", "txt", "xlsx"], key="bqc_cov_up")
@@ -1318,7 +1311,7 @@ with tab_summary:
         # outer-join to take the union of samples; missing values become NaN
         merged = parts[0].join(parts[1:], how="outer")
         merged.index.name = "sample"
-        # fix sample order for display (alphabetical)
+        # fix display sample order (alphabetical)
         merged = merged.sort_index()
 
         # ---- unmatched sample diagnostic ----
@@ -1334,19 +1327,18 @@ with tab_summary:
             all_samples = set.union(*present.values())
             missing = all_samples - common
             if missing:
-                with st.expander(f"⚠️ {len(missing)} sample(s) are missing "
-                                 f"data from at least one source"):
+                with st.expander(f"⚠️ {len(missing)} sample(s) are missing data "
+                                 f"from some source(s)"):
                     diag = pd.DataFrame(
                         {src: [s in v for s in sorted(all_samples)]
                          for src, v in present.items()},
                         index=sorted(all_samples))
                     st.dataframe(diag, use_container_width=True)
                     st.caption("True = the sample is present in that source. "
-                               "Adjusting the sidebar 'Strip suffix (regex)' "
-                               "setting can improve the match rate between "
-                               "sample names.")
+                               "Using the sidebar's 'Strip suffix (regex)' to "
+                               "align sample names can improve the match rate.")
 
-        st.markdown("#### Merged QC table")
+        st.markdown("#### Combined QC table")
         st.dataframe(merged, use_container_width=True)
 
         # ---- warnings ----
@@ -1382,45 +1374,45 @@ with tab_summary:
         # ---- Export ----
         st.markdown("#### Export")
         st.caption(
-            "The exported TSV has rows = samples, columns = QC metrics. "
-            "Passing the column names to 'Add additional covariates' on the "
-            "\"DESeq2 etc\" differential expression page lets you use them "
+            "The exported TSV has rows = sample, columns = QC metrics. "
+            "Passing its column names into 'Add additional covariates' on "
+            "the DE analysis page (\"DESeq2 etc\") lets you feed them in "
             "directly as covariates "
-            "(specify `fc_assigned_pct`, `fp_q30_after_pct`, `EC_z`, etc. as continuous).")
+            "(specify e.g. `fc_assigned_pct`, `fp_q30_after_pct`, `EC_z` as continuous).")
 
-        with st.expander("❓ When should I use QC covariates? (not needed for a standard DESeq2 analysis)"):
+        with st.expander("❓ When should QC covariates be used? (not needed for a typical DESeq2 analysis)"):
             st.markdown("""
-**Bottom line**: for homogeneous standard experiments (e.g. comparing
-conditions in the same batch of equivalent-quality mouse samples),
-**adding QC covariates is unnecessary**. For this page, QC review and
-outlier exclusion alone are sufficient.
+**Bottom line**: for a homogeneous, standard experiment (e.g. comparing
+conditions within the same batch of comparable-quality mouse samples),
+**adding QC covariates is not necessary**. Using this page just to check QC
+and exclude outlier samples is usually enough.
 
 **When adding covariates helps**:
 
-1. **Absorbing variance when quality varies between conditions but isn't
-   confounded with them** —
-   When RIN, mapping rate, rRNA contamination, etc. vary between samples,
-   putting them in the design (`~ RIN + condition`) lets the model absorb
-   technical variance, increasing power to detect the condition effect.
-   This is standard practice for human samples (postmortem tissue, clinical
-   samples, cohort studies) — large-scale projects like GTEx and psychENCODE
-   routinely use RIN and batch as covariates. DESeq2 officially supports
-   continuous covariates as well.
+1. **Absorbing variance when quality "varies between conditions but isn't confounded with them"** —
+   When metrics such as RIN, mapping rate, or rRNA contamination vary across
+   samples, adding them to the design (`~ RIN + condition`) lets the model
+   absorb technical variance, increasing power to detect the condition
+   effect. This is standard practice for human samples (postmortem tissue,
+   clinical samples, cohort studies) — large-scale projects such as GTEx and
+   PsychENCODE routinely use RIN and batch as covariates, and DESeq2
+   officially supports continuous covariates.
 
 2. **A simple "observable" substitute for RUV / SVA** —
    Instead of estimating latent factors (RUVSeq: Risso et al. *Nat Biotechnol*
-   2014 / svaseq: Leek *NAR* 2014), directly include measured technical
+   2014 / svaseq: Leek *NAR* 2014), this directly inputs measured technical
    factors. The advantage is that what was corrected for is explicit.
 
 **When NOT to use this**:
 
-- **Small sample sizes** (e.g. 3 vs 3): covariates cost degrees of freedom
-  and can actually reduce power
-- **QC metrics correlated with condition** (e.g. only the treatment group has
-  low RIN): including them can absorb genuine biological signal, which is
-  dangerous. Always visually check for correlation with condition using this
-  page's heatmap. If such a correlation exists, treat it as an experimental
-  design issue rather than something to fix with covariate correction.
+- **Small sample sizes** (e.g. 3 vs 3): adding covariates costs degrees of
+  freedom and can actually reduce power.
+- **When the QC metric correlates with condition** (e.g. only the treated
+  group has low RIN): including it as a covariate risks absorbing genuine
+  biological signal. Always visually check correlation with condition using
+  this page's heatmap first. If there is a correlation, treat it as an
+  experimental-design issue rather than something to fix with covariate
+  correction.
 """)
 
         tsv_bytes = merged.to_csv(sep="\t", index=True).encode("utf-8")
@@ -1431,7 +1423,7 @@ outlier exclusion alone are sufficient.
             mime="text/tab-separated-values",
             key="bqc_download_tsv")
 
-        # csv (fallback for English-language environments)
+        # csv (fallback for English-locale environments)
         csv_bytes = merged.to_csv(sep=",", index=True).encode("utf-8")
         st.download_button(
             "📋 Download QC table (CSV)",

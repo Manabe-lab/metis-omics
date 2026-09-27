@@ -18,7 +18,7 @@ import stat as stat_module
 import re
 from pathlib import Path
 from datetime import datetime
-from helper_func import clear_old_directories, server_folder_tree_saver
+from helper_func import clear_old_directories, server_folder_tree_saver, NGS_ROOT_DIR
 
 # =============================================================================
 #  Constants
@@ -1195,7 +1195,7 @@ with tab_geo:
     from geo_ui import geo_source_ui
 
     st.subheader("1. Fetch FASTQ from GEO / SRA")
-    _geo_default_dir = "/path/to/data" if os.path.isdir("/path/to/data") else "/path/to/data"
+    _geo_default_dir = NGS_ROOT_DIR
     geo_runs_cfg, geo_accession, geo_taxon = geo_source_ui(
         "rnageo", _geo_default_dir, assay_label="bulk RNA-seq")
 

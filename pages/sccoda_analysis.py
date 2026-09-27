@@ -14,6 +14,7 @@ import zipfile
 import io
 from matplotlib.backends.backend_pdf import PdfPages
 from helper_func import clear_old_directories, clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
 # Import pertpy for scCODA
 try:
@@ -105,6 +106,13 @@ uploaded_h5ad = st.file_uploader(
     type=["h5ad"],
     help="h5ad file containing cell type, sample, and condition information"
 )
+if uploaded_h5ad is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="scc_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_h5ad = ServerUploadedFile(_server_h5ad)
 
 @st.cache_data(show_spinner=False)
 def load_h5ad_cached(file_content, file_name):
