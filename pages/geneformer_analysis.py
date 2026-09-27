@@ -995,7 +995,7 @@ def load_state_transition_job_results(job_dir, s, c):
 
 
 def render_finetune_metrics(payload):
-    """Fine-tuning ジョブの検証 / テストメトリクスを表示（診断ガイド付き）"""
+    """Display a fine-tuning job's validation / test metrics (with a diagnostic guide)."""
     metrics = (payload or {}).get("metrics") or {}
     cfg = (payload or {}).get("config") or {}
 
@@ -1011,7 +1011,7 @@ def render_finetune_metrics(payload):
 
     if metrics.get("multi_task"):
         st.info(f"🔄 Multi-task training: {', '.join(metrics.get('task_columns') or [])}  \n"
-                "詳細メトリクスはモデルディレクトリ内の mtl_results を参照してください。")
+                "See mtl_results inside the model directory for detailed metrics.")
         return
 
     val_metrics = metrics.get("validation") or {}
@@ -1048,161 +1048,161 @@ def render_finetune_metrics(payload):
         st.metric("Macro F1", f"{test_f1:.4f}")
 
     # Interpretation guide
-    with st.expander("📊 メトリクスの解釈ガイド", expanded=True):
+    with st.expander("📊 Metric interpretation guide", expanded=True):
         st.markdown("""
-### Accuracy（正解率）
-全予測のうち正解した割合。多数派クラスに引っ張られやすい。
+### Accuracy
+Fraction of all predictions that were correct. Easily skewed by the majority class.
 
-| スコア | 評価 |
+| Score | Rating |
 |--------|------|
-| 0.9以上 | 優秀 |
-| 0.7-0.9 | 良好 |
-| 0.5-0.7 | 改善の余地あり |
-| 0.5以下 | ランダム予測と同等（2クラスの場合） |
+| ≥0.9 | Excellent |
+| 0.7-0.9 | Good |
+| 0.5-0.7 | Room for improvement |
+| ≤0.5 | Equivalent to random prediction (for 2-class problems) |
 
 ---
 
 ### Macro F1
-各クラスのF1スコアを**単純平均**したもの。クラス不均衡に敏感。
+The **unweighted average** of the F1 score across classes. Sensitive to class imbalance.
 
-**F1スコアとは？**
-- **Precision（適合率）**: 「Aと予測」→ 実際にAだった割合
-- **Recall（再現率）**: 実際のA → Aと予測できた割合
-- **F1 = 2×(Precision×Recall)/(Precision+Recall)**: 両者の調和平均
+**What is F1?**
+- **Precision**: of everything predicted as A, the fraction that was actually A
+- **Recall**: of everything actually A, the fraction predicted as A
+- **F1 = 2×(Precision×Recall)/(Precision+Recall)**: the harmonic mean of the two
 
-**Macro F1の計算例（2クラス: DTX, PBS）:**
+**Macro F1 calculation example (2 classes: DTX, PBS):**
 ```
 F1(DTX) = 0.30, F1(PBS) = 0.80
 Macro F1 = (0.30 + 0.80) / 2 = 0.55
 ```
 
-| スコア | 評価 |
+| Score | Rating |
 |--------|------|
-| 0.8以上 | 優秀（全クラスで良好な予測） |
-| 0.6-0.8 | 良好 |
-| 0.4-0.6 | 一部のクラスで予測が弱い |
-| 0.4以下 | 特定クラスの予測に問題あり |
+| ≥0.8 | Excellent (good predictions across all classes) |
+| 0.6-0.8 | Good |
+| 0.4-0.6 | Weak predictions for some classes |
+| ≤0.4 | Problems predicting specific classes |
 
 ---
 
-### なぜ両方を見るのか？
+### Why look at both?
 
-| パターン | Accuracy | Macro F1 | 意味 |
+| Pattern | Accuracy | Macro F1 | Meaning |
 |----------|----------|----------|------|
-| 理想的 | 高 | 高 | 全クラスで良好な予測 |
-| クラス不均衡 | 高 | 低 | 多数派クラスのみ予測成功 |
-| 学習不足 | 低 | 低 | モデルが学習できていない |
+| Ideal | High | High | Good predictions across all classes |
+| Class imbalance | High | Low | Only the majority class is predicted successfully |
+| Undertrained | Low | Low | The model hasn't learned |
 
-**例: クラス不均衡の問題**
+**Example: a class-imbalance problem**
 ```
-データ: DTX 70cells, PBS 230cells
+Data: DTX 70 cells, PBS 230 cells
 
-全てPBSと予測した場合:
-├─ Accuracy = 230/300 = 0.77 ← 高く見える！
-├─ F1(DTX) = 0 ← DTXを全く予測できていない
+If everything is predicted as PBS:
+├─ Accuracy = 230/300 = 0.77 ← looks high!
+├─ F1(DTX) = 0 ← DTX is never predicted correctly
 ├─ F1(PBS) = 0.87
-└─ Macro F1 = 0.43 ← 問題を検出！
+└─ Macro F1 = 0.43 ← reveals the problem!
 ```
         """)
 
         # Diagnosis based on metrics with specific parameter recommendations
         st.markdown("---")
-        st.markdown("**🔍 診断結果:**")
+        st.markdown("**🔍 Diagnosis:**")
 
         current_epochs = cfg.get("num_epochs", 10)
         current_lr = cfg.get("learning_rate", 5e-5)
 
         if test_acc < 0.5:
             st.error(f"""
-❌ **深刻な学習失敗** (Accuracy {test_acc:.1%} < 50%)
+❌ **Severe training failure** (Accuracy {test_acc:.1%} < 50%)
 
-2クラス問題でAccuracyが50%未満は、ランダム予測より悪い状態です。
-モデルが誤った方向に学習している可能性があります。
+For a 2-class problem, Accuracy below 50% is worse than random guessing.
+The model may be learning in the wrong direction.
 
-**推奨パラメータ調整:**
+**Recommended parameter adjustments:**
 """)
             rec_epochs = max(10, current_epochs * 3)
             st.markdown(f"""
-| パラメータ | 現在値 | 推奨値 | 理由 |
+| Parameter | Current | Recommended | Reason |
 |-----------|--------|--------|------|
-| **Epochs** | {current_epochs} | **{rec_epochs}** | 学習回数が大幅に不足 |
-| Learning rate | {current_lr:.0e} | **1e-5** | より慎重な学習 |
-| クラスバランス | - | **有効化** | 不均衡対策 |
+| **Epochs** | {current_epochs} | **{rec_epochs}** | Far too few training epochs |
+| Learning rate | {current_lr:.0e} | **1e-5** | More conservative training |
+| Class balancing | - | **Enable** | To counter class imbalance |
 
-**段階的な対処法:**
-1. まず Epochs を **{min(10, rec_epochs)}** に増やして再実行
-2. 改善しなければ **{rec_epochs}** まで増加
-3. それでも改善しない場合は learning rate を **1e-5** に下げる
-4. データのクラス分布を確認し、バランシングを有効化
+**Step-by-step approach:**
+1. First raise Epochs to **{min(10, rec_epochs)}** and re-run
+2. If it doesn't improve, increase to **{rec_epochs}**
+3. If that still doesn't help, lower the learning rate to **1e-5**
+4. Check the class distribution of the data and enable balancing
 """)
         elif test_acc >= 0.7 and test_f1 < 0.5:
             st.warning(f"""
-⚠️ **クラス不均衡の問題** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+⚠️ **Class imbalance problem** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
 
-Accuracyは高いがMacro F1が低い場合、多数派クラスのみを予測しています。
+High Accuracy with low Macro F1 means only the majority class is being predicted.
 
-**推奨パラメータ調整:**
+**Recommended parameter adjustments:**
 """)
             rec_epochs = max(10, current_epochs + 5)
             st.markdown(f"""
-| パラメータ | 現在値 | 推奨値 | 理由 |
+| Parameter | Current | Recommended | Reason |
 |-----------|--------|--------|------|
-| **クラスバランス** | - | **必須** | 不均衡が主原因 |
-| Epochs | {current_epochs} | **{rec_epochs}** | 少数クラスの学習強化 |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | 変更不要 |
+| **Class balancing** | - | **Required** | Imbalance is the main cause |
+| Epochs | {current_epochs} | **{rec_epochs}** | Strengthen learning of minority classes |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | No change needed |
 
-**対処法:**
-1. **クラスバランス化を有効にして再実行**（最重要）
-2. 改善不十分なら Epochs を {rec_epochs} に増加
+**Fix:**
+1. **Enable class balancing and re-run** (most important)
+2. If improvement is insufficient, increase Epochs to {rec_epochs}
 """)
         elif test_acc < 0.6 and test_f1 < 0.5:
             st.warning(f"""
-⚠️ **学習不足** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+⚠️ **Undertrained** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
 
-モデルがクラス間の違いを十分に学習できていません。
+The model hasn't sufficiently learned the differences between classes.
 
-**推奨パラメータ調整:**
+**Recommended parameter adjustments:**
 """)
             rec_epochs = max(15, current_epochs * 2)
             st.markdown(f"""
-| パラメータ | 現在値 | 推奨値 | 理由 |
+| Parameter | Current | Recommended | Reason |
 |-----------|--------|--------|------|
-| **Epochs** | {current_epochs} | **{rec_epochs}** | 学習回数不足 |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | まず維持 |
-| クラスバランス | - | 推奨 | 併用で効果的 |
+| **Epochs** | {current_epochs} | **{rec_epochs}** | Not enough training epochs |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | Keep for now |
+| Class balancing | - | Recommended | Effective when combined |
 
-**段階的な対処法:**
-1. Epochs を **{current_epochs + 5}** に増やして再実行
-2. Accuracy 60%未満なら **{rec_epochs}** まで増加
-3. 70%に達しない場合は learning rate を **1e-5** に調整
+**Step-by-step approach:**
+1. Raise Epochs to **{current_epochs + 5}** and re-run
+2. If Accuracy is still below 60%, increase to **{rec_epochs}**
+3. If it still doesn't reach 70%, adjust the learning rate to **1e-5**
 """)
         elif test_acc >= 0.6 and test_f1 >= 0.5 and (test_acc < 0.8 or test_f1 < 0.7):
             st.info(f"""
-ℹ️ **改善の余地あり** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+ℹ️ **Room for improvement** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
 
-モデルは学習できていますが、まだ最適ではありません。
+The model is learning, but is not yet optimal.
 
-**推奨パラメータ調整:**
+**Recommended parameter adjustments:**
 """)
             rec_epochs = current_epochs + 5
             st.markdown(f"""
-| パラメータ | 現在値 | 推奨値 | 期待効果 |
+| Parameter | Current | Recommended | Expected effect |
 |-----------|--------|--------|----------|
-| Epochs | {current_epochs} | **{rec_epochs}** | +5-10%向上 |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | 維持 |
+| Epochs | {current_epochs} | **{rec_epochs}** | +5-10% improvement |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | Keep |
 
-**微調整オプション:**
-- Epochs を **{rec_epochs}** に増やすと改善の可能性
-- 80%+を目指すなら **{rec_epochs + 5}** epochs
+**Fine-tuning options:**
+- Raising Epochs to **{rec_epochs}** may improve results
+- For 80%+, aim for **{rec_epochs + 5}** epochs
 """)
         elif test_acc >= 0.8 and test_f1 >= 0.7:
             st.success(f"""
-✅ **良好なモデル性能** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+✅ **Good model performance** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
 
-両方のメトリクスが高く、全クラスで適切に予測できています。
-このモデルをPredictionやIn Silico Perturbationに使用できます。
+Both metrics are high, with good predictions across all classes.
+This model can be used for Prediction or In Silico Perturbation.
 
-**現在の設定:** Epochs={current_epochs}, LR={current_lr:.0e}
+**Current settings:** Epochs={current_epochs}, LR={current_lr:.0e}
 """)
 
 
@@ -1230,7 +1230,7 @@ with tab0:
     )
     if uploaded_h5ad_prep is None:
         _server_h5ad_prep = server_file_tree_browser(
-            label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+            label="Or select an h5ad from the server (SCALA Personal Folders)",
             root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
             key_prefix="gf_prep", multiple=False)
         if _server_h5ad_prep:
@@ -1246,10 +1246,10 @@ with tab0:
             with st.spinner("Reading file..."):
                 temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_prep.h5ad")
                 if os.path.exists(temp_h5ad_path):
-                    # 前回分がハードリンクの可能性があるため削除してから書き直す
+                    # Remove any previous copy first, since it may be a hard link
                     os.remove(temp_h5ad_path)
                 if isinstance(uploaded_h5ad_prep, ServerUploadedFile):
-                    # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                    # Hard-link/copy server-side files instead of loading them into memory
                     try:
                         os.link(uploaded_h5ad_prep.path, temp_h5ad_path)
                     except OSError:
@@ -1315,7 +1315,7 @@ with tab0:
             st.metric("Gene ID", ensembl_status)
 
         if not has_ensembl:
-            st.warning("⚠️ Ensembl ID推奨。Symbol → Ensembl変換が必要な場合があります。")
+            st.warning("⚠️ Ensembl IDs are recommended. A Symbol → Ensembl conversion may be needed.")
 
         # Show available columns
         st.subheader("Available metadata columns")
@@ -1335,9 +1335,9 @@ with tab0:
         # ========================================
         st.subheader("📊 Raw Counts Layer Selection")
         st.markdown("""
-        **Geneformerは raw counts を使用します。** 正規化済みデータは使用しないでください。
+        **Geneformer uses raw counts.** Do not use normalized data.
 
-        `.X` に正規化データが入っている場合は、raw countsが含まれるlayerを選択してください。
+        If `.X` contains normalized data, select the layer that contains raw counts instead.
         """)
 
         # Show current .X info
@@ -1361,9 +1361,9 @@ with tab0:
                 st.text(f"  Has decimals: {x_has_decimals}")
 
                 if x_max < 50 or x_has_decimals:
-                    st.warning("⚠️ .X は正規化/log変換済みの可能性があります")
+                    st.warning("⚠️ .X may be normalized/log-transformed")
                 else:
-                    st.success("✓ .X は raw counts の可能性が高いです")
+                    st.success("✓ .X is likely raw counts")
 
             with col2:
                 # Available layers
@@ -1392,15 +1392,15 @@ with tab0:
             options=layer_options,
             index=0,
             key="geneformer_raw_layer_selection",
-            help="Geneformerのtokenizationに使用するraw countsを含むlayerを選択"
+            help="Select the layer containing raw counts for Geneformer tokenization"
         )
 
         # Show warning if normalized data might be selected
         if selected_raw_layer == "adata.X (use as-is)" and (x_max < 50 or x_has_decimals):
             st.warning("""
-            ⚠️ **Warning:** 現在の .X は正規化済みデータの可能性があります。
-            Geneformerは **raw counts** を必要とします。
-            `adata.layers['counts']` や `adata.raw.X` がある場合はそちらを選択してください。
+            ⚠️ **Warning:** the current .X may be normalized data.
+            Geneformer requires **raw counts**.
+            If `adata.layers['counts']` or `adata.raw.X` is available, select that instead.
             """)
 
         # Store selection in session state
@@ -1413,15 +1413,15 @@ with tab0:
         # ========================================
         st.subheader("Step 1: Data Subsetting (Optional)")
         st.markdown("""
-        大規模データから必要な部分だけを抽出できます。
-        Subsettingしない場合は、全データがTokenizationに使用されます。
+        You can extract just the part you need from a large dataset.
+        If you don't subset, all data will be used for tokenization.
         """)
 
         do_subset = st.checkbox(
             "Subset data before tokenization",
             value=False,
             key="geneformer_do_subset",
-            help="特定のカラム値でデータをフィルタリング"
+            help="Filter the data by specific column values"
         )
 
         # Track the working adata (original or subsetted)
@@ -1433,7 +1433,7 @@ with tab0:
                 options=obs_cols,
                 index=0,
                 key="geneformer_subset_col",
-                help="このカラムの値でデータをフィルタリング"
+                help="Filter the data by this column's values"
             )
 
             if subset_col:
@@ -1444,7 +1444,7 @@ with tab0:
                     options=available_values,
                     default=available_values[:3] if len(available_values) >= 3 else available_values,
                     key="geneformer_subset_values",
-                    help="選択した値を持つ細胞のみを使用"
+                    help="Only cells with the selected values will be used"
                 )
 
                 if selected_values:
@@ -1484,7 +1484,7 @@ with tab0:
                     [2048, 4096],
                     index=0,  # Default to 2048 (memory-efficient)
                     key="geneformer_model_input_size_prep",
-                    help="2048: メモリ効率的（16GB GPU推奨）、4096: V2チュートリアル設定（より多くのメモリが必要）"
+                    help="2048: memory-efficient (recommended for 16GB GPUs); 4096: V2 tutorial setting (needs more memory)"
                 )
 
             with col3:
@@ -1502,8 +1502,8 @@ with tab0:
                 "🧬 Map mouse genes → human orthologs and use the HUMAN model",
                 value=False,
                 key="geneformer_use_ortholog_prep",
-                help="mouse-Geneformerの代わりにヒトGeneformer(V2)を使用します。Species=mouseのときのみ適用。"
-                     "マウス遺伝子を1:1 orthologでヒトEnsembl IDに変換し、以降はヒトモデルとして扱います。"
+                help="Uses the human Geneformer (V2) instead of mouse-Geneformer. Only applies when Species=mouse. "
+                     "Converts mouse genes to human Ensembl IDs via 1:1 orthologs, and treats the data as human downstream."
             )
             _default_method_idx = (
                 ortho_methods_prep.index("MGI 1:1")
@@ -1514,30 +1514,33 @@ with tab0:
                 options=ortho_methods_prep if ortho_methods_prep else ["(no ortholog tables found)"],
                 index=_default_method_idx if ortho_methods_prep else 0,
                 key="geneformer_ortholog_method_prep",
-                help="変換テーブルの選択（Mouse-Human Gene Conversion Toolと同じ）。"
-                     "MGI 1:1（推奨）はJackson Lab curated + 同名優先で免疫系(Ccl2=CCL2等)もnativeに正解。"
-                     "Consensus/NichenetRのcorrected版も同様の補正あり。全方式で使える語彙カバレッジは概ね77-78%（token語彙が律速）。"
+                help="Choice of conversion table (same as the Mouse-Human Gene Conversion Tool). "
+                     "MGI 1:1 (recommended) is Jackson Lab curated, preferring same-name matches, so it also "
+                     "gets immune genes right natively (e.g. Ccl2=CCL2). The corrected Consensus/NichenetR "
+                     "versions apply a similar correction. Vocabulary coverage is roughly 77-78% across all "
+                     "methods (limited by the token vocabulary)."
             )
-            st.caption("⚠️ 正規化中央値はヒトcorpus由来のため、cross-speciesのrank順序は近似です（既知の限界）。"
-                       "このオプションはSpecies=mouse選択時のみ適用され、human選択時は無視されます。")
+            st.caption("⚠️ Normalization medians come from the human corpus, so cross-species rank order is only "
+                       "approximate (a known limitation). This option only applies when Species=mouse is selected "
+                       "and is ignored when human is selected.")
 
             # Cell type column (required, used for Fine-tuning/ISP/State Transition)
             cell_type_col_prep = st.selectbox(
-                "Cell type column (必須)",
+                "Cell type column (required)",
                 options=obs_cols_working,
                 index=0,
                 key="geneformer_cell_type_col_prep",
-                help="Fine-tuning、ISP、State Transitionで使用するメインカラム"
+                help="Main column used by Fine-tuning, ISP, and State Transition"
             )
 
             # Additional metadata columns (optional)
             other_cols = [c for c in obs_cols_working if c != obs_cols_working[0]]
             additional_metadata_cols = st.multiselect(
-                "Additional metadata columns (任意)",
+                "Additional metadata columns (optional)",
                 options=other_cols,
                 default=[],
                 key="geneformer_additional_metadata_cols",
-                help="追加で保存するメタデータカラム（State Transitionで使用可能）"
+                help="Extra metadata columns to save (usable in State Transition)"
             )
 
             submit_tokenize = st.form_submit_button("🚀 Tokenize Data", type="primary")
@@ -1601,9 +1604,9 @@ with tab0:
                         if cov >= 60:
                             st.success(msg)
                         elif cov >= 40:
-                            st.warning(msg + " — カバレッジがやや低め。埋め込みの信頼性に注意。")
+                            st.warning(msg + " — coverage is somewhat low; interpret embeddings with caution.")
                         else:
-                            st.error(msg + " — カバレッジが低すぎます。埋め込みは信頼できない可能性。別の変換法を検討してください。")
+                            st.error(msg + " — coverage is too low; embeddings may be unreliable. Consider a different conversion method.")
 
                     # Always save working adata to temp file (with correct .X)
                     status_text.text("Saving prepared data...")
@@ -1692,18 +1695,18 @@ with tab0:
             st.divider()
             st.subheader("📋 Next Steps")
             st.markdown("""
-            **推奨ワークフロー（Tutorial方式）:**
+            **Recommended workflow (tutorial-based):**
 
-            1. **Fine-tuning** タブ
-               - 保存したメタデータカラムで分類器を訓練
-               - Single-task: 1カラム（例: disease）
-               - Multi-task: 複数カラム（例: cell_type + disease）
+            1. **Fine-tuning** tab
+               - Train a classifier on a saved metadata column
+               - Single-task: 1 column (e.g. disease)
+               - Multi-task: multiple columns (e.g. cell_type + disease)
 
-            2. **In Silico Perturbation** または **State Transition**
-               - Fine-tunedモデルを使用して状態特異的な摂動解析
-               - 特定の状態変化を促進する遺伝子を同定
+            2. **In Silico Perturbation** or **State Transition**
+               - Run state-specific perturbation analysis using the fine-tuned model
+               - Identify genes that drive a particular state transition
 
-            **注意:** In Silico Perturbation は Fine-tuned model での解析が推奨されます（Tutorial参照）
+            **Note:** In Silico Perturbation is recommended to be run with a fine-tuned model (see the tutorial)
             """)
     else:
         st.info("👆 Upload an h5ad file to begin")
@@ -1714,10 +1717,10 @@ with tab0:
 with tab3:
     st.header("In Silico Perturbation")
     st.markdown("""
-    遺伝子ノックアウト/過剰発現のシミュレーション。
+    Simulates gene knockout/overexpression.
 
-    **推奨:** Fine-tunedモデルを使用して状態特異的な摂動解析を行います（Tutorial方式）。
-    特定の状態（例: DCM → NF）への遷移を促進する遺伝子を同定できます。
+    **Recommended:** Run state-specific perturbation analysis using a fine-tuned model (tutorial-based).
+    This can identify genes that drive a transition to a specific state (e.g. DCM → NF).
     """)
 
     # Data source selection
@@ -1781,7 +1784,7 @@ with tab3:
         )
         if uploaded_h5ad_perturb is None:
             _server_h5ad_perturb = server_file_tree_browser(
-                label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+                label="Or select an h5ad from the server (SCALA Personal Folders)",
                 root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
                 key_prefix="gf_perturb", multiple=False)
             if _server_h5ad_perturb:
@@ -1797,10 +1800,10 @@ with tab3:
                 with st.spinner("Reading file (cached if unchanged)..."):
                     temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_perturb.h5ad")
                     if os.path.exists(temp_h5ad_path):
-                        # 前回分がハードリンクの可能性があるため削除してから書き直す
+                        # Remove any previous copy first, since it may be a hard link
                         os.remove(temp_h5ad_path)
                     if isinstance(uploaded_h5ad_perturb, ServerUploadedFile):
-                        # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                        # Hard-link/copy server-side files instead of loading them into memory
                         try:
                             os.link(uploaded_h5ad_perturb.path, temp_h5ad_path)
                         except OSError:
@@ -1848,7 +1851,7 @@ with tab3:
                 st.metric("Gene ID", ensembl_status)
 
             if not info['has_ensembl']:
-                st.warning("⚠️ Ensembl ID推奨。Symbol → Ensembl変換が必要な場合があります。")
+                st.warning("⚠️ Ensembl IDs are recommended. A Symbol → Ensembl conversion may be needed.")
 
     # Perturbation settings (only if data is ready)
     if data_ready_isp:
@@ -2019,7 +2022,7 @@ with tab3:
                 perturb_type = st.selectbox(
                     "Perturbation type",
                     options=["delete", "overexpress"],
-                    help="delete: ノックアウト, overexpress: 過剰発現"
+                    help="delete: knockout, overexpress: overexpression"
                 )
             with col2:
                 if perturb_type == "overexpress":
@@ -2079,8 +2082,8 @@ with tab3:
 
                 st.write(f"**Resolved genes ({len(gene_list_input)}):** {', '.join(gene_list_input[:3])}{'...' if len(gene_list_input) > 3 else ''}")
 
-                # ---- モデルパス解決（プレフライト、軽量） ----
-                is_hf_model = False  # Hugging Face Hub モデルの場合 True
+                # ---- Resolve model path (preflight, lightweight) ----
+                is_hf_model = False  # True for Hugging Face Hub models
                 if use_finetuned and uploaded_model_path and os.path.exists(uploaded_model_path):
                     model_path = uploaded_model_path
                     st.info("Using uploaded fine-tuned model")
@@ -2104,9 +2107,9 @@ with tab3:
                 if is_hf_model:
                     st.info(f"🤗 Using Hugging Face Hub model: {model_path}")
 
-                # Fine-tuned モデルは config.json のある実体ディレクトリ（ksplit）を探索
-                # Geneformer は "260118_geneformer_cellClassifier_classifier/ksplit1"
-                # のような日付付きディレクトリを作る
+                # For fine-tuned models, search for the actual directory containing
+                # config.json (the ksplit dir). Geneformer creates dated directories
+                # like "260118_geneformer_cellClassifier_classifier/ksplit1"
                 if use_finetuned:
                     original_model_path = model_path
                     if not os.path.exists(os.path.join(model_path, "config.json")):
@@ -2132,14 +2135,14 @@ with tab3:
                         st.info(f"Found model at: {os.path.basename(os.path.dirname(model_path))}/{os.path.basename(model_path)}")
 
                 try:
-                    # ---- tokenized data 準備（tokenize は分単位なのでセッション内で実行） ----
+                    # ---- Prepare tokenized data (tokenization takes minutes, so run it inline) ----
                     if tokenized_path_isp is not None:
-                        # Data Preparation の共有 tokenized data を使用
+                        # Use the shared tokenized data from Data Preparation
                         tokenized_dataset_path = tokenized_path_isp
                         filter_info = st.session_state.geneformer_prep_filter_info
                         st.info(f"ℹ️ Using tokenized data: {filter_info['filtered']} cells")
                     else:
-                        # 新規アップロードデータを tokenize
+                        # Tokenize the newly uploaded data
                         with st.spinner("Tokenizing (cached if unchanged)..."):
                             tokenized_dir = os.path.join(geneformer_temp_dir, "tokenized_perturb")
                             input_data_dir = os.path.join(geneformer_temp_dir, "input_perturb_data")
@@ -2184,9 +2187,9 @@ with tab3:
                             else:
                                 st.info(f"✓ All {filter_info['original']} cells have ≥ 10 tokens")
 
-                    # ---- ジョブ設定を組み立ててバックグラウンド投入 ----
-                    # 摂動本体・pickle→TSV 変換・統計処理（InSilicoPerturberStats）は
-                    # geneformer_worker.py 内で実行される
+                    # ---- Assemble the job config and submit it in the background ----
+                    # The perturbation itself, the pickle→TSV conversion, and the statistics
+                    # (InSilicoPerturberStats) all run inside geneformer_worker.py
                     if filter_cell_types:
                         perturb_filter_data = {"cell_type": filter_cell_types}
                     else:
@@ -2209,7 +2212,7 @@ with tab3:
                         "num_classes": int(perturb_num_classes),
                         "perturb_type": perturb_type,
                         "perturb_rank_shift": perturb_rank_shift,
-                        "genes": gene_list_input,  # 解決済み Ensembl ID
+                        "genes": gene_list_input,  # resolved Ensembl IDs
                         "ensembl_to_symbol": ensembl_to_symbol,
                         "emb_mode": emb_mode,
                         "filter_data": perturb_filter_data,
@@ -2219,16 +2222,16 @@ with tab3:
                         "cell_type_col_candidates": [c for c in [st.session_state.get('geneformer_prep_cell_type_col'), cell_type_col, 'cell_type'] if c],
                     }
                     job_id, _job_dir = submit_geneformer_job("isp", job_config)
-                    st.success(f"✅ Perturbation job を投入しました (ID: {job_id})。"
-                               "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
-                    st.info("ブラウザを閉じても計算は継続します（遺伝子数・細胞数に応じて数十分〜数時間）。")
+                    st.success(f"✅ Perturbation job submitted (ID: {job_id}). "
+                               "Check progress in the Job Monitor below, and click \"Load results\" once it's done.")
+                    st.info("The computation continues even if you close the browser (tens of minutes to a few hours, depending on the number of genes and cells).")
 
                 except Exception as e:
                     st.error(f"Job submission failed: {e}")
                     st.exception(e)
 
         # ========================================
-        # Job Monitor（In Silico Perturbation ジョブ）
+        # Job Monitor (In Silico Perturbation jobs)
         # ========================================
         st.divider()
         render_geneformer_job_monitor("isp", "gf_isp", on_load=load_isp_job_results)
@@ -2265,7 +2268,7 @@ with tab3:
                 stats_mode = "mixture_model"
                 stats_genes = perturbed_genes  # Pass the list of genes
 
-            # ワーカーが生成した統計結果があれば表示（ジョブは摂動＋統計を常に連続実行）
+            # Show the worker's statistics output if available (the job always runs perturbation + stats back-to-back)
             worker_stats_file = st.session_state.get("geneformer_isp_stats_file")
             if worker_stats_file and os.path.exists(worker_stats_file):
                 stats_df = pd.read_csv(worker_stats_file)
@@ -2360,8 +2363,8 @@ with tab3:
 with tab1:
     st.header("Fine-tuning")
     st.markdown("""
-    ラベル付きデータを使用してGeneformerをfine-tuningします。
-    細胞タイプ分類や疾患状態予測などのタスクに適用できます。
+    Fine-tune Geneformer using labeled data.
+    Applicable to tasks such as cell type classification or disease state prediction.
     """)
 
     # Check if data is prepared
@@ -2420,7 +2423,7 @@ with tab1:
             classifier_type = st.selectbox(
                 "Classifier type",
                 ["cell", "gene"],
-                help="'cell': 細胞状態の分類, 'gene': 遺伝子の分類"
+                help="'cell': classify cell state, 'gene': classify genes"
             )
 
         with col2:
@@ -2430,7 +2433,7 @@ with tab1:
                     "Training mode",
                     ["Single-task", "Multi-task"],
                     horizontal=True,
-                    help="Single-task: 1カラムで分類, Multi-task: 複数カラムで同時学習"
+                    help="Single-task: classify on 1 column, Multi-task: train on multiple columns simultaneously"
                 )
             else:
                 training_mode = "Single-task"
@@ -2450,7 +2453,7 @@ with tab1:
                     options=metadata_cols_shared,
                     index=0,
                     key="ft_label_column",
-                    help="分類に使用するカラム（Tutorial: disease など）"
+                    help="Column used for classification (tutorial example: disease)"
                 )
                 task_columns = [label_column]
                 n_classes = adata_ft.obs[label_column].nunique()
@@ -2485,30 +2488,30 @@ with tab1:
                 balance_data = False
                 if imbalance_ratio > 5:
                     st.error(f"""
-⚠️ **重度のクラス不均衡** (比率 {imbalance_ratio:.1f}:1)
+⚠️ **Severe class imbalance** (ratio {imbalance_ratio:.1f}:1)
 
-このままFine-tuningすると、多数派クラスのみを予測するモデルになる可能性が高いです。
+Fine-tuning as-is will likely produce a model that only predicts the majority class.
                     """)
                     balance_data = st.checkbox(
-                        f"✅ クラスをバランス化する（各クラス {min_count} cellsにダウンサンプリング）",
+                        f"✅ Balance classes (downsample each class to {min_count} cells)",
                         value=True,
                         key="ft_balance_data"
                     )
                 elif imbalance_ratio > 2:
                     st.warning(f"""
-⚠️ **中程度のクラス不均衡** (比率 {imbalance_ratio:.1f}:1)
+⚠️ **Moderate class imbalance** (ratio {imbalance_ratio:.1f}:1)
 
-Fine-tuningは可能ですが、結果に偏りが出る可能性があります。
+Fine-tuning is possible, but the results may be biased.
                     """)
                     balance_data = st.checkbox(
-                        f"✅ クラスをバランス化する（各クラス {min_count} cellsにダウンサンプリング）",
+                        f"✅ Balance classes (downsample each class to {min_count} cells)",
                         value=False,
                         key="ft_balance_data"
                     )
 
                 # Show balanced distribution preview
                 if balance_data:
-                    st.success(f"✓ バランス化後: 各クラス {min_count} cells × {n_classes} クラス = **{min_count * n_classes} cells**")
+                    st.success(f"✓ After balancing: {min_count} cells × {n_classes} classes = **{min_count * n_classes} cells**")
 
                     # Store balancing info in session state
                     st.session_state.geneformer_ft_balance = True
@@ -2518,13 +2521,13 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                     st.session_state.geneformer_ft_balance = False
             else:
                 # Multi-task: select multiple columns
-                st.markdown("**Task columns (複数選択可)**")
+                st.markdown("**Task columns (multiple selection allowed)**")
                 task_columns = st.multiselect(
                     "Select columns for multi-task learning",
                     options=metadata_cols_shared,
                     default=metadata_cols_shared[:2] if len(metadata_cols_shared) >= 2 else metadata_cols_shared,
                     key="ft_task_columns",
-                    help="各カラムが独立した分類タスクとして学習されます"
+                    help="Each column is trained as an independent classification task"
                 )
                 if task_columns:
                     # Show class distribution for each task (cached)
@@ -2557,12 +2560,12 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                                 has_imbalance = True
 
                     if has_imbalance:
-                        st.warning("⚠️ 一部のタスクでクラス不均衡が検出されました。結果に偏りが出る可能性があります。")
+                        st.warning("⚠️ Class imbalance was detected in some tasks. Results may be biased.")
 
                     label_column = task_columns[0]  # Primary for compatibility
                     n_classes = adata_ft.obs[label_column].nunique()
                 else:
-                    st.warning("少なくとも1つのタスクカラムを選択してください")
+                    st.warning("Please select at least one task column")
                     label_column = None
                     task_columns = []
                     n_classes = 0
@@ -2571,14 +2574,14 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
             task_columns = []
             n_classes = 0
             training_mode = "Single-task"
-            st.info("Gene分類は遺伝子リストで定義")
+            st.info("Gene classification is defined by a gene list")
 
         # Filtering (optional, following Geneformer tutorial)
         if classifier_type == "cell":
             st.subheader("Filtering (Optional)")
             st.markdown("""
-            特定のカラム値でフィルタリングできます（Tutorial: filter_data）。
-            例: 心筋細胞のみでdisease stateを分類
+            You can filter by specific column values (tutorial: filter_data).
+            Example: classify disease state using only cardiomyocytes
             """)
 
             # Filter column selection (exclude label column)
@@ -2589,7 +2592,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                     "Apply filter_data",
                     value=False,
                     key="ft_use_filter",
-                    help="特定のカラム値でフィルタリング"
+                    help="Filter by specific column values"
                 )
 
                 if use_filter_ft:
@@ -2620,7 +2623,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                 use_filter_ft = False
                 filter_column_ft = None
                 filter_values_ft = None
-                st.info("フィルタリングに使用できるカラムがありません（分類カラムのみ保存されています）")
+                st.info("No columns are available for filtering (only the classification column was saved)")
 
             # Show overall label distribution if no filter (cached)
             if not use_filter_ft or not filter_values_ft:
@@ -2636,8 +2639,8 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
 
             st.subheader("Gene Classification Settings")
             st.markdown("""
-            遺伝子分類には、各クラスの遺伝子リストが必要です。
-            例: TF遺伝子 vs 非TF遺伝子
+            Gene classification requires a gene list for each class.
+            Example: TF genes vs. non-TF genes
             """)
             gene_class_input = st.text_area(
                 "Gene classes (JSON format)",
@@ -2671,31 +2674,31 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
             # Base epoch recommendation by cell count
             if n_cells_ft < 200:
                 base_epochs = 10
-                epochs_note = "少量（~200 cells）"
+                epochs_note = "small (~200 cells)"
             elif n_cells_ft < 500:
                 base_epochs = 7
-                epochs_note = "少量（200-500 cells）"
+                epochs_note = "small (200-500 cells)"
             elif n_cells_ft < 1000:
                 base_epochs = 5
-                epochs_note = "中量（500-1000 cells）"
+                epochs_note = "medium (500-1000 cells)"
             elif n_cells_ft < 2000:
                 base_epochs = 4
-                epochs_note = "中量（1000-2000 cells）"
+                epochs_note = "medium (1000-2000 cells)"
             elif n_cells_ft < 5000:
                 base_epochs = 3
-                epochs_note = "大量（2000-5000 cells）"
+                epochs_note = "large (2000-5000 cells)"
             else:
                 base_epochs = 3
-                epochs_note = "大量（5000+ cells）"
+                epochs_note = "large (5000+ cells)"
 
             # Apply species multiplier
             recommended_epochs = max(3, int(base_epochs * species_multiplier))
 
             # Epochs guidance based on data size and species
             if is_mouse:
-                st.info(f"💡 **{n_cells_ft:,} cells** (Mouse) → 推奨 Epochs: **{recommended_epochs}** ({epochs_note}, Mouseは多めに設定)")
+                st.info(f"💡 **{n_cells_ft:,} cells** (Mouse) → recommended Epochs: **{recommended_epochs}** ({epochs_note}, set higher for Mouse)")
             else:
-                st.info(f"💡 **{n_cells_ft:,} cells** (Human) → 推奨 Epochs: **{recommended_epochs}** ({epochs_note})")
+                st.info(f"💡 **{n_cells_ft:,} cells** (Human) → recommended Epochs: **{recommended_epochs}** ({epochs_note})")
 
             col1, col2, col3 = st.columns(3)
             with col1:
@@ -2704,13 +2707,13 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                     min_value=1,
                     max_value=100,
                     value=recommended_epochs,
-                    help=f"学習回数。現在のデータ量({n_cells_ft} cells)に基づく推奨値: {recommended_epochs}"
+                    help=f"Number of training epochs. Recommended value based on the current data size ({n_cells_ft} cells): {recommended_epochs}"
                 )
                 learning_rate = st.select_slider(
                     "Learning rate",
                     options=[1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4],
                     value=5e-5,
-                    help="学習率。通常5e-5で良好。学習が不安定な場合は1e-5に下げる"
+                    help="Learning rate. 5e-5 usually works well; lower to 1e-5 if training is unstable"
                 )
 
             with col2:
@@ -2722,7 +2725,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                     "Batch size",
                     [1, 2, 4, 8, 16, 32, 64],
                     index=default_batch_idx,
-                    help="メモリ不足時は1まで下げ可。Gradient accumulationを上げて実効batch sizeを維持"
+                    help="Can be lowered to 1 if memory-constrained; raise gradient accumulation to keep the effective batch size"
                 )
                 warmup_steps = st.number_input("Warmup steps", 0, 1000, 100)
 
@@ -2733,24 +2736,24 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
             # Memory optimization options (default settings for 16GB GPU)
             st.subheader("Memory Optimization")
 
-            with st.expander("💡 メモリ不足（OOM）エラー時の対処法", expanded=False):
+            with st.expander("💡 How to handle out-of-memory (OOM) errors", expanded=False):
                 st.markdown("""
-**CUDA Out of Memory エラーが発生した場合：**
+**If you get a CUDA Out of Memory error:**
 
-1. **Batch size を下げる**: 4 → 2
-2. **Gradient accumulation を下げる**: 3 → 1
-3. **Eval batch size を下げる**: 8 → 4 → 2
-4. **Data Preparationで Model input size = 2048 を選択**（4096より省メモリ）
+1. **Lower the batch size**: 4 → 2
+2. **Lower gradient accumulation**: 3 → 1
+3. **Lower the eval batch size**: 8 → 4 → 2
+4. **Select Model input size = 2048 in Data Preparation** (uses less memory than 4096)
 
-⚠️ **重要**: Batch size × Accumulation = 実効batch size を下げた場合、**Epochs を増やす**必要があります。
+⚠️ **Important**: if you lower Batch size × Accumulation = effective batch size, you'll need to **increase Epochs**.
 
-| 実効batch size | 推奨Epochs倍率 |
+| Effective batch size | Recommended Epochs multiplier |
 |---------------|---------------|
-| 12（推奨） | 1.0x（そのまま） |
-| 6 | 1.5〜2.0x |
-| 2〜4 | 2.0〜3.0x |
+| 12 (recommended) | 1.0x (as-is) |
+| 6 | 1.5-2.0x |
+| 2-4 | 2.0-3.0x |
 
-例: 実効batch size=2 で元々10 epochsなら → 20〜30 epochs に増やす
+Example: if effective batch size drops to 2 and you originally planned 10 epochs → increase to 20-30 epochs
                 """)
 
             mem_col1, mem_col2 = st.columns(2)
@@ -2761,23 +2764,23 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                 gradient_accumulation_steps = st.number_input(
                     "Gradient accumulation steps",
                     min_value=1, max_value=32, value=default_accum,
-                    help="勾配を複数回蓄積してから更新。batch_size × accumulation = 実効batch size"
+                    help="Accumulates gradients over multiple steps before updating. batch_size × accumulation = effective batch size"
                 )
             with mem_col2:
                 forward_batch_size_ft = st.number_input(
                     "Eval batch size",
                     min_value=1, max_value=200, value=8,  # Default to 8 (memory-safe)
-                    help="評価時のバッチサイズ。OOMエラー時は小さくする（4または2）"
+                    help="Batch size used during evaluation. Lower it (to 4 or 2) if you get OOM errors"
                 )
 
             # Show effective batch size and epoch recommendation
             effective_batch_size = batch_size * gradient_accumulation_steps
             if effective_batch_size == 12:
-                st.success(f"✓ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （チュートリアル推奨値）")
+                st.success(f"✓ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** (tutorial-recommended value)")
             elif effective_batch_size >= 6:
-                st.info(f"💡 Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （Epochs 1.5〜2倍推奨）")
+                st.info(f"💡 Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** (recommend 1.5-2x Epochs)")
             else:
-                st.warning(f"⚠️ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （小さい値: Epochs 2〜3倍推奨）")
+                st.warning(f"⚠️ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** (small value: recommend 2-3x Epochs)")
 
             # Output settings
             st.subheader("Output")
@@ -2809,7 +2812,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
             st.write(f"**Training {classifier_type} classifier for {n_classes} classes**")
 
             try:
-                # ---- プレフライト（軽量処理のみ。学習本体は geneformer_worker.py で実行） ----
+                # ---- Preflight (lightweight only; the actual training runs in geneformer_worker.py) ----
                 model_rel_path = GENEFORMER_MODELS[species_ft][model_choice_ft]
                 base_dir = os.path.dirname(os.path.dirname(__file__))
                 model_path = resolve_model_path(model_rel_path, base_dir)
@@ -2824,7 +2827,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                 else:
                     filter_data_dict = None
 
-                # クラスバランス化設定（UI で選択済みの値を渡す）
+                # Class balancing settings (pass through values already selected in the UI)
                 balance_n = None
                 balance_col = None
                 if st.session_state.get('geneformer_ft_balance', False):
@@ -2837,9 +2840,9 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                 if training_mode_cfg == "multitask":
                     st.info(f"🔄 Multi-task training on: {', '.join(task_columns)}")
 
-                # Fine-tuning 本体（Classifier.prepare_data → validate →
-                # evaluate_saved_model / MTLClassifier + optuna）はバックグラウンド
-                # ジョブとして実行する（GPU で数十分〜数時間かかるため）
+                # The actual fine-tuning (Classifier.prepare_data → validate →
+                # evaluate_saved_model / MTLClassifier + optuna) runs as a background
+                # job, since it can take tens of minutes to hours on GPU
                 job_config = {
                     "species_model": species_ft,
                     "tokenized_dataset_path": os.path.abspath(tokenized_path_shared),
@@ -2865,22 +2868,22 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                     "forward_batch_size": int(forward_batch_size_ft),
                 }
                 job_id, _job_dir = submit_geneformer_job("finetune", job_config)
-                st.success(f"✅ Fine-tuning job を投入しました (ID: {job_id})。"
-                           "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
-                st.info("ブラウザを閉じても学習は継続します（GPU で数十分〜数時間）。"
-                        "読み込んだモデルは Prediction / In Silico Perturbation / "
-                        "State Transition タブから使用できます。")
+                st.success(f"✅ Fine-tuning job submitted (ID: {job_id}). "
+                           "Check progress in the Job Monitor below, and click \"Load results\" once it's done.")
+                st.info("Training continues even if you close the browser (tens of minutes to hours on GPU). "
+                        "The loaded model can be used from the Prediction / In Silico Perturbation / "
+                        "State Transition tabs.")
             except Exception as e:
                 st.error(f"Job submission failed: {e}")
                 st.exception(e)
 
         # ========================================
-        # Job Monitor（Fine-tuning ジョブ）
+        # Job Monitor (Fine-tuning jobs)
         # ========================================
         st.divider()
         render_geneformer_job_monitor("finetune", "gf_ft",
                                       on_load=load_finetune_job_results,
-                                      load_label="📥 結果を読み込む（このセッションで使用）")
+                                      load_label="📥 Load results (use in this session)")
 
         # Fine-tuning results
         if st.session_state.geneformer_finetune_complete:
@@ -2888,7 +2891,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
 
             output_model_dir = st.session_state.geneformer_finetuned_model_dir
 
-            # バックグラウンドジョブ由来のメトリクス（result.json）があれば表示
+            # Show metrics from the background job (result.json) if available
             if st.session_state.get("geneformer_finetune_job_metrics"):
                 render_finetune_metrics(
                     st.session_state.geneformer_finetune_job_metrics)
@@ -2969,7 +2972,7 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
                         if len(eval_results) > 1:
                             last_f1 = df_epochs.iloc[-1]['Macro F1']
                             if last_f1 < best_f1:
-                                st.info(f"💡 過学習検出: Epoch {best_epoch} がベスト。load_best_model_at_end=True により、ベストモデルが保存されています。")
+                                st.info(f"💡 Overfitting detected: Epoch {best_epoch} was best. Because load_best_model_at_end=True, the best model has been saved.")
 
                 # Download model - use expander to avoid running on every render
                 with st.expander("📥 Download Model", expanded=False):
@@ -3047,10 +3050,10 @@ Fine-tuningは可能ですが、結果に偏りが出る可能性があります
 with tab2:
     st.header("Prediction with Fine-tuned Model")
     st.markdown("""
-    Fine-tunedモデルを使用してデータを分類します。
+    Classify data using a fine-tuned model.
 
-    - **同じデータ**: モデルの評価・確認（Data Preparationで準備したデータを使用）
-    - **新しいデータ**: 未知サンプルの分類（新しいh5adファイルをアップロード）
+    - **Same data**: evaluate/verify the model (using the data prepared in Data Preparation)
+    - **New data**: classify unknown samples (upload a new h5ad file)
     """)
 
     # Check for fine-tuned model
@@ -3153,7 +3156,7 @@ with tab2:
             )
             if uploaded_h5ad_predict is None:
                 _server_h5ad_predict = server_file_tree_browser(
-                    label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+                    label="Or select an h5ad from the server (SCALA Personal Folders)",
                     root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
                     key_prefix="gf_predict", multiple=False)
                 if _server_h5ad_predict:
@@ -3167,10 +3170,10 @@ with tab2:
                     with st.spinner("Reading file..."):
                         temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_predict.h5ad")
                         if os.path.exists(temp_h5ad_path):
-                            # 前回分がハードリンクの可能性があるため削除してから書き直す
+                            # Remove any previous copy first, since it may be a hard link
                             os.remove(temp_h5ad_path)
                         if isinstance(uploaded_h5ad_predict, ServerUploadedFile):
-                            # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                            # Hard-link/copy server-side files instead of loading them into memory
                             try:
                                 os.link(uploaded_h5ad_predict.path, temp_h5ad_path)
                             except OSError:
@@ -3483,8 +3486,8 @@ with tab4:
     st.markdown("""
     **Goal-state directed perturbation analysis**
 
-    特定の細胞状態（start_state）から目標状態（goal_state）への遷移を促進する遺伝子を同定します。
-    Fine-tunedモデルを使用して、細胞状態の方向性を持った摂動解析を行います。
+    Identifies genes that drive the transition from a specific cell state (start_state) to a target state (goal_state).
+    Uses a fine-tuned model to perform directional perturbation analysis of cell states.
     """)
 
     # Variables initialization
@@ -3536,7 +3539,7 @@ with tab4:
                 options=metadata_cols_state,
                 index=0,
                 key="state_column_select",
-                help="状態遷移解析に使用するカラム"
+                help="Column used for state transition analysis"
             )
 
         unique_states = get_state_unique_values(state_column)
@@ -3638,7 +3641,7 @@ with tab4:
             }[x],
             index=1,  # Default to HVG+TF
             key="state_gene_mode",
-            help="HVG∩TF: TFのみに絞ることで計算時間を短縮しつつ、生物学的に重要な遺伝子を解析"
+            help="HVG∩TF: restricting to TFs shortens computation time while still analyzing biologically important genes"
         )
 
         # Mode-specific options
@@ -3646,7 +3649,7 @@ with tab4:
             genes_to_perturb_state = st.text_area(
                 "Genes to perturb",
                 placeholder="TP53\nCDKN2A\nMYC",
-                help="1行に1遺伝子を入力",
+                help="Enter one gene per line",
                 key="state_manual_genes"
             )
             n_top_hvg = 2000  # Default, not used
@@ -3656,20 +3659,20 @@ with tab4:
             col_hvg1, col_hvg2 = st.columns(2)
             with col_hvg1:
                 n_top_hvg = st.number_input("Top N HVGs", 500, 5000, 2000, key="state_n_hvg",
-                                             help="高変動遺伝子の上位N個を選択")
+                                             help="Select the top N highly variable genes")
             with col_hvg2:
-                st.info("✅ TFリスト: SCENIC database")
+                st.info("✅ TF list: SCENIC database")
 
             additional_genes_state = st.text_area(
                 "Additional genes to include (optional)",
                 placeholder="STAT3\nNFKB1\nJUN",
-                help="HVG∩TFリストに追加したい遺伝子（TF以外も可）。1行に1遺伝子。",
+                help="Genes to add to the HVG∩TF list (non-TF genes are fine too). One gene per line.",
                 key="state_additional_genes"
             )
             genes_to_perturb_state = ""  # Not used in this mode
 
         else:  # all mode
-            st.warning("⚠️ All genes mode: 非常に時間がかかります")
+            st.warning("⚠️ All genes mode: this is very slow")
             genes_to_perturb_state = ""
             n_top_hvg = 2000
             additional_genes_state = ""
@@ -3853,7 +3856,7 @@ with tab4:
                     # Get HVGs from tokenized data's source adata
                     adata_hvg = st.session_state.get("geneformer_adata_working")
                     if adata_hvg is None:
-                        st.error("Data Preparationでtokenizeされたデータが見つかりません")
+                        st.error("No tokenized data found from Data Preparation")
                         st.stop()
 
                     # Compute HVGs if not already done
@@ -3964,10 +3967,10 @@ with tab4:
                     ensembl_to_symbol_state = {}
                     st.info("ℹ️ All genes mode: Testing all genes in dataset (this may take a long time)")
 
-                # ---- バックグラウンドジョブとして投入 ----
-                # EmbExtractor（state embeddings）・遺伝子ごとの摂動ループ・
-                # ranksums/FDR 計算はすべて geneformer_worker.py 内で実行される
-                # （state_embs_dict は torch tensor のため同一プロセス内で生成する必要がある）
+                # ---- Submit as a background job ----
+                # EmbExtractor (state embeddings), the per-gene perturbation loop, and the
+                # ranksums/FDR calculation all run inside geneformer_worker.py
+                # (state_embs_dict must be generated within the same process, since it holds torch tensors)
                 try:
                     job_config = {
                         "species_model": species_state,
@@ -3978,7 +3981,7 @@ with tab4:
                         "goal_state": goal_state,
                         "alt_states": alt_states,
                         "state_num_classes": int(state_num_classes),
-                        "gene_list": gene_list_state,  # 解決済み Ensembl ID リスト or "all"
+                        "gene_list": gene_list_state,  # resolved Ensembl ID list, or "all"
                         "ensembl_to_symbol": ensembl_to_symbol_state,
                         "perturb_type": perturb_type_state,
                         "forward_batch_size": int(forward_batch_size_state),
@@ -3987,17 +3990,17 @@ with tab4:
                     }
                     job_id, _job_dir = submit_geneformer_job("state_transition", job_config)
                     n_genes_disp = "all" if gene_list_state == "all" else len(gene_list_state)
-                    st.success(f"✅ State Transition job を投入しました (ID: {job_id}, genes: {n_genes_disp})。"
-                               "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
-                    st.info("ブラウザを閉じても計算は継続します（遺伝子ごとに摂動を実行するため、"
-                            "遺伝子数に応じて数時間かかることがあります）。進捗は Job Monitor に "
-                            "遺伝子単位で表示されます。")
+                    st.success(f"✅ State Transition job submitted (ID: {job_id}, genes: {n_genes_disp}). "
+                               "Check progress in the Job Monitor below, and click \"Load results\" once it's done.")
+                    st.info("The computation continues even if you close the browser (since perturbation is run gene by "
+                            "gene, this can take hours depending on the number of genes). Progress is shown in the Job "
+                            "Monitor on a per-gene basis.")
                 except Exception as e:
                     st.error(f"Job submission failed: {e}")
                     st.exception(e)
 
         # ========================================
-        # Job Monitor（State Transition ジョブ）
+        # Job Monitor (State Transition jobs)
         # ========================================
         st.divider()
         render_geneformer_job_monitor("state_transition", "gf_state",
@@ -4031,14 +4034,14 @@ with tab4:
                     st.subheader("State Transition Analysis Results")
 
                     # Explanation of Shift_to_goal_end interpretation
-                    with st.expander("📖 Shift_to_goal_end の解釈と計算方法", expanded=True):
+                    with st.expander("📖 Interpreting and computing Shift_to_goal_end", expanded=True):
                         st.markdown("""
-**Shift_to_goal_end の計算式:**
+**Shift_to_goal_end formula:**
 ```
-Shift = cos_sim(摂動後embedding, goal_state) - cos_sim(元embedding, goal_state)
+Shift = cos_sim(post-perturbation embedding, goal_state) - cos_sim(original embedding, goal_state)
 ```
-正のShift = 摂動により細胞がgoal stateに**近づく**
-負のShift = 摂動により細胞がgoal stateから**遠ざかる**
+Positive Shift = the perturbation moves the cell **closer** to the goal state
+Negative Shift = the perturbation moves the cell **farther** from the goal state
 """)
                         st.markdown("---")
 
@@ -4046,89 +4049,90 @@ Shift = cos_sim(摂動後embedding, goal_state) - cos_sim(元embedding, goal_sta
                             st.markdown(f"""
 **Perturbation type: Delete (Knockout)**
 
-Geneformerは遺伝子を発現量順にランク付けしています。
-Deleteモードでは、指定した遺伝子トークンをランクリストから**削除**します。
+Geneformer ranks genes by expression level.
+In Delete mode, the specified gene token(s) are **removed** from the rank list.
 
-| Shift_to_goal_end | 意味 | 遺伝子の役割 |
+| Shift_to_goal_end | Meaning | Gene's role |
 |-------------------|------|-------------|
-| **正（+）** | 削除すると {start_state_display} → {goal_state_display} 遷移が**促進** | 遷移の**阻害因子**（ブレーキ） |
-| **負（-）** | 削除すると遷移が**阻害** | 遷移の**促進因子**（ドライバー） |
+| **Positive (+)** | Deletion **promotes** the {start_state_display} → {goal_state_display} transition | An **inhibitor** of the transition (a brake) |
+| **Negative (-)** | Deletion **inhibits** the transition | A **driver** of the transition |
 
-⚠️ **注意**: Deleteモードでは、正のShiftを持つ遺伝子は「削除すると遷移が促進される」= 通常は遷移を**阻害**している遺伝子です。
-遷移の**促進因子**を探す場合は、負のShift値を持つ遺伝子、または **Overexpress** モードの使用を検討してください。
+⚠️ **Note**: in Delete mode, a gene with a positive Shift means "deleting it promotes the transition" — i.e. it is
+normally a gene that **inhibits** the transition. If you're looking for **drivers** of the transition, look at genes
+with a negative Shift value, or consider using **Overexpress** mode instead.
 """)
                         else:  # overexpress
                             st.markdown(f"""
 **Perturbation type: Overexpress**
 
-Geneformerは遺伝子を発現量順にランク付けしています（位置0=最高発現）。
-Overexpressモードでは、指定した遺伝子トークンをランクリストの**先頭（最高発現位置）に移動**します。
-- 遺伝子が既に細胞内にある場合: 元の位置から削除し、先頭に挿入
-- 遺伝子が細胞内にない場合: 先頭に挿入（発現していない遺伝子を発現させる）
+Geneformer ranks genes by expression level (position 0 = highest expression).
+In Overexpress mode, the specified gene token(s) are **moved to the front (highest-expression position)** of the rank list.
+- If the gene is already present in the cell: it is removed from its original position and inserted at the front
+- If the gene is absent from the cell: it is inserted at the front (causing an unexpressed gene to be expressed)
 
-| Shift_to_goal_end | 意味 | 遺伝子の役割 |
+| Shift_to_goal_end | Meaning | Gene's role |
 |-------------------|------|-------------|
-| **正（+）** | 過剰発現すると {start_state_display} → {goal_state_display} 遷移が**促進** | 遷移の**促進因子**（ドライバー） |
-| **負（-）** | 過剰発現すると遷移が**阻害** | 遷移の**阻害因子**（ブレーキ） |
+| **Positive (+)** | Overexpression **promotes** the {start_state_display} → {goal_state_display} transition | A **driver** of the transition |
+| **Negative (-)** | Overexpression **inhibits** the transition | An **inhibitor** of the transition (a brake) |
 
-✅ Overexpressモードでは、正のShift = 促進因子、負のShift = 阻害因子と直感的に解釈できます。
+✅ In Overexpress mode, positive Shift = driver and negative Shift = inhibitor is the intuitive interpretation.
 """)
 
                         # Common explanation for both modes
                         st.markdown("---")
                         st.markdown("""
-**📊 Delete vs Overexpress: 結果は単純な正負の逆転ではない**
+**📊 Delete vs Overexpress: results are not simply sign-flipped versions of each other**
 
-両モードは摂動の方向が異なるため、結果の大きさ（magnitude）が異なります：
+Because the two modes perturb in opposite directions, the magnitude of the results differs:
 
-| 遺伝子の元の発現 | Delete (→ 0) | Overexpress (→ 最大) |
+| Gene's original expression | Delete (→ 0) | Overexpress (→ maximum) |
 |-----------------|--------------|---------------------|
-| **低発現** | 小さな変化 | **大きな変化** |
-| **中程度** | 中程度の変化 | 中程度の変化 |
-| **高発現** | **大きな変化** | 小さな変化 |
+| **Low expression** | Small change | **Large change** |
+| **Moderate** | Moderate change | Moderate change |
+| **High expression** | **Large change** | Small change |
 
-**結論:**
-- **符号**: 多くの場合は逆転する（阻害因子/促進因子の関係から）
-- **大きさ**: 元の発現レベルに依存するため異なる
-- **統計的有意性**: 異なる可能性がある
+**Conclusion:**
+- **Sign**: often flips (reflecting the inhibitor/driver relationship)
+- **Magnitude**: differs depending on the original expression level
+- **Statistical significance**: may differ
 
-💡 **推奨**: 両モードを実行して比較すると、より信頼性の高い結果が得られます。
+💡 **Recommendation**: running and comparing both modes gives more reliable results.
 """)
 
                         st.markdown("---")
                         st.markdown("""
-**⏱️ 計算時間の違い: Delete vs Overexpress**
+**⏱️ Compute time difference: Delete vs Overexpress**
 
-Overexpressモードは**Deleteモードより大幅に時間がかかります**。
+Overexpress mode takes **substantially longer than Delete mode**.
 
-| モード | 処理対象の細胞 | 理由 |
+| Mode | Cells processed | Reason |
 |--------|--------------|------|
-| **Delete** | 遺伝子を発現している細胞**のみ** | 存在する遺伝子しか削除できない |
-| **Overexpress** | **全ての**start_state細胞 | 発現していない細胞にも追加可能 |
+| **Delete** | **Only** cells expressing the gene | You can only delete a gene that's present |
+| **Overexpress** | **All** start_state cells | Can also be added to cells that don't express the gene |
 
-例：遺伝子Aが1000細胞中100細胞で発現している場合
-- Delete: 100細胞を処理
-- Overexpress: 1000細胞を処理 → **10倍の時間**
+Example: if gene A is expressed in 100 of 1000 cells,
+- Delete: processes 100 cells
+- Overexpress: processes 1000 cells → **10x the time**
 """)
 
                         st.markdown("---")
                         st.markdown("""
-**🔄 Alternative States (alt_states) について**
+**🔄 About Alternative States (alt_states)**
 
-alt_statesを設定しても、**Shift_to_goal_endの値には影響しません**。
+Setting alt_states does **not affect the Shift_to_goal_end value**.
 
-各状態へのShiftは独立して計算されます：
-- `Shift_to_goal_end`: goal_state embeddingのみを使用
-- `Shift_to_alt_end_X`: alt_state X embeddingのみを使用
+The Shift to each state is computed independently:
+- `Shift_to_goal_end`: uses only the goal_state embedding
+- `Shift_to_alt_end_X`: uses only the alt_state X embedding
 
 ```
-# 計算式（各状態で独立）
-Shift_to_state = cos_sim(摂動後, state_embedding) - cos_sim(元, state_embedding)
+# formula (independent per state)
+Shift_to_state = cos_sim(post-perturbation, state_embedding) - cos_sim(original, state_embedding)
 ```
 
-alt_statesの用途：
-- 遷移の**特異性**を評価（goal stateだけでなく他の状態への影響も確認）
-- 例：「goal stateに近づくが、alt stateにも近づく」遺伝子は特異性が低い
+Uses for alt_states:
+- Assessing the **specificity** of the transition (checking effects on other states, not just the goal state)
+- Example: a gene that moves the cell closer to the goal state but also closer to an alt state has low specificity
 """)
 
                     # Check for Shift_to_goal_end column
@@ -4172,20 +4176,20 @@ alt_statesの用途：
                         col_pos, col_neg = st.columns(2)
                         with col_pos:
                             if perturb_type_display == "delete":
-                                st.markdown("**🔴 阻害因子 (正のShift)**")
-                                st.caption("削除すると遷移が促進")
+                                st.markdown("**🔴 Inhibitors (positive Shift)**")
+                                st.caption("Deletion promotes the transition")
                             else:
-                                st.markdown("**🟢 促進因子 (正のShift)**")
-                                st.caption("過剰発現すると遷移が促進")
+                                st.markdown("**🟢 Drivers (positive Shift)**")
+                                st.caption("Overexpression promotes the transition")
                             st.dataframe(top_positive[display_cols])
 
                         with col_neg:
                             if perturb_type_display == "delete":
-                                st.markdown("**🟢 促進因子 (負のShift)**")
-                                st.caption("削除すると遷移が阻害")
+                                st.markdown("**🟢 Drivers (negative Shift)**")
+                                st.caption("Deletion inhibits the transition")
                             else:
-                                st.markdown("**🔴 阻害因子 (負のShift)**")
-                                st.caption("過剰発現すると遷移が阻害")
+                                st.markdown("**🔴 Inhibitors (negative Shift)**")
+                                st.caption("Overexpression inhibits the transition")
                             st.dataframe(top_negative[display_cols])
 
                         # Visualization - show both positive and negative

@@ -6,6 +6,7 @@ import numpy as np
 import os
 from helper_func import clear_old_directories
 from helper_func import clear_old_files
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 import time
 import streamlit as st
 from scipy.sparse import csr_matrix, isspmatrix_csr, issparse
@@ -253,6 +254,14 @@ else:
 
 
 uploaded_file = st.file_uploader("Upload a h5ad file", type=['h5ad'])
+
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="mem2_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
 
 if uploaded_file  is not None:
     current_file_id = get_file_identifier(uploaded_file)

@@ -26,14 +26,41 @@ pip install -r requirements.txt
 streamlit run metis.py
 ```
 
-## Available Applications (125 tools in 17 categories)
+### Reference data
 
-### NGS Pipeline (3 apps)
+Large or license-restricted gene set databases are **not bundled** with this repository:
+
+- **MSigDB** — redistribution requires accepting the Broad Institute license, so each user must fetch it for themselves (the Gene set DB Manager page can download/update a local copy).
+- **Enrichr (human library)** — fetched on demand from the Enrichr API rather than shipped in the repo.
+
+If a gene set directory is absent, the relevant pages show a clear message rather than failing silently (e.g. GSEApy reports that its gene-set directory does not exist).
+
+Data locations are configurable via environment variables (each falls back to a sensible default under your home directory if unset):
+
+| Variable | Purpose |
+|----------|---------|
+| `METIS_DATA_DIR` | Root of the managed data-file browser / uploads area |
+| `NGS_DATA_DIR` | Root of raw/aligned NGS data (FASTQ, BAM, tag directories, etc.) |
+| `CELLRANGER_REF_DIR` | Cell Ranger genome reference bundles |
+| `HOMER_ANN_DIR` | Homer annotation files used for X/Y gene filtering etc. |
+| `GTF_RESOURCES_DIR` | Standalone GTF files used where a full Cell Ranger reference isn't needed |
+
+## Available Applications (153 tools in 20 categories)
+
+### NGS Pipeline (5 apps)
 | Tool | Description |
 |------|-------------|
-| FASTQ to RNA-seq count table | Automated pipeline from FASTQ to gene count matrix |
-| FASTQ to ChIP/CUT&RUN/ATAC BAM | Alignment pipeline for epigenomic experiments |
-| FASTQ to scRNA (Cell Ranger) | Single-cell RNA-seq preprocessing with Cell Ranger |
+| FASTQ → RNA-seq count table | Automated pipeline from FASTQ to gene count matrix |
+| FASTQ → ChIP/CUT&RUN/ATAC BAM | Alignment pipeline for epigenomic experiments |
+| FASTQ → scRNA (Cell Ranger) | Single-cell RNA-seq preprocessing with Cell Ranger |
+| Rhapsody FASTQ → scRNA (BD pipeline) | Analyze BD Rhapsody FASTQ with the official CWL pipeline (cwltool + docker) |
+| Bulk RNA-seq QC (STAR/featureCounts/fastp, gene-category, outlier) | Aggregates STAR/featureCounts/fastp QC logs and runs gene-category QC + PCA-Mahalanobis outlier detection |
+
+### File operation (2 apps)
+| Tool | Description |
+|------|-------------|
+| Data file browser | Tree-based folder browser for uploading, downloading, renaming and organizing analysis data files |
+| Download public data for SCALA and cellxgene | Download public datasets (e.g. GEO/ArrayExpress) for analysis in SCALA/cellxgene |
 
 ### Data Normalization / Manipulation (9 apps)
 | Tool | Description |
@@ -58,21 +85,22 @@ streamlit run metis.py
 | GMT Mouse Human Conversion | Convert gene sets between mouse and human |
 | Microarray Gene Name Filter | Filter and map microarray probe names to gene symbols |
 
-### Data Analysis (12 apps)
+### Data Analysis (13 apps)
 | Tool | Description |
 |------|-------------|
-| DESeq2 | Differential expression analysis with Wald test and GLM |
-| DESeq2-LRT | Time course and multi-group analysis with Likelihood Ratio Test |
-| edgeR | Differential expression with exact test and quasi-likelihood |
-| limma | Linear modeling for microarray and RNA-seq (voom) |
-| DE method comparison | Compare multiple DE methods on the same dataset |
-| Permutation test | Non-parametric permutation-based differential testing |
-| Make ranking file for GSEA | Create GSEA-compatible ranking files from DE results |
+| DESeq2 etc | Unified DE analysis for RNA-seq counts: DESeq2, edgeR, and limma-voom (voom variants, TREAT) on one page |
+| DE method comparison (DESeq2/edgeR/limma) | Run DESeq2, edgeR, and limma-voom on the same data and compare significant genes in a 3-way Venn diagram |
+| Compare DEA results (Venn / UpSet) | Compare multiple separately computed DE result tables as gene sets |
+| DESeq2-LRT etc | Time-course/multi-group analysis with the Likelihood Ratio Test; supports covariates and polynomial terms |
 | impulseDE2 | Impulse model for time-course differential expression |
-| Mfuzz clustering | Soft clustering of time-course expression profiles |
-| DEA result comparison | Compare and integrate differential expression results |
-| Compare ratios | Compare cell-type or condition ratios |
-| KS Test Distribution Analysis | Kolmogorov-Smirnov test for distribution comparisons |
+| Mfuzz clustering (time-course) | Soft clustering of time-course expression profiles with Mfuzz |
+| DE (proportion / non-count) | DE analysis of non-count data (proportions, continuous values, AUC, methylation β, qPCR, etc.) |
+| Ratio/composition comparison | Between-group comparison of proportions for scRNA-seq clusters, FACS gated subsets, etc. |
+| Permutation test | Non-parametric permutation-based differential testing |
+| Distribution comparison (KS / AD) | Two-group distribution comparison with Kolmogorov-Smirnov + Anderson-Darling tests |
+| GSEA ranking file (.rnk) | Generate a GSEA ranking file (.rnk) from DE results |
+| Bulk deconvolution (cell-type proportion) | Estimate cell-type proportions from bulk RNA-seq (MCPcounter, BisqueRNA, MuSiC, DWLS, BayesPrism, etc.) |
+| Immune deconvolution comparison (immunedeconv) | Run and compare multiple immune deconvolution methods from immunedeconv in one batch |
 
 ### Data Visualization (6 apps)
 | Tool | Description |
@@ -81,17 +109,20 @@ streamlit run metis.py
 | PCA statistics | Statistical analysis of PCA components and covariates |
 | Volcano plot | Interactive volcano plots for DE results |
 | Heatmap | Hierarchical clustering heatmaps |
-| Box/Violin plot | Box, violin, and strip plots with statistics |
-| Venn/Upset Plot | Multi-set intersection analysis |
+| Box_Violin plot | Box, violin, and strip plots with statistics |
+| Venn_Upset Plot | Multi-set intersection analysis |
 
-### Pathway Analysis (5 apps)
+### Pathway Analysis (8 apps)
 | Tool | Description |
 |------|-------------|
 | decoupleR | Pathway and TF activity inference |
 | GSEApy | Gene Set Enrichment Analysis |
-| aPEAR | Enrichment network visualization with LLM-powered cluster naming |
+| GSEA comparison (bubble/heatmap) | Compare multiple GSEA/GSEApy results as a Term × condition bubble plot or heatmap |
+| aPEAR Enrichment Network | Enrichment network visualization with clustering and labeling based on gene overlap |
 | PADOG | Pathway Analysis with Down-weighting of Overlapping Genes |
 | PPI analysis | STRING-db protein-protein interaction networks |
+| Network Topology Analysis (NTA) | Neighborhood gene prioritization via Random Walk with Restart in WebGestaltR |
+| Gene set DB Manager | Check and bulk-update local MSigDB/Enrichr/OmniPath gene set databases against remote sources |
 
 ### WGCNA (5 apps)
 | Tool | Description |
@@ -102,37 +133,42 @@ streamlit run metis.py
 | WGCNA objects comparison | Compare modules between conditions/studies |
 | Generate gmt from cluster info | Convert clustering results to GMT gene sets |
 
-### scRNA-seq Manipulation (8 apps)
+### scRNA-seq Manipulation (9 apps)
 | Tool | Description |
 |------|-------------|
-| Seurat to h5ad conversion | Convert between Seurat and AnnData formats |
+| Seurat → h5ad conversion | Convert between Seurat and AnnData formats |
 | Dimension reduction | PCA, UMAP, tSNE for single-cell data |
 | Clustering | Graph-based clustering (Leiden, Louvain) |
-| Batch integration | Harmony, scVI, BBKNN integration methods |
+| Batch integration | Harmony, scVI, scANVI, BBKNN integration methods |
 | Subset / Merge h5ad | Subset or merge AnnData objects |
 | Cell cycle scoring | Cell cycle phase assignment |
 | Edit metadata | Modify cell metadata and annotations |
 | CellTypist annotation | Automated cell type annotation |
+| SingleR annotation | Automatic cell type annotation by correlation with celldex reference profiles |
 
-### scRNA-seq Cell Aggregation (4 apps)
+### scRNA-seq Cell Aggregation (3 apps)
 | Tool | Description |
 |------|-------------|
 | Pseudobulk | Create pseudobulk data from single-cell AnnData |
 | Metacells by SEACells | SEACells metacell construction |
 | Random pseudo-replicates | Create pseudo-replicates by random cell splitting |
-| Pseudobulk DEA (RUV) | Pseudobulk differential expression with RUV normalization |
 
-### scRNA-seq Analysis (8 apps)
+### scRNA-seq Analysis (13 apps)
 | Tool | Description |
 |------|-------------|
 | Feature & Expression plots | UMAP, violin, dot plots for gene expression |
 | Marker gene analysis | Find and visualize marker genes per cluster |
+| Marker identification (NS-Forest/COSG/scGeneFit) | Identify cell-type marker genes with multiple methods and compare selected gene sets by overlap |
+| Pseudobulk DEA (RUV) | Pseudobulk differential expression with RUV normalization |
 | memento DE analysis | Memento single-cell differential expression |
 | memento 2D analysis | Memento 2D trajectory analysis |
 | scCODA compositional analysis | Compositional analysis of cell-type proportions |
 | Milo differential abundance | Differential abundance testing with neighborhoods |
 | CINEMA-OT perturbation analysis | Optimal transport-based perturbation analysis |
 | Geneformer perturbation | Transformer-based in silico perturbation |
+| CellOracle perturbation | Build cluster-specific GRNs and predict TF KO/overexpression effects as vector fields |
+| Palantir trajectory | Diffusion-map based trajectory analysis: pseudotime, differentiation potential, fate probabilities |
+| Spectra gene programs | Supervised gene-program discovery combining gene sets and cell type information |
 
 ### scRNA-seq Pathway (4 apps)
 | Tool | Description |
@@ -150,19 +186,23 @@ streamlit run metis.py
 | SCENIC CSI | Connection Specificity Index for regulons |
 | SCENIC network analysis | Gene regulatory network visualization |
 | SCENIC multinetwork analysis | Multi-TF regulatory network integration |
-| SCENIC network analysis 2 | Advanced network with TRRUST/ChIP-Atlas/STRING integration |
+| Differential regulon activity | Wilcoxon test of SCENIC AUC between two conditions, with per-cell-type differential regulon extraction |
 
-### RNA Velocity (16 apps)
+### RNA velocity (20 apps)
 | Tool | Description |
 |------|-------------|
+| Velocyto (BAM → loom) | Generate spliced/unspliced loom files for RNA velocity from a Cell Ranger BAM, run as a background job |
 | Data filtering | Pre-filtering for velocity analysis |
 | scVelo analysis | RNA velocity estimation with scVelo |
 | scVelo visualization | Velocity stream and embedding plots |
 | CellRank analysis | Fate probability and lineage analysis |
 | CellRank visualization | Visualize CellRank results |
 | DeepVelo analysis | Deep learning-based velocity estimation |
+| PyVIA analysis | Trajectory inference and pseudotime analysis with VIA |
 | UniTVelo analysis | Unified time-informed velocity |
 | noSpliceVelo analysis | Velocity without splicing information |
+| RegVelo analysis | RNA velocity constrained by a prior GRN (input: scVelo-processed h5ad + GRN) |
+| RegVelo perturbation | Run in silico TF knockouts with a trained RegVelo model and screen effects on cell fate |
 | Pseudotime gene expression | Gene expression along pseudotime |
 | Dynamo analysis | Differential geometry-based velocity analysis |
 | Dynamo visualization | Visualize Dynamo results |
@@ -172,7 +212,7 @@ streamlit run metis.py
 | TFvelo to Dynamo | Convert TFvelo results to Dynamo format |
 | VeloViz | Velocity-informed 2D embedding |
 
-### Cell Communication (6 apps)
+### Cell communication (6 apps)
 | Tool | Description |
 |------|-------------|
 | LIANA LR analysis | LIANA+ ligand-receptor interaction analysis |
@@ -182,6 +222,11 @@ streamlit run metis.py
 | CellChat permutation test | Statistical testing of CellChat comparisons |
 | CellChat R qs to python | Convert R CellChat results to Python format |
 
+### IGV (1 app)
+| Tool | Description |
+|------|-------------|
+| Genome Browser (IGV) | Browse server-side BAM/bigWig/BED files in a self-hosted IGV Web App |
+
 ### BAM / BED Operation (4 apps)
 | Tool | Description |
 |------|-------------|
@@ -190,25 +235,30 @@ streamlit run metis.py
 | BAM to bigWig/bedgraph | Convert BAM to bigWig or bedGraph format |
 | Bed to fasta | Extract sequences from BED coordinates |
 
-### Peak Calling (14 apps)
+### Peak Calling (7 apps)
 | Tool | Description |
 |------|-------------|
+| Peak Caller Suite | Integrated peak calling: run MACS3/SEACR/GoPeaks/Homer/Omnipeak together and compare results |
 | SEACR peak caller | CUT&RUN sparse enrichment peak calling |
 | GoPeaks / Summit | GoPeaks broad and narrow peak calling |
 | LanceOtron peak caller | Deep learning-based peak calling |
 | Macs3 peak caller | Model-based peak calling |
 | Homer peak caller | Homer findPeaks peak calling |
 | Omnipeak peak caller | Omnipeak consensus peak calling |
+
+### Peak QC / Filtering (8 apps)
+| Tool | Description |
+|------|-------------|
+| deepTools Heatmap/Profile | Visualize ChIP signal from BAM/bigWig and peak BED via computeMatrix → plotHeatmap/plotProfile |
+| BAM QC Dashboard | BAM file quality metrics dashboard |
+| IDR Analysis | Irreproducibility Discovery Rate analysis |
 | Blacklist filter | Remove peaks in blacklist regions |
-| Annotate/Filter peaks | Peak annotation and genomic feature filtering |
+| Annotate_Filter peaks | Peak annotation and genomic feature filtering |
 | Bed length/score filter | Filter peaks by length and score |
 | Bed peak merger | Merge overlapping peak regions |
 | Peak comparison | Compare peak sets between samples |
-| BAM QC Dashboard | BAM file quality metrics dashboard |
-| IDR Analysis | Irreproducibility Discovery Rate analysis |
-| TOBIAS Footprinting | Transcription factor footprinting |
 
-### Downstream Analysis (8 apps)
+### Downstream Analysis (15 apps)
 | Tool | Description |
 |------|-------------|
 | Peak counter for histogram/heatmap | Homer quantification for visualization |
@@ -218,12 +268,20 @@ streamlit run metis.py
 | Differential binding (with replicates) | Differential binding with biological replicates |
 | Homer Motif Analysis | De novo and known motif analysis |
 | STREME Motif Analysis | MEME Suite motif discovery |
+| Motif Re-annotation (Tomtom) | Match de novo motifs from HOMER/STREME against JASPAR/HOCOMOCO/CisBP with Tomtom, ranked by q-value |
+| ChIP-Atlas Enrichment (TF occupancy) | Overlap input peaks with public TF ChIP-seq experiments from ChIP-Atlas and rank bound TFs |
+| Motif → TF Inference Pipeline | Run HOMER → Tomtom → ChIP-Atlas occupancy → (optional) TOBIAS/expression in one integrated pipeline |
 | ChromHMM Chromatin State | Chromatin state segmentation |
+| TOBIAS Footprinting | Transcription factor footprinting |
+| chromVAR TF motif accessibility | Compute TF deviation z-scores for JASPAR motifs from an ATAC-seq peak × sample count matrix |
+| Super-Enhancer (ROSE2) | Identify super-enhancers with ROSE2 from H3K27ac/BRD4 peaks and BAM files |
+| GREAT (BED → enrichment) | cis-regulatory enrichment analysis for peak BED regions (rGREAT), fully local implementation |
 
 ## Required Packages
 
 ### Core Dependencies
 - **streamlit** - Web application framework
+- **PyYAML**, **streamlit-sortables**, **streamlit-tree-select** - Navigation config and UI widgets (drag-and-drop ordering, tree-select file/folder pickers)
 - **pandas**, **numpy** - Data manipulation and numerical computing
 - **matplotlib**, **seaborn**, **plotly** - Visualization
 - **scipy**, **scikit-learn** - Scientific computing and machine learning
@@ -236,6 +294,7 @@ streamlit run metis.py
 - **PyWGCNA** - Weighted Gene Co-expression Network Analysis
 - **liana** - Ligand-receptor analysis
 - **cellchat** - Cell communication analysis
+- **palantir**, **scvi-tools** - Diffusion-map trajectory analysis (Palantir) and deep generative batch integration (scVI/scANVI)
 
 ### R Integration
 - **rpy2** - R interface for Python
@@ -252,6 +311,12 @@ streamlit run metis.py
 - **compass** - Metabolic flux analysis
 - **celltypist** - Automated cell type annotation
 - **geneformer** - Transformer-based perturbation
+- **python-dotenv** - Loads `ANTHROPIC_API_KEY` and other settings from a local `.env` file
+- **anthropic** - Powers the optional in-app AI assistant (app navigation help and parameter advice); requires `ANTHROPIC_API_KEY`
+
+### External / non-pip dependencies
+- **MEME Suite (`tomtom` on PATH)** - Required by the Motif Re-annotation (Tomtom) page and the Motif → TF Inference Pipeline; install the MEME Suite separately and ensure `tomtom` is reachable on PATH.
+- **pyVIA** - The PyVIA analysis page runs pyVIA in its own dedicated conda environment (not the main app environment) due to dependency conflicts; see the pyVIA page for setup instructions.
 
 ## License
 

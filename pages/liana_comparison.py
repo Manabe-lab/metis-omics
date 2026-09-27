@@ -902,6 +902,14 @@ def get_file_identifier(file):
 
 uploaded_file = st.file_uploader("Upload a h5ad file", type=['h5ad'])
 
+if uploaded_file is None:
+	_server_h5ad = server_file_tree_browser(
+		label="Or select an h5ad from server (SCALA Personal Folders)",
+		root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+		key_prefix="lco_h5ad", multiple=False)
+	if _server_h5ad:
+		uploaded_file = ServerUploadedFile(_server_h5ad)
+
 if uploaded_file  is not None:
 	current_file_id = get_file_identifier(uploaded_file)
 
