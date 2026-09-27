@@ -206,43 +206,83 @@ with tab_merge:
                 adatas[label] = adata_i
                 st.write(f"  {f.name}: {adata_i.n_obs} cells, {adata_i.n_vars} genes")
 
+        # Auto-derive the "main part" of each filename by stripping the
+        # longest common prefix and suffix shared by all uploaded names.
+        # E.g., ['Seurat-all-for-CellChat.WT', 'Seurat-all-for-CellChat.KO']
+        #   → common prefix 'Seurat-all-for-CellChat.', main parts ['WT', 'KO'].
+        # If the prefix/suffix strip leaves an empty string, fall back to
+        # the original label.
+        from os.path import commonprefix
+        labels_list = list(adatas.keys())
+        common_pre = commonprefix(labels_list)
+        common_suf = commonprefix([s[::-1] for s in labels_list])[::-1]
+
+        def main_part(lbl: str) -> str:
+            stripped = lbl
+            if common_pre and stripped.startswith(common_pre):
+                stripped = stripped[len(common_pre):]
+            if common_suf and stripped.endswith(common_suf) and len(common_suf) < len(stripped):
+                stripped = stripped[:-len(common_suf)]
+            stripped = stripped.strip('._- ')
+            return stripped if stripped else lbl
+
+        suggested_labels = {lbl: main_part(lbl) for lbl in labels_list}
+
         # Options
         col_m1, col_m2 = st.columns(2)
-
         with col_m1:
             batch_col_name = st.text_input(
                 "Batch column name",
                 value="batch",
                 key='merge_batch_col',
             )
+        with col_m2:
             join_mode = st.selectbox(
                 "Gene join method",
                 ["inner (common genes only)", "outer (all genes)"],
                 key='merge_join',
             )
 
-        with col_m2:
-            # Allow editing batch labels
-            st.write("**Batch labels:**")
+        # Sample-name form — full width, immediately above "Run Merge"
+        st.write("**Sample names (auto-extracted from filenames, editable):**")
+        if common_pre or common_suf:
+            st.caption(
+                f"Common prefix: `{common_pre or '(none)'}` / "
+                f"Common suffix: `{common_suf or '(none)'}`"
+            )
+        with st.form(key='merge_sample_names_form'):
             batch_labels = {}
-            for label in adatas.keys():
+            for orig_label in labels_list:
                 new_label = st.text_input(
-                    f"{label}",
-                    value=label,
-                    key=f'merge_label_{label}',
+                    f"{orig_label}.h5ad",
+                    value=suggested_labels[orig_label],
+                    key=f'merge_label_{orig_label}',
+                    help=f"Batch label for this sample (default: filename difference `{suggested_labels[orig_label]}`)",
                 )
-                batch_labels[label] = new_label
+                batch_labels[orig_label] = new_label
+            names_committed = st.form_submit_button("Confirm sample names", type="secondary")
+        if names_committed:
+            st.success(f"Confirmed {len(batch_labels)} sample names")
 
         # Execute merge
         if st.button("Run Merge", type="primary", key="run_merge"):
             with st.spinner("Merging..."):
                 adata_list = []
                 keys = []
+                # Track original file name → batch label mapping so users can
+                # always trace each cell back to its source file even if they
+                # edited the batch label.
+                source_file_map = {}
                 for orig_label, adata_i in adatas.items():
                     new_label = batch_labels[orig_label]
-                    adata_i.obs[batch_col_name] = new_label
+                    # Original filename (with .h5ad) preserved separately
+                    source_filename = f"{orig_label}.h5ad"
+                    adata_i.obs['source_file'] = source_filename
+                    adata_i.obs['source_label'] = orig_label  # filename without .h5ad
+                    adata_i.obs[batch_col_name] = new_label    # user-editable batch label
                     adata_list.append(adata_i)
                     keys.append(new_label)
+                    source_file_map[new_label] = source_filename
 
                 join = "inner" if join_mode.startswith("inner") else "outer"
                 adata_merged = anndata.concat(
@@ -252,25 +292,23 @@ with tab_merge:
                     keys=keys,
                     index_unique='-',
                 )
-                # Make batch column categorical
-                adata_merged.obs[batch_col_name] = pd.Categorical(
-                    adata_merged.obs[batch_col_name]
-                )
+                # Make all source/batch columns categorical for efficient storage
+                for col in (batch_col_name, 'source_file', 'source_label'):
+                    if col in adata_merged.obs.columns:
+                        adata_merged.obs[col] = pd.Categorical(adata_merged.obs[col])
 
             st.session_state['merge_result'] = adata_merged
             share_adata(adata_merged, "merged", "Merge")
             st.success(f"Merge complete: {adata_merged.n_obs} cells, {adata_merged.n_vars} genes")
 
-            # Show stats
+            # Show stats with both source filename and editable batch label
             merge_stats = adata_merged.obs[batch_col_name].value_counts()
-            st.dataframe(
-                pd.DataFrame({
-                    'Batch': merge_stats.index,
-                    'Cells': merge_stats.values,
-                }),
-                use_container_width=True,
-                hide_index=True,
-            )
+            stats_df = pd.DataFrame({
+                'Batch': merge_stats.index,
+                'Cells': merge_stats.values,
+                'Source file': [source_file_map.get(b, '?') for b in merge_stats.index],
+            })
+            st.dataframe(stats_df, use_container_width=True, hide_index=True)
 
         # Download / Save
         if 'merge_result' in st.session_state:

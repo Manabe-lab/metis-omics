@@ -1,5 +1,5 @@
 """
-Edit Metadata in h5ad File
+Edit Metadata (h5ad / TSV / CSV)
 Metadata editing: add external data, copy columns, rename categories, combine columns, delete columns
 """
 
@@ -18,8 +18,12 @@ st.title("Edit Metadata")
 # --- Session state initialization ---
 if 'edit_adata' not in st.session_state:
     st.session_state['edit_adata'] = None
+if 'edit_meta_df' not in st.session_state:
+    st.session_state['edit_meta_df'] = None
 if 'edit_filename' not in st.session_state:
     st.session_state['edit_filename'] = None
+if 'edit_source_mode' not in st.session_state:
+    st.session_state['edit_source_mode'] = None
 
 
 def get_adata():
@@ -28,47 +32,122 @@ def get_adata():
 
 def set_adata(adata):
     st.session_state['edit_adata'] = adata
+    # In h5ad mode, meta_df is a live reference to adata.obs
+    if adata is not None:
+        st.session_state['edit_meta_df'] = adata.obs
 
+
+def get_meta_df():
+    return st.session_state.get('edit_meta_df')
+
+
+def set_meta_df(df):
+    """For TSV/CSV mode: update meta_df directly"""
+    st.session_state['edit_meta_df'] = df
+
+
+def sync_meta_df():
+    """Call after editing. Updates adata.obs in h5ad mode; no-op in TSV/CSV mode (live ref)."""
+    adata = get_adata()
+    if adata is not None:
+        adata.obs = st.session_state['edit_meta_df']
+        st.session_state['edit_adata'] = adata
+
+
+def _load_metadata_table(file_obj):
+    """Load a TSV/CSV file into a DataFrame (auto-detect the delimiter)"""
+    file_content = file_obj.read().decode('utf-8')
+    file_obj.seek(0)
+    first_line = file_content.split('\n')[0]
+    sep = '\t' if '\t' in first_line else ','
+    return pd.read_csv(file_obj, sep=sep, index_col=0)
+
+
+# --- Data source mode selector ---
+data_source_mode = st.radio(
+    "Data source",
+    ["h5ad file", "TSV/CSV file (metadata only)"],
+    horizontal=True,
+    key='data_source_mode_radio',
+    help="h5ad: edit the full AnnData object. TSV/CSV: edit only the metadata table (no genes/expression).",
+)
+
+# Clear state when the mode changes
+if st.session_state['edit_source_mode'] != data_source_mode:
+    st.session_state['edit_adata'] = None
+    st.session_state['edit_meta_df'] = None
+    st.session_state['edit_filename'] = None
+    st.session_state['edit_source_mode'] = data_source_mode
+    if 'h5ad_download_data' in st.session_state:
+        del st.session_state['h5ad_download_data']
 
 # --- File upload ---
-uploaded_file = st.file_uploader("Upload h5ad file", type=['h5ad'], key='edit_meta_upload')
+if data_source_mode == "h5ad file":
+    uploaded_file = st.file_uploader(
+        "Upload h5ad file", type=['h5ad'], key='edit_meta_upload')
 
-if uploaded_file is None:
-    _server_h5ad = server_file_tree_browser(
-        label="Or select an h5ad from the server (SCALA Personal Folders)",
-        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
-        key_prefix="em_h5ad", multiple=False)
-    if _server_h5ad:
-        uploaded_file = ServerUploadedFile(_server_h5ad)
+    if uploaded_file is None:
+        _server_h5ad = server_file_tree_browser(
+            label="Or select an h5ad from the server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="em_h5ad", multiple=False)
+        if _server_h5ad:
+            uploaded_file = ServerUploadedFile(_server_h5ad)
 
-if uploaded_file is not None:
-    # Load only if new file or not yet loaded
-    if (st.session_state['edit_filename'] != uploaded_file.name
-            or get_adata() is None):
-        with st.spinner("Loading h5ad file..."):
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.h5ad') as tmp:
-                tmp.write(uploaded_file.getvalue())
-                tmp_path = tmp.name
-            try:
-                adata = sc.read_h5ad(tmp_path)
-            finally:
-                os.unlink(tmp_path)
-            set_adata(adata)
-            st.session_state['edit_filename'] = uploaded_file.name
+    if uploaded_file is not None:
+        if (st.session_state['edit_filename'] != uploaded_file.name
+                or get_adata() is None):
+            with st.spinner("Loading h5ad file..."):
+                with tempfile.NamedTemporaryFile(delete=False, suffix='.h5ad') as tmp:
+                    tmp.write(uploaded_file.getvalue())
+                    tmp_path = tmp.name
+                try:
+                    adata = sc.read_h5ad(tmp_path)
+                finally:
+                    os.unlink(tmp_path)
+                set_adata(adata)
+                st.session_state['edit_filename'] = uploaded_file.name
+else:
+    uploaded_file = st.file_uploader(
+        "Upload TSV/CSV file (1st column is the cell barcode/index)",
+        type=['tsv', 'csv', 'txt'],
+        key='edit_meta_table_upload',
+    )
+
+    if uploaded_file is not None:
+        if (st.session_state['edit_filename'] != uploaded_file.name
+                or get_meta_df() is None):
+            with st.spinner("Loading metadata table..."):
+                try:
+                    df = _load_metadata_table(uploaded_file)
+                    set_meta_df(df)
+                    st.session_state['edit_filename'] = uploaded_file.name
+                except Exception as e:
+                    st.error(f"Error loading file: {e}")
 
 adata = get_adata()
+meta_df = get_meta_df()
 
-if adata is None:
-    st.info("Please upload an h5ad file.")
+if meta_df is None:
+    if data_source_mode == "h5ad file":
+        st.info("Please upload an h5ad file.")
+    else:
+        st.info("Please upload a TSV/CSV file.")
     st.stop()
 
-st.success(f"Loaded: {adata.n_obs} cells, {adata.n_vars} genes, "
-           f"{len(adata.obs.columns)} metadata columns")
+n_cells = len(meta_df)
+n_cols = len(meta_df.columns)
+if adata is not None:
+    st.success(f"Loaded: {adata.n_obs} cells, {adata.n_vars} genes, "
+               f"{n_cols} metadata columns")
+else:
+    st.success(f"Loaded: {n_cells} cells, {n_cols} metadata columns "
+               f"(TSV/CSV mode — genes/expression not included)")
 
 # --- Current metadata overview ---
 with st.expander("Current metadata", expanded=True):
-    st.dataframe(adata.obs.head(20), use_container_width=True)
-    st.caption(f"Showing: first 20 rows / total {adata.n_obs} cells, {len(adata.obs.columns)} columns")
+    st.dataframe(meta_df.head(20), use_container_width=True)
+    st.caption(f"Showing: first 20 rows / total {n_cells} cells, {n_cols} columns")
 
 st.divider()
 
@@ -201,7 +280,7 @@ with tab_add:
                     "Delimiter (suffix, source)", value="-", key='add_meta_suf_delim')
 
         # Apply preprocessing
-        main_index_processed = adata.obs.index.copy()
+        main_index_processed = meta_df.index.copy()
         meta_index_processed = metadata_df.index.copy()
 
         if remove_main_prefix:
@@ -230,11 +309,11 @@ with tab_add:
             ])
 
         # Preview processed barcodes
-        with st.expander("Processed barcodes (first 5)", expanded=False):
+        with st.expander("Preprocessed barcodes (first 5)", expanded=False):
             pc1, pc2 = st.columns(2)
             with pc1:
-                st.write("**Main h5ad**")
-                st.write("Original:", adata.obs.index[:5].tolist())
+                st.write("**Main**")
+                st.write("Original:", meta_df.index[:5].tolist())
                 if remove_main_prefix or remove_main_suffix:
                     st.write("Processed:", main_index_processed[:5].tolist())
             with pc2:
@@ -245,10 +324,10 @@ with tab_add:
 
         # --- Column selection and merge ---
         common_cells = list(set(main_index_processed) & set(meta_index_processed))
-        st.info(f"Matching cells: {len(common_cells)} / {adata.n_obs}")
+        st.info(f"Matching cells: {len(common_cells)} / {n_cells}")
 
         if len(common_cells) == 0:
-            st.error("No matching cell barcodes. Please check preprocessing options.")
+            st.error("No matching cell barcodes. Please check the preprocessing options.")
         else:
             available_columns = metadata_df.columns.tolist()
             selected_columns = st.multiselect(
@@ -260,15 +339,15 @@ with tab_add:
 
             if selected_columns:
                 # Check conflicts
-                existing_columns = adata.obs.columns.tolist()
+                existing_columns = meta_df.columns.tolist()
                 conflicts = [c for c in selected_columns if c in existing_columns]
 
                 overwrite_mode = None
                 if conflicts:
-                    st.warning(f"Conflicts with existing columns: {conflicts}")
+                    st.warning(f"Overlaps with existing columns: {conflicts}")
                     overwrite_mode = st.radio(
                         "How to handle conflicting columns",
-                        ["Overwrite", "Skip", "Add suffix _new"],
+                        ["Overwrite", "Skip", "Append suffix _new"],
                         key='add_meta_conflict',
                     )
 
@@ -282,26 +361,26 @@ with tab_add:
                     metadata_df_proc.index = meta_index_processed
 
                     temp_main = pd.DataFrame(index=main_index_processed)
-                    temp_main['_original_index'] = adata.obs.index
+                    temp_main['_original_index'] = meta_df.index
 
                     n_added = 0
                     for col in selected_columns:
                         if overwrite_mode == "Skip" and col in conflicts:
                             continue
-                        elif overwrite_mode == "Add suffix _new" and col in conflicts:
+                        elif overwrite_mode == "Append suffix _new" and col in conflicts:
                             new_col = f"{col}_new"
                             temp_main[new_col] = metadata_df_proc[col]
                             reindexed = temp_main.set_index('_original_index')
-                            adata.obs[new_col] = reindexed[new_col]
+                            meta_df[new_col] = reindexed[new_col]
                             n_added += 1
                         else:
                             temp_main[col] = metadata_df_proc[col]
                             reindexed = temp_main.set_index('_original_index')
-                            adata.obs[col] = reindexed[col]
+                            meta_df[col] = reindexed[col]
                             n_added += 1
 
-                    set_adata(adata)
-                    st.success(f"Added {n_added} columns.")
+                    sync_meta_df()
+                    st.success(f"Added {n_added} column(s).")
                     st.rerun()
 
 # ============================================================
@@ -309,12 +388,12 @@ with tab_add:
 # ============================================================
 with tab_copy:
     st.subheader("Copy Column")
-    st.caption("Copy an existing metadata column with a new name.")
+    st.caption("Copy an existing metadata column under a new name.")
 
     with st.form("copy_column_form"):
         source_col = st.selectbox(
             "Source column",
-            options=adata.obs.columns.tolist(),
+            options=meta_df.columns.tolist(),
             key='copy_source',
         )
         new_col_name = st.text_input(
@@ -327,12 +406,12 @@ with tab_copy:
     if submitted:
         if not new_col_name:
             st.error("Please enter a new column name.")
-        elif new_col_name in adata.obs.columns:
-            st.error(f"Column '{new_col_name}' already exists. Please specify a different name.")
+        elif new_col_name in meta_df.columns:
+            st.error(f"Column '{new_col_name}' already exists. Please choose a different name.")
         else:
-            adata.obs[new_col_name] = adata.obs[source_col].copy()
-            set_adata(adata)
-            st.success(f"Copied '{source_col}' to '{new_col_name}'.")
+            meta_df[new_col_name] = meta_df[source_col].copy()
+            sync_meta_df()
+            st.success(f"Copied '{source_col}' → '{new_col_name}'.")
             st.rerun()
 
 # ============================================================
@@ -340,16 +419,16 @@ with tab_copy:
 # ============================================================
 with tab_rename:
     st.subheader("Rename Categories")
-    st.caption("Batch edit category names in a column using a table. Compatible with SCALA's Rename feature.")
+    st.caption("Bulk-edit category names within a column using a table. Supports SCALA's Rename feature.")
 
     target_col = st.selectbox(
         "Select column to edit",
-        options=adata.obs.columns.tolist(),
+        options=meta_df.columns.tolist(),
         key='rename_target',
     )
 
     if target_col:
-        col_data = adata.obs[target_col]
+        col_data = meta_df[target_col]
 
         # Get unique values
         if hasattr(col_data, 'cat') and col_data.cat.categories is not None:
@@ -381,7 +460,7 @@ with tab_rename:
                 rename_df = pd.concat([rename_df, nan_row], ignore_index=True)
 
             with st.form("rename_form"):
-                st.caption("Edit the 'new_name' column, then click the Commit button.")
+                st.caption("Edit the 'new_name' column, then click Commit.")
                 edited_df = st.data_editor(
                     rename_df,
                     disabled=['original', 'count'],
@@ -409,7 +488,7 @@ with tab_rename:
                         changed += 1
 
                 if changed == 0:
-                    st.info("No changes were made.")
+                    st.info("No changes.")
                 else:
                     # Apply rename
                     if hasattr(col_data, 'cat'):
@@ -417,27 +496,27 @@ with tab_rename:
                         new_categories = [rename_map.get(c, c) for c in col_data.cat.categories]
                         # Check for duplicates after rename
                         if len(set(new_categories)) != len(new_categories):
-                            st.error("Category names would be duplicated after renaming. Please specify different names.")
+                            st.error("Renaming would create duplicate category names. Please use different names.")
                         else:
-                            adata.obs[target_col] = col_data.cat.rename_categories(
+                            meta_df[target_col] = col_data.cat.rename_categories(
                                 rename_map
                             )
                             if nan_new_name is not None:
-                                adata.obs[target_col] = adata.obs[target_col].fillna(nan_new_name)
+                                meta_df[target_col] = meta_df[target_col].fillna(nan_new_name)
                                 # Add new category if needed
-                                if nan_new_name not in adata.obs[target_col].cat.categories:
-                                    adata.obs[target_col] = adata.obs[target_col].cat.add_categories(nan_new_name)
-                                adata.obs[target_col] = adata.obs[target_col].fillna(nan_new_name)
-                            set_adata(adata)
-                            st.success(f"Renamed {changed} categories.")
+                                if nan_new_name not in meta_df[target_col].cat.categories:
+                                    meta_df[target_col] = meta_df[target_col].cat.add_categories(nan_new_name)
+                                meta_df[target_col] = meta_df[target_col].fillna(nan_new_name)
+                            sync_meta_df()
+                            st.success(f"Renamed {changed} category value(s).")
                             st.rerun()
                     else:
                         # Non-categorical column
-                        adata.obs[target_col] = col_data.replace(rename_map)
+                        meta_df[target_col] = col_data.replace(rename_map)
                         if nan_new_name is not None:
-                            adata.obs[target_col] = adata.obs[target_col].fillna(nan_new_name)
-                        set_adata(adata)
-                        st.success(f"Changed {changed} values.")
+                            meta_df[target_col] = meta_df[target_col].fillna(nan_new_name)
+                        sync_meta_df()
+                        st.success(f"Changed {changed} value(s).")
                         st.rerun()
 
 # ============================================================
@@ -445,10 +524,10 @@ with tab_rename:
 # ============================================================
 with tab_combine:
     st.subheader("Combine Columns")
-    st.caption("Create a new column by combining values from two columns.")
+    st.caption("Combine the values of two columns into a new column.")
 
     with st.form("combine_columns_form"):
-        col_options = adata.obs.columns.tolist()
+        col_options = meta_df.columns.tolist()
 
         col1_combine = st.selectbox(
             "Column 1",
@@ -476,22 +555,22 @@ with tab_combine:
     if submitted_combine:
         if not combined_name:
             st.error("Please enter a new column name.")
-        elif combined_name in adata.obs.columns:
+        elif combined_name in meta_df.columns:
             st.error(f"Column '{combined_name}' already exists.")
         elif col1_combine == col2_combine:
-            st.error("Please select different columns.")
+            st.error("Please select two different columns.")
         else:
-            adata.obs[combined_name] = (
-                adata.obs[col1_combine].astype(str)
+            meta_df[combined_name] = (
+                meta_df[col1_combine].astype(str)
                 + separator
-                + adata.obs[col2_combine].astype(str)
+                + meta_df[col2_combine].astype(str)
             )
-            set_adata(adata)
-            st.success(f"Created '{combined_name}' from '{col1_combine}' + '{col2_combine}'.")
+            sync_meta_df()
+            st.success(f"Created '{col1_combine}' + '{col2_combine}' → '{combined_name}'.")
 
             # Show preview
             preview_cols = [col1_combine, col2_combine, combined_name]
-            st.dataframe(adata.obs[preview_cols].head(10), use_container_width=True)
+            st.dataframe(meta_df[preview_cols].head(10), use_container_width=True)
             st.rerun()
 
 # ============================================================
@@ -499,12 +578,12 @@ with tab_combine:
 # ============================================================
 with tab_delete:
     st.subheader("Delete Columns")
-    st.caption("Delete unwanted metadata columns.")
+    st.caption("Delete metadata columns that are no longer needed.")
 
     with st.form("delete_columns_form"):
         cols_to_delete = st.multiselect(
             "Select columns to delete",
-            options=adata.obs.columns.tolist(),
+            options=meta_df.columns.tolist(),
             key='delete_cols',
         )
         submitted_delete = st.form_submit_button("Delete", type="primary")
@@ -513,9 +592,9 @@ with tab_delete:
         if not cols_to_delete:
             st.warning("Please select columns to delete.")
         else:
-            adata.obs.drop(columns=cols_to_delete, inplace=True)
-            set_adata(adata)
-            st.success(f"Deleted {len(cols_to_delete)} columns: {cols_to_delete}")
+            meta_df.drop(columns=cols_to_delete, inplace=True)
+            sync_meta_df()
+            st.success(f"Deleted {len(cols_to_delete)} column(s): {cols_to_delete}")
             st.rerun()
 
 # ============================================================
@@ -524,43 +603,56 @@ with tab_delete:
 st.divider()
 st.subheader("Download")
 
-col_dl1, col_dl2 = st.columns(2)
+col_dl1, col_dl2, col_dl3 = st.columns(3)
 
 with col_dl1:
-    # Download h5ad
-    if st.button("Prepare h5ad file", type="primary"):
-        with st.spinner("Saving h5ad..."):
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.h5ad') as tmp:
-                adata.write_h5ad(tmp.name)
-                tmp_path = tmp.name
-            with open(tmp_path, 'rb') as f:
-                h5ad_bytes = f.read()
-            os.unlink(tmp_path)
-            st.session_state['h5ad_download_data'] = h5ad_bytes
+    # h5ad download (h5ad mode only)
+    if adata is not None:
+        if st.button("Prepare h5ad file", type="primary"):
+            with st.spinner("Saving h5ad..."):
+                with tempfile.NamedTemporaryFile(delete=False, suffix='.h5ad') as tmp:
+                    adata.write_h5ad(tmp.name)
+                    tmp_path = tmp.name
+                with open(tmp_path, 'rb') as f:
+                    h5ad_bytes = f.read()
+                os.unlink(tmp_path)
+                st.session_state['h5ad_download_data'] = h5ad_bytes
 
-    if 'h5ad_download_data' in st.session_state:
-        orig_name = st.session_state.get('edit_filename', 'output.h5ad')
-        out_name = orig_name.replace('.h5ad', '.edited.h5ad') if orig_name.endswith('.h5ad') else f"{orig_name}.edited.h5ad"
-        st.download_button(
-            label="Download h5ad",
-            data=st.session_state['h5ad_download_data'],
-            file_name=out_name,
-            mime="application/octet-stream",
-        )
-        server_save_file(
-            default_name=out_name,
-            key_prefix="em_save",
-            write_fn=lambda p: open(p, "wb").write(
-                st.session_state['h5ad_download_data']),
-            last_dir_key="last_scrna_save",
-        )
+        if 'h5ad_download_data' in st.session_state:
+            orig_name = st.session_state.get('edit_filename', 'output.h5ad')
+            out_name = orig_name.replace('.h5ad', '.edited.h5ad') if orig_name.endswith('.h5ad') else f"{orig_name}.edited.h5ad"
+            st.download_button(
+                label="Download h5ad",
+                data=st.session_state['h5ad_download_data'],
+                file_name=out_name,
+                mime="application/octet-stream",
+            )
+            server_save_file(
+                default_name=out_name,
+                key_prefix="em_save",
+                write_fn=lambda p: open(p, "wb").write(
+                    st.session_state['h5ad_download_data']),
+                last_dir_key="last_scrna_save",
+            )
+    else:
+        st.caption("h5ad output is only available in h5ad mode")
 
 with col_dl2:
-    # Download metadata as TSV
-    tsv_data = adata.obs.to_csv(sep='\t')
+    orig_name = st.session_state.get('edit_filename', 'metadata')
+    base_name = os.path.splitext(orig_name)[0]
+    tsv_data = meta_df.to_csv(sep='\t')
     st.download_button(
         label="Download metadata (TSV)",
         data=tsv_data,
-        file_name="metadata.tsv",
+        file_name=f"{base_name}.edited.tsv",
         mime="text/tab-separated-values",
+    )
+
+with col_dl3:
+    csv_data = meta_df.to_csv(sep=',')
+    st.download_button(
+        label="Download metadata (CSV)",
+        data=csv_data,
+        file_name=f"{base_name}.edited.csv",
+        mime="text/csv",
     )

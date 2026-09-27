@@ -35,9 +35,6 @@ EXTRA = {
     "macs3 peak caller": "Runs MACS3 callpeak / HMMRATAC (ATAC-seq) peak calling in the background",
     "homer peak caller": "Runs Homer findPeaks peak detection from a tag directory in the background",
     "omnipeak peak caller": "Omnipeak, a general-purpose HMM-based peak caller (supports narrow/mixed/broad marks)",
-    "merge excel files": "Merges multiple personal-evaluation Excel files (a specific in-house report form) into a single table",
-    "remove duplicates": "Removes duplicates from a pasted list and shows the unique list plus duplicate items and their counts",
-    "split data file on key in another file": "Splits a data file by a key from another file (e.g. cluster assignments) and downloads the result as a ZIP",
     "venn_upset plot": "Venn diagrams and UpSet plots",
     "annotate_filter peaks": "Annotates peak/BED files and filters them based on that annotation",
 }

@@ -20,8 +20,11 @@ import zipfile
 import io
 import hashlib
 import pickle
+import shutil
 from pathlib import Path
-from helper_func import clear_old_directories, clear_old_files, check_species_index
+from helper_func import (clear_old_directories, clear_old_files, check_species_index,
+                         server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT)
+import ortho_convert
 
 st.set_page_config(page_title="Geneformer Analysis", page_icon="🧬", layout="wide")
 
@@ -141,6 +144,190 @@ def resolve_gene_names(gene_list, species="human"):
         unresolved.append(gene)
 
     return resolved, unresolved, symbol_to_ensembl, ensembl_to_symbol
+
+
+# ========================================
+# Cross-species: use HUMAN Geneformer on MOUSE data via 1:1 orthologs
+# ========================================
+@st.cache_resource(show_spinner=False)
+def get_human_token_ensembl_ids():
+    """Return the set of Ensembl IDs in the human Geneformer token vocabulary (V2/104M).
+
+    Genes must exist in this set to be tokenizable by the human model.
+    """
+    token_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                              "geneformer_models/Geneformer/geneformer/token_dictionary_gc104M.pkl")
+    if os.path.exists(token_path):
+        with open(token_path, "rb") as f:
+            token_dict = pickle.load(f)
+        return {k for k in token_dict if isinstance(k, str) and k.startswith("ENSG")}
+    return set()
+
+
+@st.cache_data(show_spinner=False)
+def get_ortholog_methods():
+    """Available mouse<->human conversion methods (only those with backing files)."""
+    try:
+        return ortho_convert.available_methods()
+    except Exception:
+        return []
+
+
+def _mouse_var_to_symbols(adata):
+    """Return mouse gene symbols for adata.var_names.
+
+    Handles both symbol input and ENSMUSG input (reverse-mapped via the mouse
+    gene-symbol dictionary).
+    """
+    var_names = [str(g) for g in adata.var_names]
+    n_ensmusg = sum(1 for g in var_names if g.startswith("ENSMUSG"))
+    if n_ensmusg > 0.5 * len(var_names):
+        # Reverse mouse symbol->ENSMUSG dict to get ENSMUSG->symbol
+        mouse_name_dict, _ = get_gene_name_to_ensembl_dict("mouse")
+        ensmusg_to_symbol = {}
+        for sym, ens in mouse_name_dict.items():
+            ensmusg_to_symbol.setdefault(ens, sym)
+        # strip version suffix if present (ENSMUSG...\.\d+)
+        return [ensmusg_to_symbol.get(g.split(".")[0], None) for g in var_names]
+    return var_names
+
+
+def convert_mouse_adata_to_human_orthologs(adata, method):
+    """Convert a mouse AnnData to the human Geneformer gene space via 1:1 orthologs.
+
+    Chain: mouse symbol / ENSMUSG -> human symbol (`method`) -> human Ensembl ID
+    that exists in the human token vocabulary. Genes without a resolvable ortholog
+    are dropped; if several mouse genes collapse onto one human Ensembl ID their
+    raw counts are summed (Geneformer's intended collapsing behaviour).
+
+    Returns (converted_adata_or_None, stats_dict).
+    """
+    import scipy.sparse as sp
+    import anndata as ad
+
+    human_name_dict, human_ci = get_gene_name_to_ensembl_dict("human")
+    token_ensgs = get_human_token_ensembl_ids()
+
+    n_total = adata.n_vars
+    mouse_symbols = _mouse_var_to_symbols(adata)
+
+    m2h = ortho_convert.load_mouse2human_map(method)
+    m2h_ci = {k.lower(): v for k, v in m2h.items()}
+
+    ensg_list = []
+    n_mouse2human = 0
+    for ms in mouse_symbols:
+        if not ms:
+            ensg_list.append(None)
+            continue
+        hs = m2h.get(ms) or m2h_ci.get(str(ms).lower())
+        if not hs:
+            ensg_list.append(None)
+            continue
+        n_mouse2human += 1
+        ensg = human_name_dict.get(hs) or human_ci.get(str(hs).lower())
+        if ensg and ensg in token_ensgs:
+            ensg_list.append(ensg)
+        else:
+            ensg_list.append(None)
+
+    keep_idx = [i for i, e in enumerate(ensg_list) if e]
+    n_in_vocab = len(keep_idx)
+
+    stats = {
+        "n_total": n_total,
+        "n_mouse2human": n_mouse2human,
+        "n_in_vocab": n_in_vocab,
+        "n_unique": 0,
+        "coverage": (n_in_vocab / n_total) if n_total else 0.0,
+        "method": method,
+    }
+
+    if not keep_idx:
+        return None, stats
+
+    sub = adata[:, keep_idx].copy()
+    kept_ensg = np.array([ensg_list[i] for i in keep_idx])
+
+    # Collapse duplicate Ensembl IDs by summing their count columns
+    uniq = pd.unique(kept_ensg)
+    stats["n_unique"] = len(uniq)
+    if len(uniq) < len(kept_ensg):
+        uniq_index = pd.Index(uniq)
+        col_map = uniq_index.get_indexer(kept_ensg)
+        grouping = sp.csr_matrix(
+            (np.ones(len(col_map)), (np.arange(len(col_map)), col_map)),
+            shape=(len(col_map), len(uniq)),
+        )
+        X = sub.X
+        if not sp.issparse(X):
+            X = sp.csr_matrix(X)
+        new_X = (X @ grouping).tocsr()
+        new_var = pd.DataFrame(index=uniq.astype(str))
+        new_var["ensembl_id"] = uniq
+        collapsed = ad.AnnData(X=new_X, obs=sub.obs.copy(), var=new_var)
+        sub = collapsed
+    else:
+        sub.var["ensembl_id"] = kept_ensg
+        sub.var_names = kept_ensg
+
+    return sub, stats
+
+
+def resolve_gene_names_ortholog(gene_list, method):
+    """Resolve user-typed genes to human Ensembl IDs for ortholog mode.
+
+    Accepts mouse symbols (primary), human symbols, or Ensembl IDs.
+    Returns the same 4-tuple shape as `resolve_gene_names`. The reverse map
+    (`ensembl_to_symbol`) keeps the ORIGINAL user-typed name for display.
+    """
+    human_name_dict, human_ci = get_gene_name_to_ensembl_dict("human")
+    m2h = ortho_convert.load_mouse2human_map(method)
+    m2h_ci = {k.lower(): v for k, v in m2h.items()}
+
+    resolved, unresolved = [], []
+    symbol_to_ensembl, ensembl_to_symbol = {}, {}
+
+    for gene in gene_list:
+        gene = gene.strip()
+        if not gene:
+            continue
+        if gene.startswith("ENSG"):
+            resolved.append(gene)
+            symbol_to_ensembl[gene] = gene
+            ensembl_to_symbol[gene] = gene
+            continue
+
+        # mouse symbol -> human symbol, or accept an already-human symbol
+        human_sym = m2h.get(gene) or m2h_ci.get(gene.lower())
+        if not human_sym and (gene in human_name_dict or gene.lower() in human_ci):
+            human_sym = gene
+
+        if human_sym:
+            ensg = human_name_dict.get(human_sym) or human_ci.get(str(human_sym).lower())
+            if ensg:
+                resolved.append(ensg)
+                symbol_to_ensembl[gene] = ensg
+                ensembl_to_symbol[ensg] = gene  # display original (mouse) name
+                continue
+        unresolved.append(gene)
+
+    return resolved, unresolved, symbol_to_ensembl, ensembl_to_symbol
+
+
+def resolve_gene_names_auto(gene_list, species="human"):
+    """Resolve gene names to Ensembl IDs, honouring active ortholog mode.
+
+    When the prepared data was converted from mouse to the human model via
+    orthologs, user-typed genes (mouse symbols) are resolved through the same
+    conversion into the human Ensembl-ID space. Otherwise falls back to the
+    standard species-specific resolution.
+    """
+    if st.session_state.get("geneformer_prep_ortholog_active"):
+        method = st.session_state.get("geneformer_prep_ortholog_method")
+        if method:
+            return resolve_gene_names_ortholog(gene_list, method)
+    return resolve_gene_names(gene_list, species)
 
 
 def get_file_hash(file_path: str) -> str:
@@ -560,6 +747,14 @@ else:
     device = "cuda"
     st.info(f"🖥️ Using {selected_gpu}")
 
+# GPU ID passed to the background job (geneformer_worker.py); None when running on CPU
+if device == "cpu":
+    GENEFORMER_JOB_GPU_ID = None
+elif len(available_gpus) == 1:
+    GENEFORMER_JOB_GPU_ID = str(CUDA_DEVICE_ID)
+else:
+    GENEFORMER_JOB_GPU_ID = selected_ids
+
 # Initialize session state
 if "geneformer_temp_dir" not in st.session_state:
     geneformer_temp_dir = os.path.join("temp", f"geneformer_{round(time.time())}")
@@ -585,6 +780,433 @@ if "geneformer_data_prepared" not in st.session_state:
     st.session_state.geneformer_data_prepared = False
 
 # ========================================
+# Background job infrastructure
+# Heavy processing (Fine-tuning / ISP / State Transition) runs in the
+# background via geneformer_worker.py. config.json / status.json live in
+# job_dir; progress is checked in the Job Monitor, and results are loaded
+# once the job is done.
+# ========================================
+import json
+import subprocess
+from datetime import datetime
+
+_STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "geneformer_jobs")
+WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "geneformer_worker.py")
+PYTHON_PATH = os.path.join(os.path.expanduser("~"), "anaconda3", "envs",
+                           "shiny", "bin", "python3")
+os.makedirs(JOBS_DIR, exist_ok=True)
+
+GF_TASK_LABELS = {
+    "finetune": "Fine-tuning",
+    "isp": "In Silico Perturbation",
+    "state_transition": "State Transition",
+}
+
+
+def submit_geneformer_job(task, config):
+    """Write config/status and launch geneformer_worker.py in the background."""
+    job_id = f"{task}_{int(time.time())}"
+    job_dir = os.path.join(JOBS_DIR, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+    config = dict(config)
+    config["task"] = task
+    config["job_id"] = job_id
+    config["gpu_id"] = GENEFORMER_JOB_GPU_ID  # set into CUDA_VISIBLE_DEVICES on the worker side
+    config["created_at"] = datetime.now().isoformat(timespec="seconds")
+    with open(os.path.join(job_dir, "config.json"), "w") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+    with open(os.path.join(job_dir, "status.json"), "w") as f:
+        json.dump({"status": "queued", "step": "Waiting to start",
+                   "progress_pct": 0, "started_at": None,
+                   "finished_at": None, "error": None},
+                  f, indent=2, ensure_ascii=False)
+    log_file = open(os.path.join(job_dir, "nohup.out"), "w")
+    subprocess.Popen(
+        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        stdout=log_file, stderr=subprocess.STDOUT,
+        start_new_session=True,
+        env=dict(os.environ),
+    )
+    return job_id, job_dir
+
+
+def _gf_load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _gf_job_summary(c):
+    """One-line summary for the Job Monitor."""
+    task = c.get("task")
+    if task == "finetune":
+        label = c.get("label_column") or ",".join(c.get("task_columns") or [])
+        return (f"{c.get('species_model', '?')} / {c.get('classifier_type', 'cell')} / "
+                f"{c.get('training_mode', 'single')} / label={label}")
+    if task == "isp":
+        genes = c.get("genes") or []
+        return (f"{c.get('species_model', '?')} / {c.get('perturb_type', '?')} / "
+                f"{len(genes)} genes")
+    if task == "state_transition":
+        gl = c.get("gene_list")
+        n = "all" if gl == "all" else len(gl or [])
+        return (f"{c.get('species_model', '?')} / {c.get('perturb_type', '?')} / "
+                f"{c.get('start_state', '?')} → {c.get('goal_state', '?')} / {n} genes")
+    return ""
+
+
+def render_geneformer_job_monitor(task, key_prefix, on_load=None,
+                                  load_label="📥 Load results"):
+    """Job Monitor for a given task type (with a 10-second auto-refresh option)."""
+    st.subheader(f"🗂️ Job Monitor — {GF_TASK_LABELS.get(task, task)}")
+    col_a, col_b = st.columns([2, 6])
+    with col_a:
+        auto = st.checkbox("Auto-refresh (10s)", value=False,
+                           key=f"{key_prefix}_auto_refresh")
+    with col_b:
+        if st.button("🔄 Refresh", key=f"{key_prefix}_refresh"):
+            st.rerun()
+
+    @st.fragment(run_every=10 if auto else None)
+    def _monitor():
+        jobs = []
+        if os.path.isdir(JOBS_DIR):
+            for name in sorted(os.listdir(JOBS_DIR), reverse=True):
+                jd = os.path.join(JOBS_DIR, name)
+                if not os.path.isdir(jd):
+                    continue
+                c = _gf_load_json(os.path.join(jd, "config.json"), {})
+                if c.get("task") != task:
+                    continue
+                s = _gf_load_json(os.path.join(jd, "status.json"),
+                                  {"status": "unknown", "step": "",
+                                   "progress_pct": 0})
+                jobs.append((name, jd, s, c))
+        if not jobs:
+            st.info(f"No {GF_TASK_LABELS.get(task, task)} jobs found.")
+            return
+        _colors = {"queued": "gray", "processing": "orange",
+                   "done": "green", "error": "red"}
+        for name, jd, s, c in jobs:
+            status_str = s.get("status", "unknown")
+            col_id, col_st, col_info = st.columns([3, 2, 4])
+            with col_id:
+                st.markdown(f"**Job {name}**")
+            with col_st:
+                st.markdown(
+                    f":{_colors.get(status_str, 'gray')}[{status_str.upper()}]")
+            with col_info:
+                st.markdown(_gf_job_summary(c))
+            st.progress(min(s.get("progress_pct", 0) or 0, 100) / 100,
+                        text=s.get("step", ""))
+            with st.expander("Details"):
+                st.markdown(f"**Created:** {c.get('created_at', '?')}  \n"
+                            f"**Started:** {s.get('started_at', '-')}  \n"
+                            f"**Finished:** {s.get('finished_at', '-')}")
+                if s.get("error"):
+                    st.error(s["error"])
+                if s.get("stats_error"):
+                    st.warning(f"Only the statistics step failed: {s['stats_error']}")
+                if status_str == "done" and on_load is not None:
+                    if st.button(load_label, key=f"{key_prefix}_load_{name}",
+                                 type="primary"):
+                        try:
+                            on_load(jd, s, c)
+                            st.rerun(scope="app")
+                        except Exception as e:
+                            st.error(f"Failed to load results: {e}")
+                log_path = os.path.join(jd, "nohup.out")
+                if os.path.exists(log_path) and \
+                        st.button("📜 Show log tail", key=f"{key_prefix}_log_{name}"):
+                    with open(log_path, errors="replace") as f:
+                        log_lines = f.readlines()
+                    st.code("".join(log_lines[-60:]), language="text")
+
+    _monitor()
+
+
+def load_finetune_job_results(job_dir, s, c):
+    """Restore a fine-tuning job's results into session_state (rendered by the existing results-display code)."""
+    model_dir = s.get("output_model_dir")
+    if not model_dir or not os.path.isdir(model_dir):
+        raise FileNotFoundError(f"Model directory not found: {model_dir}")
+    st.session_state.geneformer_finetuned_model_dir = model_dir
+    st.session_state.geneformer_finetune_complete = True
+    st.session_state.geneformer_finetune_n_classes = c.get("n_classes", 2)
+    st.session_state.geneformer_finetune_label_col = c.get("label_column")
+    st.session_state.geneformer_finetune_classifier_type = c.get(
+        "classifier_type", "cell")
+    id_class_dict = s.get("id_class_dict")
+    if id_class_dict and os.path.exists(id_class_dict):
+        st.session_state.geneformer_finetune_id_class_dict_path = id_class_dict
+    result = _gf_load_json(os.path.join(job_dir, "result.json"), {})
+    st.session_state.geneformer_finetune_job_metrics = {
+        "metrics": result.get("metrics"), "config": c}
+    # Invalidate the cached file listing / ZIP (to reflect the new model)
+    for k in ["geneformer_finetune_file_info", "geneformer_finetune_cached_dir",
+              "geneformer_finetune_zip_data", "geneformer_finetune_zip_dir"]:
+        st.session_state.pop(k, None)
+    # Symlink into the session's finetuned_models directory so the model can be
+    # selected from "From this session" in Prediction / ISP / State Transition
+    try:
+        session_ft_dir = os.path.join(st.session_state.geneformer_temp_dir,
+                                      "finetuned_models")
+        os.makedirs(session_ft_dir, exist_ok=True)
+        link_path = os.path.join(session_ft_dir,
+                                 os.path.basename(model_dir.rstrip("/")))
+        if os.path.islink(link_path):
+            os.remove(link_path)
+        if not os.path.exists(link_path):
+            os.symlink(model_dir, link_path)
+    except Exception:
+        pass  # the symlink is a convenience feature; keep loading even if it fails
+
+
+def load_isp_job_results(job_dir, s, c):
+    """Restore an In Silico Perturbation job's results into session_state."""
+    output_dir = s.get("output_dir")
+    if not output_dir or not os.path.isdir(output_dir):
+        raise FileNotFoundError(f"Output directory not found: {output_dir}")
+    st.session_state.geneformer_output_dir = output_dir
+    st.session_state.geneformer_complete = True
+    st.session_state.geneformer_perturbed_genes = c.get("genes", [])
+    st.session_state.geneformer_isp_species = c.get("species_model", "human")
+    stats_csv = s.get("stats_csv")
+    st.session_state.geneformer_isp_stats_file = (
+        stats_csv if stats_csv and os.path.exists(stats_csv) else None)
+
+
+def load_state_transition_job_results(job_dir, s, c):
+    """Restore a State Transition job's results into session_state."""
+    stats_dir = s.get("stats_output_dir")
+    if not stats_dir or not os.path.isdir(stats_dir):
+        raise FileNotFoundError(f"Stats output directory not found: {stats_dir}")
+    st.session_state.geneformer_state_transition_complete = True
+    st.session_state.geneformer_state_transition_output = stats_dir
+    st.session_state.geneformer_state_transition_info = {
+        'start_state': c.get('start_state'),
+        'goal_state': c.get('goal_state'),
+        'alt_states': c.get('alt_states', []),
+        'perturb_type': c.get('perturb_type', 'delete'),
+    }
+
+
+def render_finetune_metrics(payload):
+    """Fine-tuning ジョブの検証 / テストメトリクスを表示（診断ガイド付き）"""
+    metrics = (payload or {}).get("metrics") or {}
+    cfg = (payload or {}).get("config") or {}
+
+    def get_metric_value(metrics_dict, *keys):
+        for key in keys:
+            val = metrics_dict.get(key)
+            if val is not None:
+                if isinstance(val, (list, np.ndarray)):
+                    return float(np.mean(val)) if len(val) > 0 else None
+                elif isinstance(val, (int, float, np.floating)):
+                    return float(val)
+        return None
+
+    if metrics.get("multi_task"):
+        st.info(f"🔄 Multi-task training: {', '.join(metrics.get('task_columns') or [])}  \n"
+                "詳細メトリクスはモデルディレクトリ内の mtl_results を参照してください。")
+        return
+
+    val_metrics = metrics.get("validation") or {}
+    if val_metrics:
+        st.subheader("Training/Validation Metrics")
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            acc = get_metric_value(val_metrics, 'acc', 'accuracy')
+            if acc is not None:
+                st.metric("Accuracy", f"{acc:.4f}")
+        with col2:
+            f1 = get_metric_value(val_metrics, 'macro_f1', 'f1')
+            if f1 is not None:
+                st.metric("Macro F1", f"{f1:.4f}")
+        with col3:
+            wf1 = get_metric_value(val_metrics, 'weighted_f1')
+            if wf1 is not None:
+                st.metric("Weighted F1", f"{wf1:.4f}")
+        with st.expander("All metrics"):
+            st.json(val_metrics)
+
+    test_metrics = metrics.get("test") or {}
+    if not test_metrics:
+        st.warning("Test set evaluation skipped (test data or model not found)")
+        return
+
+    st.subheader("Test Set Metrics")
+    test_acc = get_metric_value(test_metrics, 'acc', 'accuracy') or 0
+    test_f1 = get_metric_value(test_metrics, 'macro_f1', 'f1') or 0
+    col1, col2 = st.columns(2)
+    with col1:
+        st.metric("Accuracy", f"{test_acc:.4f}")
+    with col2:
+        st.metric("Macro F1", f"{test_f1:.4f}")
+
+    # Interpretation guide
+    with st.expander("📊 メトリクスの解釈ガイド", expanded=True):
+        st.markdown("""
+### Accuracy（正解率）
+全予測のうち正解した割合。多数派クラスに引っ張られやすい。
+
+| スコア | 評価 |
+|--------|------|
+| 0.9以上 | 優秀 |
+| 0.7-0.9 | 良好 |
+| 0.5-0.7 | 改善の余地あり |
+| 0.5以下 | ランダム予測と同等（2クラスの場合） |
+
+---
+
+### Macro F1
+各クラスのF1スコアを**単純平均**したもの。クラス不均衡に敏感。
+
+**F1スコアとは？**
+- **Precision（適合率）**: 「Aと予測」→ 実際にAだった割合
+- **Recall（再現率）**: 実際のA → Aと予測できた割合
+- **F1 = 2×(Precision×Recall)/(Precision+Recall)**: 両者の調和平均
+
+**Macro F1の計算例（2クラス: DTX, PBS）:**
+```
+F1(DTX) = 0.30, F1(PBS) = 0.80
+Macro F1 = (0.30 + 0.80) / 2 = 0.55
+```
+
+| スコア | 評価 |
+|--------|------|
+| 0.8以上 | 優秀（全クラスで良好な予測） |
+| 0.6-0.8 | 良好 |
+| 0.4-0.6 | 一部のクラスで予測が弱い |
+| 0.4以下 | 特定クラスの予測に問題あり |
+
+---
+
+### なぜ両方を見るのか？
+
+| パターン | Accuracy | Macro F1 | 意味 |
+|----------|----------|----------|------|
+| 理想的 | 高 | 高 | 全クラスで良好な予測 |
+| クラス不均衡 | 高 | 低 | 多数派クラスのみ予測成功 |
+| 学習不足 | 低 | 低 | モデルが学習できていない |
+
+**例: クラス不均衡の問題**
+```
+データ: DTX 70cells, PBS 230cells
+
+全てPBSと予測した場合:
+├─ Accuracy = 230/300 = 0.77 ← 高く見える！
+├─ F1(DTX) = 0 ← DTXを全く予測できていない
+├─ F1(PBS) = 0.87
+└─ Macro F1 = 0.43 ← 問題を検出！
+```
+        """)
+
+        # Diagnosis based on metrics with specific parameter recommendations
+        st.markdown("---")
+        st.markdown("**🔍 診断結果:**")
+
+        current_epochs = cfg.get("num_epochs", 10)
+        current_lr = cfg.get("learning_rate", 5e-5)
+
+        if test_acc < 0.5:
+            st.error(f"""
+❌ **深刻な学習失敗** (Accuracy {test_acc:.1%} < 50%)
+
+2クラス問題でAccuracyが50%未満は、ランダム予測より悪い状態です。
+モデルが誤った方向に学習している可能性があります。
+
+**推奨パラメータ調整:**
+""")
+            rec_epochs = max(10, current_epochs * 3)
+            st.markdown(f"""
+| パラメータ | 現在値 | 推奨値 | 理由 |
+|-----------|--------|--------|------|
+| **Epochs** | {current_epochs} | **{rec_epochs}** | 学習回数が大幅に不足 |
+| Learning rate | {current_lr:.0e} | **1e-5** | より慎重な学習 |
+| クラスバランス | - | **有効化** | 不均衡対策 |
+
+**段階的な対処法:**
+1. まず Epochs を **{min(10, rec_epochs)}** に増やして再実行
+2. 改善しなければ **{rec_epochs}** まで増加
+3. それでも改善しない場合は learning rate を **1e-5** に下げる
+4. データのクラス分布を確認し、バランシングを有効化
+""")
+        elif test_acc >= 0.7 and test_f1 < 0.5:
+            st.warning(f"""
+⚠️ **クラス不均衡の問題** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+
+Accuracyは高いがMacro F1が低い場合、多数派クラスのみを予測しています。
+
+**推奨パラメータ調整:**
+""")
+            rec_epochs = max(10, current_epochs + 5)
+            st.markdown(f"""
+| パラメータ | 現在値 | 推奨値 | 理由 |
+|-----------|--------|--------|------|
+| **クラスバランス** | - | **必須** | 不均衡が主原因 |
+| Epochs | {current_epochs} | **{rec_epochs}** | 少数クラスの学習強化 |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | 変更不要 |
+
+**対処法:**
+1. **クラスバランス化を有効にして再実行**（最重要）
+2. 改善不十分なら Epochs を {rec_epochs} に増加
+""")
+        elif test_acc < 0.6 and test_f1 < 0.5:
+            st.warning(f"""
+⚠️ **学習不足** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+
+モデルがクラス間の違いを十分に学習できていません。
+
+**推奨パラメータ調整:**
+""")
+            rec_epochs = max(15, current_epochs * 2)
+            st.markdown(f"""
+| パラメータ | 現在値 | 推奨値 | 理由 |
+|-----------|--------|--------|------|
+| **Epochs** | {current_epochs} | **{rec_epochs}** | 学習回数不足 |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | まず維持 |
+| クラスバランス | - | 推奨 | 併用で効果的 |
+
+**段階的な対処法:**
+1. Epochs を **{current_epochs + 5}** に増やして再実行
+2. Accuracy 60%未満なら **{rec_epochs}** まで増加
+3. 70%に達しない場合は learning rate を **1e-5** に調整
+""")
+        elif test_acc >= 0.6 and test_f1 >= 0.5 and (test_acc < 0.8 or test_f1 < 0.7):
+            st.info(f"""
+ℹ️ **改善の余地あり** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+
+モデルは学習できていますが、まだ最適ではありません。
+
+**推奨パラメータ調整:**
+""")
+            rec_epochs = current_epochs + 5
+            st.markdown(f"""
+| パラメータ | 現在値 | 推奨値 | 期待効果 |
+|-----------|--------|--------|----------|
+| Epochs | {current_epochs} | **{rec_epochs}** | +5-10%向上 |
+| Learning rate | {current_lr:.0e} | {current_lr:.0e} | 維持 |
+
+**微調整オプション:**
+- Epochs を **{rec_epochs}** に増やすと改善の可能性
+- 80%+を目指すなら **{rec_epochs + 5}** epochs
+""")
+        elif test_acc >= 0.8 and test_f1 >= 0.7:
+            st.success(f"""
+✅ **良好なモデル性能** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
+
+両方のメトリクスが高く、全クラスで適切に予測できています。
+このモデルをPredictionやIn Silico Perturbationに使用できます。
+
+**現在の設定:** Epochs={current_epochs}, LR={current_lr:.0e}
+""")
+
+
+# ========================================
 # Main tabs
 # ========================================
 tab0, tab1, tab2, tab3, tab4 = st.tabs(["⚙️ Data Preparation", "🎯 Fine-tuning", "📊 Prediction", "🔬 In Silico Perturbation", "🔄 State Transition"])
@@ -606,6 +1228,13 @@ with tab0:
         key="geneformer_h5ad_prep",
         help="AnnData h5ad file with single-cell RNA-seq data"
     )
+    if uploaded_h5ad_prep is None:
+        _server_h5ad_prep = server_file_tree_browser(
+            label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+            key_prefix="gf_prep", multiple=False)
+        if _server_h5ad_prep:
+            uploaded_h5ad_prep = ServerUploadedFile(_server_h5ad_prep)
 
     if uploaded_h5ad_prep is not None:
         st.success("✓ File uploaded")
@@ -616,8 +1245,18 @@ with tab0:
 
             with st.spinner("Reading file..."):
                 temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_prep.h5ad")
-                with open(temp_h5ad_path, "wb") as f:
-                    f.write(uploaded_h5ad_prep.read())
+                if os.path.exists(temp_h5ad_path):
+                    # 前回分がハードリンクの可能性があるため削除してから書き直す
+                    os.remove(temp_h5ad_path)
+                if isinstance(uploaded_h5ad_prep, ServerUploadedFile):
+                    # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                    try:
+                        os.link(uploaded_h5ad_prep.path, temp_h5ad_path)
+                    except OSError:
+                        shutil.copy2(uploaded_h5ad_prep.path, temp_h5ad_path)
+                else:
+                    with open(temp_h5ad_path, "wb") as f:
+                        f.write(uploaded_h5ad_prep.read())
 
                 # Use cached loading
                 file_hash = get_file_hash(temp_h5ad_path)
@@ -676,7 +1315,7 @@ with tab0:
             st.metric("Gene ID", ensembl_status)
 
         if not has_ensembl:
-            st.warning("Ensembl IDs are recommended. Symbol to Ensembl conversion may be needed.")
+            st.warning("⚠️ Ensembl ID推奨。Symbol → Ensembl変換が必要な場合があります。")
 
         # Show available columns
         st.subheader("Available metadata columns")
@@ -696,9 +1335,9 @@ with tab0:
         # ========================================
         st.subheader("📊 Raw Counts Layer Selection")
         st.markdown("""
-        **Geneformer uses raw counts.** Do not use normalized data.
+        **Geneformerは raw counts を使用します。** 正規化済みデータは使用しないでください。
 
-        If `.X` contains normalized data, select a layer that contains raw counts.
+        `.X` に正規化データが入っている場合は、raw countsが含まれるlayerを選択してください。
         """)
 
         # Show current .X info
@@ -722,9 +1361,9 @@ with tab0:
                 st.text(f"  Has decimals: {x_has_decimals}")
 
                 if x_max < 50 or x_has_decimals:
-                    st.warning(".X may be normalized/log-transformed")
+                    st.warning("⚠️ .X は正規化/log変換済みの可能性があります")
                 else:
-                    st.success(".X likely contains raw counts")
+                    st.success("✓ .X は raw counts の可能性が高いです")
 
             with col2:
                 # Available layers
@@ -753,15 +1392,15 @@ with tab0:
             options=layer_options,
             index=0,
             key="geneformer_raw_layer_selection",
-            help="Select the layer containing raw counts for Geneformer tokenization"
+            help="Geneformerのtokenizationに使用するraw countsを含むlayerを選択"
         )
 
         # Show warning if normalized data might be selected
         if selected_raw_layer == "adata.X (use as-is)" and (x_max < 50 or x_has_decimals):
             st.warning("""
-            **Warning:** The current .X may contain normalized data.
-            Geneformer requires **raw counts**.
-            If `adata.layers['counts']` or `adata.raw.X` is available, please select that instead.
+            ⚠️ **Warning:** 現在の .X は正規化済みデータの可能性があります。
+            Geneformerは **raw counts** を必要とします。
+            `adata.layers['counts']` や `adata.raw.X` がある場合はそちらを選択してください。
             """)
 
         # Store selection in session state
@@ -774,15 +1413,15 @@ with tab0:
         # ========================================
         st.subheader("Step 1: Data Subsetting (Optional)")
         st.markdown("""
-        You can extract only the necessary subset from large datasets.
-        If you skip subsetting, the entire dataset will be used for tokenization.
+        大規模データから必要な部分だけを抽出できます。
+        Subsettingしない場合は、全データがTokenizationに使用されます。
         """)
 
         do_subset = st.checkbox(
             "Subset data before tokenization",
             value=False,
             key="geneformer_do_subset",
-            help="Filter data by specific column values"
+            help="特定のカラム値でデータをフィルタリング"
         )
 
         # Track the working adata (original or subsetted)
@@ -794,7 +1433,7 @@ with tab0:
                 options=obs_cols,
                 index=0,
                 key="geneformer_subset_col",
-                help="Filter data by values in this column"
+                help="このカラムの値でデータをフィルタリング"
             )
 
             if subset_col:
@@ -805,7 +1444,7 @@ with tab0:
                     options=available_values,
                     default=available_values[:3] if len(available_values) >= 3 else available_values,
                     key="geneformer_subset_values",
-                    help="Use only cells with selected values"
+                    help="選択した値を持つ細胞のみを使用"
                 )
 
                 if selected_values:
@@ -845,7 +1484,7 @@ with tab0:
                     [2048, 4096],
                     index=0,  # Default to 2048 (memory-efficient)
                     key="geneformer_model_input_size_prep",
-                    help="2048: Memory-efficient (16GB GPU recommended), 4096: V2 tutorial setting (requires more memory)"
+                    help="2048: メモリ効率的（16GB GPU推奨）、4096: V2チュートリアル設定（より多くのメモリが必要）"
                 )
 
             with col3:
@@ -857,23 +1496,48 @@ with tab0:
                     key="geneformer_nproc_prep"
                 )
 
+            # Cross-species: use the HUMAN Geneformer on MOUSE data via 1:1 orthologs
+            ortho_methods_prep = get_ortholog_methods()
+            use_ortholog_prep = st.checkbox(
+                "🧬 Map mouse genes → human orthologs and use the HUMAN model",
+                value=False,
+                key="geneformer_use_ortholog_prep",
+                help="mouse-Geneformerの代わりにヒトGeneformer(V2)を使用します。Species=mouseのときのみ適用。"
+                     "マウス遺伝子を1:1 orthologでヒトEnsembl IDに変換し、以降はヒトモデルとして扱います。"
+            )
+            _default_method_idx = (
+                ortho_methods_prep.index("MGI 1:1")
+                if "MGI 1:1" in ortho_methods_prep else 0
+            )
+            ortholog_method_prep = st.selectbox(
+                "Ortholog conversion method",
+                options=ortho_methods_prep if ortho_methods_prep else ["(no ortholog tables found)"],
+                index=_default_method_idx if ortho_methods_prep else 0,
+                key="geneformer_ortholog_method_prep",
+                help="変換テーブルの選択（Mouse-Human Gene Conversion Toolと同じ）。"
+                     "MGI 1:1（推奨）はJackson Lab curated + 同名優先で免疫系(Ccl2=CCL2等)もnativeに正解。"
+                     "Consensus/NichenetRのcorrected版も同様の補正あり。全方式で使える語彙カバレッジは概ね77-78%（token語彙が律速）。"
+            )
+            st.caption("⚠️ 正規化中央値はヒトcorpus由来のため、cross-speciesのrank順序は近似です（既知の限界）。"
+                       "このオプションはSpecies=mouse選択時のみ適用され、human選択時は無視されます。")
+
             # Cell type column (required, used for Fine-tuning/ISP/State Transition)
             cell_type_col_prep = st.selectbox(
-                "Cell type column (required)",
+                "Cell type column (必須)",
                 options=obs_cols_working,
                 index=0,
                 key="geneformer_cell_type_col_prep",
-                help="Main column used for Fine-tuning, ISP, and State Transition"
+                help="Fine-tuning、ISP、State Transitionで使用するメインカラム"
             )
 
             # Additional metadata columns (optional)
             other_cols = [c for c in obs_cols_working if c != obs_cols_working[0]]
             additional_metadata_cols = st.multiselect(
-                "Additional metadata columns (optional)",
+                "Additional metadata columns (任意)",
                 options=other_cols,
                 default=[],
                 key="geneformer_additional_metadata_cols",
-                help="Additional metadata columns to preserve (can be used in State Transition)"
+                help="追加で保存するメタデータカラム（State Transitionで使用可能）"
             )
 
             submit_tokenize = st.form_submit_button("🚀 Tokenize Data", type="primary")
@@ -911,6 +1575,36 @@ with tab0:
                             adata_working.X = adata_working.layers[layer_name].copy()
                             st.info(f"✓ Copied adata.layers['{layer_name}'] to .X")
 
+                    # Cross-species: convert mouse genes to human orthologs (use human model)
+                    effective_species = species_prep
+                    ortholog_active = bool(
+                        species_prep == "mouse" and use_ortholog_prep and ortho_methods_prep
+                    )
+                    ortholog_stats = None
+                    if ortholog_active:
+                        status_text.text(f"Converting mouse genes → human orthologs ({ortholog_method_prep})...")
+                        adata_conv, ortholog_stats = convert_mouse_adata_to_human_orthologs(
+                            adata_working, ortholog_method_prep
+                        )
+                        if adata_conv is None or ortholog_stats['n_in_vocab'] == 0:
+                            raise ValueError(
+                                "No mouse genes could be mapped to human orthologs present in the "
+                                "human token vocabulary. Try another conversion method or check gene names."
+                            )
+                        adata_working = adata_conv
+                        effective_species = "human"  # downstream uses the human model/dicts
+                        cov = ortholog_stats['coverage'] * 100
+                        msg = (f"🧬 Ortholog conversion ({ortholog_method_prep}): "
+                               f"{ortholog_stats['n_in_vocab']}/{ortholog_stats['n_total']} genes "
+                               f"→ human vocabulary ({cov:.1f}%); "
+                               f"{ortholog_stats['n_unique']} unique human Ensembl IDs")
+                        if cov >= 60:
+                            st.success(msg)
+                        elif cov >= 40:
+                            st.warning(msg + " — カバレッジがやや低め。埋め込みの信頼性に注意。")
+                        else:
+                            st.error(msg + " — カバレッジが低すぎます。埋め込みは信頼できない可能性。別の変換法を検討してください。")
+
                     # Always save working adata to temp file (with correct .X)
                     status_text.text("Saving prepared data...")
                     prepared_h5ad_path = os.path.join(geneformer_temp_dir, "input_prepared.h5ad")
@@ -924,24 +1618,30 @@ with tab0:
                     progress_bar.progress(30)
 
                     # Tokenize with selected metadata columns
+                    # In ortholog mode effective_species == "human" (genes already ENSG)
                     tokenized_path, filter_info = tokenize_data_cached(
                         input_h5ad_path=input_path_for_tokenize,
                         _input_hash=input_hash_prep,
                         output_dir=tokenized_dir_prep,
                         output_prefix="geneformer",
-                        species=species_prep,
+                        species=effective_species,
                         nproc=nproc_prep,
                         metadata_columns=metadata_cols_to_save,
-                        model_input_size=model_input_size_prep if species_prep == "human" else 2048
+                        model_input_size=model_input_size_prep if effective_species == "human" else 2048
                     )
 
                     progress_bar.progress(100)
                     status_text.text("Complete!")
 
                     # Store in session state
+                    # NOTE: prep_species holds the EFFECTIVE species used for the model
+                    # (in ortholog mode this is "human"); ortholog_active/method record the origin.
                     st.session_state.geneformer_tokenized_path = tokenized_path
-                    st.session_state.geneformer_prep_species = species_prep
-                    st.session_state.geneformer_prep_model_input_size = model_input_size_prep if species_prep == "human" else 2048
+                    st.session_state.geneformer_prep_species = effective_species
+                    st.session_state.geneformer_prep_ortholog_active = ortholog_active
+                    st.session_state.geneformer_prep_ortholog_method = ortholog_method_prep if ortholog_active else None
+                    st.session_state.geneformer_prep_ortholog_stats = ortholog_stats
+                    st.session_state.geneformer_prep_model_input_size = model_input_size_prep if effective_species == "human" else 2048
                     st.session_state.geneformer_prep_metadata_cols = metadata_cols_to_save
                     st.session_state.geneformer_prep_cell_type_col = cell_type_col_prep  # Cell type column name
                     st.session_state.geneformer_prep_nproc = nproc_prep
@@ -975,7 +1675,15 @@ with tab0:
         if st.session_state.geneformer_data_prepared:
             st.divider()
             st.success("✅ Data is prepared and ready for analysis")
-            st.write(f"**Species:** {st.session_state.geneformer_prep_species}")
+            if st.session_state.get("geneformer_prep_ortholog_active"):
+                _os = st.session_state.get("geneformer_prep_ortholog_stats") or {}
+                st.write(f"**Species:** Mouse → **Human model via orthologs** "
+                         f"({st.session_state.get('geneformer_prep_ortholog_method')})")
+                if _os:
+                    st.write(f"**Gene coverage:** {_os.get('n_in_vocab')}/{_os.get('n_total')} "
+                             f"({_os.get('coverage', 0)*100:.1f}%) → human vocabulary")
+            else:
+                st.write(f"**Species:** {st.session_state.geneformer_prep_species}")
             st.write(f"**Metadata columns:** {', '.join(st.session_state.geneformer_prep_metadata_cols)}")
             if 'geneformer_adata_working' in st.session_state:
                 st.write(f"**Cells:** {st.session_state.geneformer_adata_working.n_obs}")
@@ -984,18 +1692,18 @@ with tab0:
             st.divider()
             st.subheader("📋 Next Steps")
             st.markdown("""
-            **Recommended workflow (Tutorial approach):**
+            **推奨ワークフロー（Tutorial方式）:**
 
-            1. **Fine-tuning** tab
-               - Train classifiers using saved metadata columns
-               - Single-task: 1 column (e.g., disease)
-               - Multi-task: Multiple columns (e.g., cell_type + disease)
+            1. **Fine-tuning** タブ
+               - 保存したメタデータカラムで分類器を訓練
+               - Single-task: 1カラム（例: disease）
+               - Multi-task: 複数カラム（例: cell_type + disease）
 
-            2. **In Silico Perturbation** or **State Transition**
-               - State-specific perturbation analysis using fine-tuned model
-               - Identify genes that promote specific state transitions
+            2. **In Silico Perturbation** または **State Transition**
+               - Fine-tunedモデルを使用して状態特異的な摂動解析
+               - 特定の状態変化を促進する遺伝子を同定
 
-            **Note:** In Silico Perturbation is recommended with a fine-tuned model (see Tutorial)
+            **注意:** In Silico Perturbation は Fine-tuned model での解析が推奨されます（Tutorial参照）
             """)
     else:
         st.info("👆 Upload an h5ad file to begin")
@@ -1006,10 +1714,10 @@ with tab0:
 with tab3:
     st.header("In Silico Perturbation")
     st.markdown("""
-    Simulation of gene knockout/overexpression.
+    遺伝子ノックアウト/過剰発現のシミュレーション。
 
-    **Recommended:** Use a fine-tuned model for state-specific perturbation analysis (Tutorial approach).
-    Identify genes that promote transition to specific states (e.g., DCM to NF).
+    **推奨:** Fine-tunedモデルを使用して状態特異的な摂動解析を行います（Tutorial方式）。
+    特定の状態（例: DCM → NF）への遷移を促進する遺伝子を同定できます。
     """)
 
     # Data source selection
@@ -1071,6 +1779,13 @@ with tab3:
             key="geneformer_h5ad_perturb",
             help="AnnData h5ad file with single-cell RNA-seq data"
         )
+        if uploaded_h5ad_perturb is None:
+            _server_h5ad_perturb = server_file_tree_browser(
+                label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+                root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                key_prefix="gf_perturb", multiple=False)
+            if _server_h5ad_perturb:
+                uploaded_h5ad_perturb = ServerUploadedFile(_server_h5ad_perturb)
 
         if uploaded_h5ad_perturb is not None:
             st.success("✓ File uploaded")
@@ -1081,8 +1796,18 @@ with tab3:
 
                 with st.spinner("Reading file (cached if unchanged)..."):
                     temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_perturb.h5ad")
-                    with open(temp_h5ad_path, "wb") as f:
-                        f.write(uploaded_h5ad_perturb.read())
+                    if os.path.exists(temp_h5ad_path):
+                        # 前回分がハードリンクの可能性があるため削除してから書き直す
+                        os.remove(temp_h5ad_path)
+                    if isinstance(uploaded_h5ad_perturb, ServerUploadedFile):
+                        # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                        try:
+                            os.link(uploaded_h5ad_perturb.path, temp_h5ad_path)
+                        except OSError:
+                            shutil.copy2(uploaded_h5ad_perturb.path, temp_h5ad_path)
+                    else:
+                        with open(temp_h5ad_path, "wb") as f:
+                            f.write(uploaded_h5ad_perturb.read())
 
                     # Use cached loading
                     file_hash = get_file_hash(temp_h5ad_path)
@@ -1123,7 +1848,7 @@ with tab3:
                 st.metric("Gene ID", ensembl_status)
 
             if not info['has_ensembl']:
-                st.warning("Ensembl IDs are recommended. Symbol to Ensembl conversion may be needed.")
+                st.warning("⚠️ Ensembl ID推奨。Symbol → Ensembl変換が必要な場合があります。")
 
     # Perturbation settings (only if data is ready)
     if data_ready_isp:
@@ -1294,7 +2019,7 @@ with tab3:
                 perturb_type = st.selectbox(
                     "Perturbation type",
                     options=["delete", "overexpress"],
-                    help="delete: knockout, overexpress: overexpression"
+                    help="delete: ノックアウト, overexpress: 過剰発現"
                 )
             with col2:
                 if perturb_type == "overexpress":
@@ -1333,6 +2058,9 @@ with tab3:
             submit_perturb = st.form_submit_button("🔬 Run Perturbation", type="primary")
 
         if submit_perturb:
+            # In ortholog mode (prepared mouse data mapped to human model), force human
+            if st.session_state.get("geneformer_prep_ortholog_active") and data_source_isp == "Use prepared data":
+                species = "human"
             if not genes_to_perturb.strip():
                 st.error("Please specify genes to perturb")
             else:
@@ -1340,7 +2068,7 @@ with tab3:
                 gene_list_raw = [g.strip() for g in genes_to_perturb.replace(',', '\n').replace('\t', '\n').split('\n') if g.strip()]
 
                 # Resolve to Ensembl IDs (case-insensitive)
-                gene_list_input, unresolved, symbol_to_ensembl, ensembl_to_symbol = resolve_gene_names(gene_list_raw, species)
+                gene_list_input, unresolved, symbol_to_ensembl, ensembl_to_symbol = resolve_gene_names_auto(gene_list_raw, species)
 
                 if unresolved:
                     st.warning(f"⚠️ Could not resolve: {', '.join(unresolved[:10])}{'...' if len(unresolved) > 10 else ''}")
@@ -1351,98 +2079,68 @@ with tab3:
 
                 st.write(f"**Resolved genes ({len(gene_list_input)}):** {', '.join(gene_list_input[:3])}{'...' if len(gene_list_input) > 3 else ''}")
 
-                with st.spinner("Running perturbation analysis..."):
-                    progress_bar = st.progress(0)
-                    status_text = st.empty()
+                # ---- モデルパス解決（プレフライト、軽量） ----
+                is_hf_model = False  # Hugging Face Hub モデルの場合 True
+                if use_finetuned and uploaded_model_path and os.path.exists(uploaded_model_path):
+                    model_path = uploaded_model_path
+                    st.info("Using uploaded fine-tuned model")
+                elif use_finetuned and custom_model_path and os.path.exists(custom_model_path):
+                    model_path = custom_model_path
+                    st.info(f"Using custom fine-tuned model: {model_path}")
+                elif use_finetuned and finetuned_model_choice:
+                    model_path = os.path.join(finetuned_dir, finetuned_model_choice)
+                    st.info(f"Using fine-tuned model: {finetuned_model_choice}")
+                else:
+                    model_rel_path = GENEFORMER_MODELS[species][model_choice]
+                    base_dir = os.path.dirname(os.path.dirname(__file__))
+                    model_path = resolve_model_path(model_rel_path, base_dir)
+                    is_hf_model = model_rel_path.startswith("hf://")
 
-                    try:
-                        import sys
+                # Check model exists (skip for Hugging Face Hub models)
+                if not is_hf_model and not os.path.exists(model_path):
+                    st.error(f"Model not found: {model_path}")
+                    st.stop()
 
-                        # Use species-specific Geneformer package
-                        if species == "mouse":
-                            mouse_geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                  "geneformer_models/mouse-Geneformer-L12-E20")
-                            if mouse_geneformer_path not in sys.path:
-                                sys.path.insert(0, mouse_geneformer_path)
-                            from geneformer import InSilicoPerturber as MousePerturber
-                            InSilicoPerturber = MousePerturber
-                        else:
-                            geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                            "geneformer_models/Geneformer")
-                            if geneformer_path not in sys.path:
-                                sys.path.insert(0, geneformer_path)
-                            from geneformer import InSilicoPerturber
+                if is_hf_model:
+                    st.info(f"🤗 Using Hugging Face Hub model: {model_path}")
 
-                        status_text.text("Preparing data...")
-                        progress_bar.progress(10)
-
-                        # Determine model path (fine-tuned or pre-trained)
-                        is_hf_model = False  # Will be set to True for Hugging Face Hub models
-                        if use_finetuned and uploaded_model_path and os.path.exists(uploaded_model_path):
-                            model_path = uploaded_model_path
-                            st.info(f"Using uploaded fine-tuned model")
-                        elif use_finetuned and custom_model_path and os.path.exists(custom_model_path):
-                            model_path = custom_model_path
-                            st.info(f"Using custom fine-tuned model: {model_path}")
-                        elif use_finetuned and finetuned_model_choice:
-                            model_path = os.path.join(finetuned_dir, finetuned_model_choice)
-                            st.info(f"Using fine-tuned model: {finetuned_model_choice}")
-                        else:
-                            model_rel_path = GENEFORMER_MODELS[species][model_choice]
-                            base_dir = os.path.dirname(os.path.dirname(__file__))
-                            model_path = resolve_model_path(model_rel_path, base_dir)
-                            is_hf_model = model_rel_path.startswith("hf://")
-
-                        # Check model exists (skip for Hugging Face Hub models)
-                        if not use_finetuned and not is_hf_model and not os.path.exists(model_path):
-                            st.error(f"Model not found: {model_path}")
-                            st.stop()
-
-                        if is_hf_model:
-                            st.info(f"🤗 Using Hugging Face Hub model: {model_path}")
-
-                        # For fine-tuned models, find the actual model subdirectory with config.json
-                        # Geneformer creates timestamped directories like "260118_geneformer_cellClassifier_classifier/ksplit1"
-                        if use_finetuned:
-                            original_model_path = model_path
-                            # Check if config.json exists at current path
-                            if not os.path.exists(os.path.join(model_path, "config.json")):
-                                # Search for ksplit directories or cellclassifier subdirectories
-                                for subdir in os.listdir(model_path):
-                                    subdir_path = os.path.join(model_path, subdir)
-                                    if os.path.isdir(subdir_path):
-                                        if "ksplit" in subdir.lower():
-                                            # Found ksplit directory directly
-                                            if os.path.exists(os.path.join(subdir_path, "config.json")):
-                                                model_path = subdir_path
+                # Fine-tuned モデルは config.json のある実体ディレクトリ（ksplit）を探索
+                # Geneformer は "260118_geneformer_cellClassifier_classifier/ksplit1"
+                # のような日付付きディレクトリを作る
+                if use_finetuned:
+                    original_model_path = model_path
+                    if not os.path.exists(os.path.join(model_path, "config.json")):
+                        for subdir in os.listdir(model_path):
+                            subdir_path = os.path.join(model_path, subdir)
+                            if os.path.isdir(subdir_path):
+                                if "ksplit" in subdir.lower():
+                                    # Found ksplit directory directly
+                                    if os.path.exists(os.path.join(subdir_path, "config.json")):
+                                        model_path = subdir_path
+                                        break
+                                elif "cellclassifier" in subdir.lower() or "classifier" in subdir.lower():
+                                    # Check for ksplit subdirectories inside
+                                    for ksplit in os.listdir(subdir_path):
+                                        ksplit_path = os.path.join(subdir_path, ksplit)
+                                        if os.path.isdir(ksplit_path) and "ksplit" in ksplit.lower():
+                                            if os.path.exists(os.path.join(ksplit_path, "config.json")):
+                                                model_path = ksplit_path
                                                 break
-                                        elif "cellclassifier" in subdir.lower() or "classifier" in subdir.lower():
-                                            # Check for ksplit subdirectories inside
-                                            for ksplit in os.listdir(subdir_path):
-                                                ksplit_path = os.path.join(subdir_path, ksplit)
-                                                if os.path.isdir(ksplit_path) and "ksplit" in ksplit.lower():
-                                                    if os.path.exists(os.path.join(ksplit_path, "config.json")):
-                                                        model_path = ksplit_path
-                                                        break
-                                            if model_path != original_model_path:
-                                                break
-                            if model_path != original_model_path:
-                                st.info(f"Found model at: {os.path.basename(os.path.dirname(model_path))}/{os.path.basename(model_path)}")
+                                    if model_path != original_model_path:
+                                        break
+                    if model_path != original_model_path:
+                        st.info(f"Found model at: {os.path.basename(os.path.dirname(model_path))}/{os.path.basename(model_path)}")
 
-                        # Prepare output directory
-                        output_dir = os.path.join(geneformer_temp_dir, "perturbation_output")
-                        os.makedirs(output_dir, exist_ok=True)
-
-                        # Use shared tokenized data or tokenize new data
-                        if tokenized_path_isp is not None:
-                            # Use shared tokenized data from Data Preparation
-                            status_text.text("Using prepared tokenized data...")
-                            progress_bar.progress(30)
-                            tokenized_dataset_path = tokenized_path_isp
-                            filter_info = st.session_state.geneformer_prep_filter_info
-                            st.info(f"ℹ️ Using tokenized data: {filter_info['filtered']} cells")
-                        else:
-                            # Tokenize new data
+                try:
+                    # ---- tokenized data 準備（tokenize は分単位なのでセッション内で実行） ----
+                    if tokenized_path_isp is not None:
+                        # Data Preparation の共有 tokenized data を使用
+                        tokenized_dataset_path = tokenized_path_isp
+                        filter_info = st.session_state.geneformer_prep_filter_info
+                        st.info(f"ℹ️ Using tokenized data: {filter_info['filtered']} cells")
+                    else:
+                        # 新規アップロードデータを tokenize
+                        with st.spinner("Tokenizing (cached if unchanged)..."):
                             tokenized_dir = os.path.join(geneformer_temp_dir, "tokenized_perturb")
                             input_data_dir = os.path.join(geneformer_temp_dir, "input_perturb_data")
                             for d in [tokenized_dir, input_data_dir]:
@@ -1454,9 +2152,6 @@ with tab3:
 
                             input_h5ad = os.path.join(input_data_dir, "data.h5ad")
                             adata.write_h5ad(input_h5ad)
-
-                            status_text.text("Tokenizing (cached if unchanged)...")
-                            progress_bar.progress(30)
 
                             input_hash = get_file_hash(input_h5ad)
 
@@ -1484,260 +2179,59 @@ with tab3:
                                 model_input_size=2048  # Default for ISP
                             )
 
-                            # Display filter info
                             if filter_info['removed'] > 0:
                                 st.warning(f"⚠️ Filtered {filter_info['removed']} cells with < 10 tokens. Remaining: {filter_info['filtered']}/{filter_info['original']} cells")
                             else:
                                 st.info(f"✓ All {filter_info['original']} cells have ≥ 10 tokens")
 
-                        status_text.text("Running perturbation...")
-                        progress_bar.progress(50)
+                    # ---- ジョブ設定を組み立ててバックグラウンド投入 ----
+                    # 摂動本体・pickle→TSV 変換・統計処理（InSilicoPerturberStats）は
+                    # geneformer_worker.py 内で実行される
+                    if filter_cell_types:
+                        perturb_filter_data = {"cell_type": filter_cell_types}
+                    else:
+                        perturb_filter_data = None
 
-                        # Create perturber based on species
-                        # Build filter_data from selected cell types
-                        if filter_cell_types:
-                            perturb_filter_data = {"cell_type": filter_cell_types}
-                        else:
-                            perturb_filter_data = None
+                    if use_finetuned:
+                        perturb_model_type = "CellClassifier"
+                        perturb_num_classes = finetuned_num_classes
+                        st.info(f"Using CellClassifier model with {perturb_num_classes} classes")
+                    else:
+                        perturb_model_type = "Pretrained"
+                        perturb_num_classes = 0
 
-                        # Determine model_type and num_classes based on whether using fine-tuned model
-                        if use_finetuned:
-                            perturb_model_type = "CellClassifier"
-                            perturb_num_classes = finetuned_num_classes
-                            st.info(f"Using CellClassifier model with {perturb_num_classes} classes")
-                        else:
-                            perturb_model_type = "Pretrained"
-                            perturb_num_classes = 0
+                    job_config = {
+                        "species_model": species,
+                        "tokenized_dataset_path": os.path.abspath(tokenized_dataset_path),
+                        "model_path": model_path if is_hf_model else os.path.abspath(model_path),
+                        "is_hf_model": is_hf_model,
+                        "model_type": perturb_model_type,
+                        "num_classes": int(perturb_num_classes),
+                        "perturb_type": perturb_type,
+                        "perturb_rank_shift": perturb_rank_shift,
+                        "genes": gene_list_input,  # 解決済み Ensembl ID
+                        "ensembl_to_symbol": ensembl_to_symbol,
+                        "emb_mode": emb_mode,
+                        "filter_data": perturb_filter_data,
+                        "max_ncells": int(max_ncells) if max_ncells > 0 else None,
+                        "forward_batch_size": int(forward_batch_size),
+                        "nproc": int(nproc),
+                        "cell_type_col_candidates": [c for c in [st.session_state.get('geneformer_prep_cell_type_col'), cell_type_col, 'cell_type'] if c],
+                    }
+                    job_id, _job_dir = submit_geneformer_job("isp", job_config)
+                    st.success(f"✅ Perturbation job を投入しました (ID: {job_id})。"
+                               "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
+                    st.info("ブラウザを閉じても計算は継続します（遺伝子数・細胞数に応じて数十分〜数時間）。")
 
-                        if species == "mouse":
-                            # Mouse-Geneformer perturber supports "cell" and "cell_and_gene" modes
-                            mouse_emb_mode = emb_mode if emb_mode in ["cell", "cell_and_gene"] else "cell"
-                            perturber = InSilicoPerturber(
-                                perturb_type=perturb_type,
-                                perturb_rank_shift=perturb_rank_shift,
-                                genes_to_perturb=gene_list_input,
-                                combos=0,
-                                anchor_gene=None,
-                                model_type=perturb_model_type,
-                                num_classes=perturb_num_classes,
-                                emb_mode=mouse_emb_mode,
-                                cell_emb_style="mean_pool",
-                                filter_data=perturb_filter_data,
-                                cell_states_to_model=None,
-                                max_ncells=max_ncells if max_ncells > 0 else None,
-                                cell_inds_to_perturb="all",
-                                emb_layer=-1,
-                                forward_batch_size=forward_batch_size,
-                                nproc=nproc,
-                            )
-                        else:
-                            # Human Geneformer perturber (V2)
-                            perturber = InSilicoPerturber(
-                                perturb_type=perturb_type,
-                                perturb_rank_shift=perturb_rank_shift,
-                                genes_to_perturb=gene_list_input,
-                                combos=0,
-                                anchor_gene=None,
-                                model_type=perturb_model_type,
-                                num_classes=perturb_num_classes,
-                                emb_mode="cls",  # V2 uses cls mode
-                                cell_emb_style="mean_pool",
-                                filter_data=perturb_filter_data,
-                                cell_states_to_model=None,
-                                max_ncells=max_ncells if max_ncells > 0 else None,
-                                cell_inds_to_perturb="all",
-                                emb_layer=-1,
-                                forward_batch_size=forward_batch_size,
-                                nproc=nproc,
-                                model_version="V2",
-                            )
+                except Exception as e:
+                    st.error(f"Job submission failed: {e}")
+                    st.exception(e)
 
-                        perturber.perturb_data(
-                            model_directory=model_path,
-                            input_data_file=tokenized_dataset_path,
-                            output_directory=output_dir,
-                            output_prefix="perturbation"
-                        )
-
-                        progress_bar.progress(90)
-                        status_text.text("Converting results to TSV...")
-
-                        # Convert pickle results to TSV
-                        import pickle
-                        import glob
-                        from datasets import load_from_disk
-
-                        # Load tokenized dataset to get cell_id mapping
-                        # Note: perturber filters for cells that contain the perturbed gene
-                        try:
-                            tokenized_ds = load_from_disk(tokenized_dataset_path)
-
-                            # Get gene tokens that were perturbed
-                            perturbed_tokens = set()
-                            if species == "mouse":
-                                mouse_dict_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                              "geneformer_models/mouse-Geneformer-L12-E20/mouse_dictionaries")
-                                token_dict_path = os.path.join(mouse_dict_dir, "MLM-re_token_dictionary_v1.pkl")
-                            else:
-                                # Human Geneformer V2 (104M dictionaries)
-                                human_dict_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                              "geneformer_models/Geneformer/geneformer")
-                                token_dict_path = os.path.join(human_dict_dir, "token_dictionary_gc104M.pkl")
-
-                            with open(token_dict_path, 'rb') as f:
-                                gene_token_dict = pickle.load(f)
-                            # Create reverse dict: token ID → gene name
-                            token_to_gene = {v: k for k, v in gene_token_dict.items()}
-                            for gene in gene_list_input:
-                                if gene in gene_token_dict:
-                                    perturbed_tokens.add(gene_token_dict[gene])
-
-                            # Debug info (collapsed by default)
-                            with st.expander("🔍 Debug info", expanded=False):
-                                st.write(f"**Tokenized dataset columns:** {tokenized_ds.column_names}")
-                                prep_cell_type_col_debug = st.session_state.get('geneformer_prep_cell_type_col', None)
-                                st.write(f"**Cell type column (from prep):** {prep_cell_type_col_debug}")
-                                st.write(f"**Token dict path:** {token_dict_path}")
-                                st.write(f"**Token dict size:** {len(gene_token_dict)}")
-
-                            # Filter cells that contain the perturbed gene (matching perturber logic)
-                            if perturbed_tokens and 'input_ids' in tokenized_ds.column_names:
-                                filtered_indices = []
-                                for idx, input_ids in enumerate(tokenized_ds['input_ids']):
-                                    if len(set(input_ids).intersection(perturbed_tokens)) >= 1:
-                                        filtered_indices.append(idx)
-
-                                if 'cell_id' in tokenized_ds.column_names:
-                                    all_cell_ids = [tokenized_ds['cell_id'][i] for i in filtered_indices]
-                                else:
-                                    all_cell_ids = None
-
-                                # Try to get cell type from: session state, cell_type_col, or common names
-                                prep_cell_type_col = st.session_state.get('geneformer_prep_cell_type_col', None)
-                                cell_type_column_name = None
-                                for col_name in [prep_cell_type_col, cell_type_col, 'cell_type']:
-                                    if col_name and col_name in tokenized_ds.column_names:
-                                        cell_type_column_name = col_name
-                                        break
-
-                                if cell_type_column_name:
-                                    all_cell_types = [tokenized_ds[cell_type_column_name][i] for i in filtered_indices]
-                                else:
-                                    all_cell_types = None
-                            else:
-                                # Fallback: use all cells
-                                all_cell_ids = tokenized_ds['cell_id'] if 'cell_id' in tokenized_ds.column_names else None
-
-                                # Try to get cell type from: session state, cell_type_col, or common names
-                                prep_cell_type_col = st.session_state.get('geneformer_prep_cell_type_col', None)
-                                cell_type_column_name = None
-                                for col_name in [prep_cell_type_col, cell_type_col, 'cell_type']:
-                                    if col_name and col_name in tokenized_ds.column_names:
-                                        cell_type_column_name = col_name
-                                        break
-                                all_cell_types = list(tokenized_ds[cell_type_column_name]) if cell_type_column_name else None
-                        except Exception as e:
-                            st.warning(f"Could not load cell IDs: {e}")
-                            all_cell_ids = None
-                            all_cell_types = None
-                            token_to_gene = {}
-
-                        pickle_files = glob.glob(os.path.join(output_dir, "*.pickle"))
-                        for pkl_file in pickle_files:
-                            with open(pkl_file, 'rb') as f:
-                                data = pickle.load(f)
-
-                            # Convert to DataFrame
-                            rows = []
-                            for key, values in data.items():
-                                if isinstance(key, tuple) and len(key) >= 2:
-                                    gene_tokens = key[0] if isinstance(key[0], tuple) else (key[0],)
-                                    emb_type_raw = key[1]
-
-                                    # Convert perturbed gene token(s) to Ensembl ID and symbol
-                                    if len(gene_tokens) == 1:
-                                        perturbed_ensembl = token_to_gene.get(gene_tokens[0], str(gene_tokens[0]))
-                                        perturbed_symbol = ensembl_to_symbol.get(perturbed_ensembl, perturbed_ensembl)
-                                    else:
-                                        # Multiple genes: convert each
-                                        perturbed_ensembl_list = [token_to_gene.get(t, str(t)) for t in gene_tokens]
-                                        perturbed_symbol_list = [ensembl_to_symbol.get(e, e) for e in perturbed_ensembl_list]
-                                        perturbed_ensembl = ",".join(perturbed_ensembl_list)
-                                        perturbed_symbol = ",".join(perturbed_symbol_list)
-
-                                    # Convert emb_type: if it's a token ID, convert to gene name
-                                    if isinstance(emb_type_raw, int):
-                                        affected_ensembl = token_to_gene.get(emb_type_raw, str(emb_type_raw))
-                                        affected_symbol = ensembl_to_symbol.get(affected_ensembl, affected_ensembl)
-                                    else:
-                                        affected_ensembl = emb_type_raw  # "cell_emb" stays as is
-                                        affected_symbol = emb_type_raw
-
-                                    for cell_idx, val in enumerate(values):
-                                        # Get cell_id if available
-                                        cell_id = all_cell_ids[cell_idx] if all_cell_ids and cell_idx < len(all_cell_ids) else f"cell_{cell_idx}"
-                                        cell_type = all_cell_types[cell_idx] if all_cell_types and cell_idx < len(all_cell_types) else "unknown"
-
-                                        if isinstance(val, (list, tuple)):
-                                            # gene embeddings: multiple values per cell
-                                            for gene_idx, v in enumerate(val):
-                                                rows.append({
-                                                    'perturbed_gene': perturbed_symbol,
-                                                    'perturbed_ensembl': perturbed_ensembl,
-                                                    'affected_gene': affected_symbol,
-                                                    'affected_ensembl': affected_ensembl,
-                                                    'cell_id': cell_id,
-                                                    'cell_type': cell_type,
-                                                    'cell_idx': cell_idx,
-                                                    'gene_idx': gene_idx,
-                                                    'cosine_similarity': v
-                                                })
-                                        else:
-                                            # cell embedding: single value per cell
-                                            rows.append({
-                                                'perturbed_gene': perturbed_symbol,
-                                                'perturbed_ensembl': perturbed_ensembl,
-                                                'affected_gene': affected_symbol,
-                                                'affected_ensembl': affected_ensembl,
-                                                'cell_id': cell_id,
-                                                'cell_type': cell_type,
-                                                'cell_idx': cell_idx,
-                                                'cosine_similarity': val
-                                            })
-
-                            if rows:
-                                df_results = pd.DataFrame(rows)
-
-                                # Separate cell_emb and gene_emb results
-                                df_cell = df_results[df_results['affected_gene'] == 'cell_emb']
-                                df_gene = df_results[df_results['affected_gene'] != 'cell_emb']
-
-                                # Save cell embedding effects
-                                if len(df_cell) > 0:
-                                    cell_tsv = pkl_file.replace('.pickle', '_cell_effects.tsv')
-                                    df_cell.to_csv(cell_tsv, sep='\t', index=False)
-
-                                # Save gene embedding effects
-                                if len(df_gene) > 0:
-                                    gene_tsv = pkl_file.replace('.pickle', '_gene_effects.tsv')
-                                    df_gene.to_csv(gene_tsv, sep='\t', index=False)
-
-                        progress_bar.progress(100)
-                        status_text.text("Complete!")
-
-                        st.session_state.geneformer_output_dir = output_dir
-                        st.session_state.geneformer_complete = True
-                        st.session_state.geneformer_perturbed_genes = gene_list_input
-
-                        st.success(f"✅ Perturbation completed! Genes: {len(gene_list_input)}, Cells: {adata.n_obs}")
-
-                    except Exception as e:
-                        st.error(f"Error: {str(e)}")
-                        # Check for multiprocessing error and suggest fix
-                        error_msg = str(e).lower()
-                        if "subprocess" in error_msg or "multiprocessing" in error_msg or "died during map" in error_msg:
-                            st.warning("**Hint:** A multiprocessing error occurred. Please set **Num processes to 1** in Advanced options and try again.")
-                        st.exception(e)
+        # ========================================
+        # Job Monitor（In Silico Perturbation ジョブ）
+        # ========================================
+        st.divider()
+        render_geneformer_job_monitor("isp", "gf_isp", on_load=load_isp_job_results)
 
         # Results
         if st.session_state.geneformer_complete:
@@ -1771,11 +2265,25 @@ with tab3:
                 stats_mode = "mixture_model"
                 stats_genes = perturbed_genes  # Pass the list of genes
 
-            if st.button("📊 Generate Statistics"):
+            # ワーカーが生成した統計結果があれば表示（ジョブは摂動＋統計を常に連続実行）
+            worker_stats_file = st.session_state.get("geneformer_isp_stats_file")
+            if worker_stats_file and os.path.exists(worker_stats_file):
+                stats_df = pd.read_csv(worker_stats_file)
+                st.success(f"✅ Statistics generated: {len(stats_df)} genes")
+                st.dataframe(stats_df.head(50))
+                st.download_button(
+                    "⬇️ Download Statistics (CSV)",
+                    stats_df.to_csv(index=False),
+                    "perturbation_stats.csv",
+                    "text/csv",
+                    key="isp_worker_stats_dl"
+                )
+            elif st.button("📊 Generate Statistics"):
                 with st.spinner("Processing statistics..."):
                     try:
                         # Import stats class
-                        if species == "mouse":
+                        stats_species = st.session_state.get("geneformer_isp_species", species)
+                        if stats_species == "mouse":
                             mouse_geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                                                                   "geneformer_models/mouse-Geneformer-L12-E20")
                             if mouse_geneformer_path not in sys.path:
@@ -1852,8 +2360,8 @@ with tab3:
 with tab1:
     st.header("Fine-tuning")
     st.markdown("""
-    Fine-tune Geneformer using labeled data.
-    Can be applied to tasks such as cell type classification and disease state prediction.
+    ラベル付きデータを使用してGeneformerをfine-tuningします。
+    細胞タイプ分類や疾患状態予測などのタスクに適用できます。
     """)
 
     # Check if data is prepared
@@ -1912,7 +2420,7 @@ with tab1:
             classifier_type = st.selectbox(
                 "Classifier type",
                 ["cell", "gene"],
-                help="'cell': cell state classification, 'gene': gene classification"
+                help="'cell': 細胞状態の分類, 'gene': 遺伝子の分類"
             )
 
         with col2:
@@ -1922,7 +2430,7 @@ with tab1:
                     "Training mode",
                     ["Single-task", "Multi-task"],
                     horizontal=True,
-                    help="Single-task: classify by 1 column, Multi-task: simultaneous learning from multiple columns"
+                    help="Single-task: 1カラムで分類, Multi-task: 複数カラムで同時学習"
                 )
             else:
                 training_mode = "Single-task"
@@ -1942,7 +2450,7 @@ with tab1:
                     options=metadata_cols_shared,
                     index=0,
                     key="ft_label_column",
-                    help="Column to use for classification (Tutorial: disease, etc.)"
+                    help="分類に使用するカラム（Tutorial: disease など）"
                 )
                 task_columns = [label_column]
                 n_classes = adata_ft.obs[label_column].nunique()
@@ -1977,30 +2485,30 @@ with tab1:
                 balance_data = False
                 if imbalance_ratio > 5:
                     st.error(f"""
-**Severe class imbalance** (ratio {imbalance_ratio:.1f}:1)
+⚠️ **重度のクラス不均衡** (比率 {imbalance_ratio:.1f}:1)
 
-Fine-tuning without correction will likely result in a model that only predicts the majority class.
+このままFine-tuningすると、多数派クラスのみを予測するモデルになる可能性が高いです。
                     """)
                     balance_data = st.checkbox(
-                        f"Balance classes (downsample each class to {min_count} cells)",
+                        f"✅ クラスをバランス化する（各クラス {min_count} cellsにダウンサンプリング）",
                         value=True,
                         key="ft_balance_data"
                     )
                 elif imbalance_ratio > 2:
                     st.warning(f"""
-**Moderate class imbalance** (ratio {imbalance_ratio:.1f}:1)
+⚠️ **中程度のクラス不均衡** (比率 {imbalance_ratio:.1f}:1)
 
-Fine-tuning is possible, but results may be biased.
+Fine-tuningは可能ですが、結果に偏りが出る可能性があります。
                     """)
                     balance_data = st.checkbox(
-                        f"Balance classes (downsample each class to {min_count} cells)",
+                        f"✅ クラスをバランス化する（各クラス {min_count} cellsにダウンサンプリング）",
                         value=False,
                         key="ft_balance_data"
                     )
 
                 # Show balanced distribution preview
                 if balance_data:
-                    st.success(f"After balancing: {min_count} cells per class x {n_classes} classes = **{min_count * n_classes} cells**")
+                    st.success(f"✓ バランス化後: 各クラス {min_count} cells × {n_classes} クラス = **{min_count * n_classes} cells**")
 
                     # Store balancing info in session state
                     st.session_state.geneformer_ft_balance = True
@@ -2010,13 +2518,13 @@ Fine-tuning is possible, but results may be biased.
                     st.session_state.geneformer_ft_balance = False
             else:
                 # Multi-task: select multiple columns
-                st.markdown("**Task columns (select multiple)**")
+                st.markdown("**Task columns (複数選択可)**")
                 task_columns = st.multiselect(
                     "Select columns for multi-task learning",
                     options=metadata_cols_shared,
                     default=metadata_cols_shared[:2] if len(metadata_cols_shared) >= 2 else metadata_cols_shared,
                     key="ft_task_columns",
-                    help="Each column is trained as an independent classification task"
+                    help="各カラムが独立した分類タスクとして学習されます"
                 )
                 if task_columns:
                     # Show class distribution for each task (cached)
@@ -2049,12 +2557,12 @@ Fine-tuning is possible, but results may be biased.
                                 has_imbalance = True
 
                     if has_imbalance:
-                        st.warning("Class imbalance detected in some tasks. Results may be biased.")
+                        st.warning("⚠️ 一部のタスクでクラス不均衡が検出されました。結果に偏りが出る可能性があります。")
 
                     label_column = task_columns[0]  # Primary for compatibility
                     n_classes = adata_ft.obs[label_column].nunique()
                 else:
-                    st.warning("Please select at least one task column")
+                    st.warning("少なくとも1つのタスクカラムを選択してください")
                     label_column = None
                     task_columns = []
                     n_classes = 0
@@ -2063,14 +2571,14 @@ Fine-tuning is possible, but results may be biased.
             task_columns = []
             n_classes = 0
             training_mode = "Single-task"
-            st.info("Gene classification is defined by gene lists")
+            st.info("Gene分類は遺伝子リストで定義")
 
         # Filtering (optional, following Geneformer tutorial)
         if classifier_type == "cell":
             st.subheader("Filtering (Optional)")
             st.markdown("""
-            Filter by specific column values (Tutorial: filter_data).
-            Example: Classify disease state using only cardiomyocytes.
+            特定のカラム値でフィルタリングできます（Tutorial: filter_data）。
+            例: 心筋細胞のみでdisease stateを分類
             """)
 
             # Filter column selection (exclude label column)
@@ -2081,7 +2589,7 @@ Fine-tuning is possible, but results may be biased.
                     "Apply filter_data",
                     value=False,
                     key="ft_use_filter",
-                    help="Filter by specific column values"
+                    help="特定のカラム値でフィルタリング"
                 )
 
                 if use_filter_ft:
@@ -2092,7 +2600,7 @@ Fine-tuning is possible, but results may be biased.
                         key="ft_filter_column"
                     )
                     # Use cached function for unique values
-                    filter_values_available = get_ft_cached_unique_values(filter_column_ft)
+                    filter_values_available = get_ft_unique_values(filter_column_ft)
                     filter_values_ft = st.multiselect(
                         f"Select values to include (from {filter_column_ft})",
                         options=filter_values_available,
@@ -2104,11 +2612,7 @@ Fine-tuning is possible, but results may be biased.
                         filtered_cells = adata_ft.obs[filtered_mask]
                         st.info(f"Filtered: {len(filtered_cells)} cells ({len(filter_values_ft)} values from {filter_column_ft})")
                         with st.expander("Label distribution in filtered cells"):
-                            # Cache filtered label distribution with specific key
-                            filter_key = f"filtered_counts_{filter_column_ft}_{label_column}_{tuple(sorted(filter_values_ft))}"
-                            if filter_key not in ft_cache:
-                                ft_cache[filter_key] = filtered_cells[label_column].astype(str).value_counts()
-                            st.dataframe(ft_cache[filter_key])
+                            st.dataframe(filtered_cells[label_column].astype(str).value_counts())
                 else:
                     filter_column_ft = None
                     filter_values_ft = None
@@ -2116,7 +2620,7 @@ Fine-tuning is possible, but results may be biased.
                 use_filter_ft = False
                 filter_column_ft = None
                 filter_values_ft = None
-                st.info("No columns available for filtering (only classification columns were preserved)")
+                st.info("フィルタリングに使用できるカラムがありません（分類カラムのみ保存されています）")
 
             # Show overall label distribution if no filter (cached)
             if not use_filter_ft or not filter_values_ft:
@@ -2132,8 +2636,8 @@ Fine-tuning is possible, but results may be biased.
 
             st.subheader("Gene Classification Settings")
             st.markdown("""
-            Gene classification requires gene lists for each class.
-            Example: TF genes vs non-TF genes.
+            遺伝子分類には、各クラスの遺伝子リストが必要です。
+            例: TF遺伝子 vs 非TF遺伝子
             """)
             gene_class_input = st.text_area(
                 "Gene classes (JSON format)",
@@ -2167,31 +2671,31 @@ Fine-tuning is possible, but results may be biased.
             # Base epoch recommendation by cell count
             if n_cells_ft < 200:
                 base_epochs = 10
-                epochs_note = "small (~200 cells)"
+                epochs_note = "少量（~200 cells）"
             elif n_cells_ft < 500:
                 base_epochs = 7
-                epochs_note = "small (200-500 cells)"
+                epochs_note = "少量（200-500 cells）"
             elif n_cells_ft < 1000:
                 base_epochs = 5
-                epochs_note = "medium (500-1000 cells)"
+                epochs_note = "中量（500-1000 cells）"
             elif n_cells_ft < 2000:
                 base_epochs = 4
-                epochs_note = "medium (1000-2000 cells)"
+                epochs_note = "中量（1000-2000 cells）"
             elif n_cells_ft < 5000:
                 base_epochs = 3
-                epochs_note = "large (2000-5000 cells)"
+                epochs_note = "大量（2000-5000 cells）"
             else:
                 base_epochs = 3
-                epochs_note = "large (5000+ cells)"
+                epochs_note = "大量（5000+ cells）"
 
             # Apply species multiplier
             recommended_epochs = max(3, int(base_epochs * species_multiplier))
 
             # Epochs guidance based on data size and species
             if is_mouse:
-                st.info(f"**{n_cells_ft:,} cells** (Mouse) - Recommended Epochs: **{recommended_epochs}** ({epochs_note}, Mouse requires more epochs)")
+                st.info(f"💡 **{n_cells_ft:,} cells** (Mouse) → 推奨 Epochs: **{recommended_epochs}** ({epochs_note}, Mouseは多めに設定)")
             else:
-                st.info(f"**{n_cells_ft:,} cells** (Human) - Recommended Epochs: **{recommended_epochs}** ({epochs_note})")
+                st.info(f"💡 **{n_cells_ft:,} cells** (Human) → 推奨 Epochs: **{recommended_epochs}** ({epochs_note})")
 
             col1, col2, col3 = st.columns(3)
             with col1:
@@ -2200,13 +2704,13 @@ Fine-tuning is possible, but results may be biased.
                     min_value=1,
                     max_value=100,
                     value=recommended_epochs,
-                    help=f"Number of training epochs. Recommended value based on data size ({n_cells_ft} cells): {recommended_epochs}"
+                    help=f"学習回数。現在のデータ量({n_cells_ft} cells)に基づく推奨値: {recommended_epochs}"
                 )
                 learning_rate = st.select_slider(
                     "Learning rate",
                     options=[1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4],
                     value=5e-5,
-                    help="Learning rate. 5e-5 is usually good. Lower to 1e-5 if training is unstable"
+                    help="学習率。通常5e-5で良好。学習が不安定な場合は1e-5に下げる"
                 )
 
             with col2:
@@ -2218,7 +2722,7 @@ Fine-tuning is possible, but results may be biased.
                     "Batch size",
                     [1, 2, 4, 8, 16, 32, 64],
                     index=default_batch_idx,
-                    help="Can be lowered to 1 for low memory. Increase gradient accumulation to maintain effective batch size"
+                    help="メモリ不足時は1まで下げ可。Gradient accumulationを上げて実効batch sizeを維持"
                 )
                 warmup_steps = st.number_input("Warmup steps", 0, 1000, 100)
 
@@ -2229,24 +2733,24 @@ Fine-tuning is possible, but results may be biased.
             # Memory optimization options (default settings for 16GB GPU)
             st.subheader("Memory Optimization")
 
-            with st.expander("How to handle Out of Memory (OOM) errors", expanded=False):
+            with st.expander("💡 メモリ不足（OOM）エラー時の対処法", expanded=False):
                 st.markdown("""
-**If a CUDA Out of Memory error occurs:**
+**CUDA Out of Memory エラーが発生した場合：**
 
-1. **Lower batch size**: 4 -> 2
-2. **Lower gradient accumulation**: 3 -> 1
-3. **Lower eval batch size**: 8 -> 4 -> 2
-4. **Select Model input size = 2048 in Data Preparation** (more memory-efficient than 4096)
+1. **Batch size を下げる**: 4 → 2
+2. **Gradient accumulation を下げる**: 3 → 1
+3. **Eval batch size を下げる**: 8 → 4 → 2
+4. **Data Preparationで Model input size = 2048 を選択**（4096より省メモリ）
 
-**Important**: If you lower Batch size x Accumulation = effective batch size, you need to **increase Epochs**.
+⚠️ **重要**: Batch size × Accumulation = 実効batch size を下げた場合、**Epochs を増やす**必要があります。
 
-| Effective batch size | Recommended Epochs multiplier |
-|---------------------|-------------------------------|
-| 12 (recommended)    | 1.0x (as is)                  |
-| 6                   | 1.5-2.0x                      |
-| 2-4                 | 2.0-3.0x                      |
+| 実効batch size | 推奨Epochs倍率 |
+|---------------|---------------|
+| 12（推奨） | 1.0x（そのまま） |
+| 6 | 1.5〜2.0x |
+| 2〜4 | 2.0〜3.0x |
 
-Example: effective batch size=2, originally 10 epochs -> increase to 20-30 epochs
+例: 実効batch size=2 で元々10 epochsなら → 20〜30 epochs に増やす
                 """)
 
             mem_col1, mem_col2 = st.columns(2)
@@ -2257,23 +2761,23 @@ Example: effective batch size=2, originally 10 epochs -> increase to 20-30 epoch
                 gradient_accumulation_steps = st.number_input(
                     "Gradient accumulation steps",
                     min_value=1, max_value=32, value=default_accum,
-                    help="Accumulate gradients over multiple steps before updating. batch_size x accumulation = effective batch size"
+                    help="勾配を複数回蓄積してから更新。batch_size × accumulation = 実効batch size"
                 )
             with mem_col2:
                 forward_batch_size_ft = st.number_input(
                     "Eval batch size",
                     min_value=1, max_value=200, value=8,  # Default to 8 (memory-safe)
-                    help="Batch size for evaluation. Reduce (to 4 or 2) if OOM error occurs"
+                    help="評価時のバッチサイズ。OOMエラー時は小さくする（4または2）"
                 )
 
             # Show effective batch size and epoch recommendation
             effective_batch_size = batch_size * gradient_accumulation_steps
             if effective_batch_size == 12:
-                st.success(f"Effective batch size: {batch_size} x {gradient_accumulation_steps} = **{effective_batch_size}** (tutorial recommended)")
+                st.success(f"✓ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （チュートリアル推奨値）")
             elif effective_batch_size >= 6:
-                st.info(f"Effective batch size: {batch_size} x {gradient_accumulation_steps} = **{effective_batch_size}** (recommend 1.5-2x more Epochs)")
+                st.info(f"💡 Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （Epochs 1.5〜2倍推奨）")
             else:
-                st.warning(f"Effective batch size: {batch_size} x {gradient_accumulation_steps} = **{effective_batch_size}** (small value: recommend 2-3x more Epochs)")
+                st.warning(f"⚠️ Effective batch size: {batch_size} × {gradient_accumulation_steps} = **{effective_batch_size}** （小さい値: Epochs 2〜3倍推奨）")
 
             # Output settings
             st.subheader("Output")
@@ -2286,602 +2790,108 @@ Example: effective batch size=2, originally 10 epochs -> increase to 20-30 epoch
             submit_finetune = st.form_submit_button("🎯 Start Fine-tuning", type="primary")
 
         if submit_finetune:
-                # Validation based on classifier type
-                if classifier_type == "cell" and not label_column:
-                    st.error("Please select a label column for cell classification")
+            # Validation based on classifier type
+            if classifier_type == "cell" and not label_column:
+                st.error("Please select a label column for cell classification")
+                st.stop()
+            elif classifier_type == "gene":
+                try:
+                    import json as _json_ft
+                    gene_class_dict = _json_ft.loads(gene_class_input)
+                    n_classes = len(gene_class_dict)
+                except Exception:
+                    st.error("Invalid JSON format for gene classes")
                     st.stop()
-                elif classifier_type == "gene":
-                    try:
-                        import json
-                        gene_class_dict = json.loads(gene_class_input)
-                        n_classes = len(gene_class_dict)
-                    except json.JSONDecodeError:
-                        st.error("Invalid JSON format for gene classes")
-                        st.stop()
+            else:
+                n_classes = adata_ft.obs[label_column].nunique()
+                gene_class_dict = None
+
+            st.write(f"**Training {classifier_type} classifier for {n_classes} classes**")
+
+            try:
+                # ---- プレフライト（軽量処理のみ。学習本体は geneformer_worker.py で実行） ----
+                model_rel_path = GENEFORMER_MODELS[species_ft][model_choice_ft]
+                base_dir = os.path.dirname(os.path.dirname(__file__))
+                model_path = resolve_model_path(model_rel_path, base_dir)
+                is_hf_model = model_rel_path.startswith("hf://")
+                if is_hf_model:
+                    st.info(f"🤗 Using Hugging Face Hub model: {model_path}")
+
+                # Set up filter_data (optional, following Geneformer tutorial)
+                if classifier_type == "cell" and use_filter_ft and filter_column_ft and filter_values_ft:
+                    filter_data_dict = {filter_column_ft: filter_values_ft}
+                    st.info(f"Filtering by {filter_column_ft}: {filter_values_ft}")
                 else:
-                    n_classes = adata.obs[label_column].nunique()
-                    gene_class_dict = None
-
-                st.write(f"**Training {classifier_type} classifier for {n_classes} classes**")
-
-                with st.spinner("Fine-tuning Geneformer..."):
-                    progress_bar = st.progress(0)
-                    status_text = st.empty()
-
-                    try:
-                        import sys
-
-                        # Use species-specific Geneformer package
-                        if species_ft == "mouse":
-                            mouse_geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                  "geneformer_models/mouse-Geneformer-L12-E20")
-                            if mouse_geneformer_path not in sys.path:
-                                sys.path.insert(0, mouse_geneformer_path)
-                            from geneformer import Classifier
-                        else:
-                            geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                            "geneformer_models/Geneformer")
-                            if geneformer_path not in sys.path:
-                                sys.path.insert(0, geneformer_path)
-                            from geneformer import Classifier
-
-                        status_text.text("Preparing data...")
-                        progress_bar.progress(10)
-
-                        model_rel_path = GENEFORMER_MODELS[species_ft][model_choice_ft]
-                        base_dir = os.path.dirname(os.path.dirname(__file__))
-                        model_path = resolve_model_path(model_rel_path, base_dir)
-                        is_hf_model = model_rel_path.startswith("hf://")
-
-                        if is_hf_model:
-                            st.info(f"🤗 Using Hugging Face Hub model: {model_path}")
-
-                        # Prepare directories (use shared tokenized data)
-                        prepared_data_dir = os.path.join(geneformer_temp_dir, "prepared_data")
-                        output_model_dir = os.path.join(geneformer_temp_dir, "finetuned_models", output_model_name)
-                        for d in [prepared_data_dir, output_model_dir]:
-                            os.makedirs(d, exist_ok=True)
-
-                        # Use shared tokenized data from Data Preparation
-                        tokenized_dataset_path = tokenized_path_shared
-                        filter_info = st.session_state.geneformer_prep_filter_info
-
-                        status_text.text("Using prepared tokenized data...")
-                        progress_bar.progress(20)
-
-                        # Display filter info from Data Preparation
-                        if filter_info['removed'] > 0:
-                            st.info(f"ℹ️ Using tokenized data: {filter_info['filtered']}/{filter_info['original']} cells (filtered in Data Preparation)")
-                        else:
-                            st.info(f"ℹ️ Using tokenized data: {filter_info['original']} cells")
-
-                        status_text.text("Preparing training data...")
-                        progress_bar.progress(30)
-
-                        # Set up filter_data (optional, following Geneformer tutorial)
-                        if classifier_type == "cell" and use_filter_ft and filter_column_ft and filter_values_ft:
-                            filter_data_dict = {filter_column_ft: filter_values_ft}
-                            st.info(f"Filtering by {filter_column_ft}: {filter_values_ft}")
-                        else:
-                            filter_data_dict = None
-
-                        # Branch based on training mode
-                        if training_mode == "Multi-task" and classifier_type == "cell":
-                            # ===== Multi-task Classification (MTLClassifier) =====
-                            st.info(f"🔄 Multi-task training on: {', '.join(task_columns)}")
-
-                            # Import MTLClassifier
-                            from geneformer import MTLClassifier
-
-                            # Prepare data splits manually for MTLClassifier
-                            from datasets import load_from_disk
-                            from sklearn.model_selection import train_test_split
-
-                            status_text.text("Loading and splitting data for multi-task...")
-                            progress_bar.progress(35)
-
-                            # Load tokenized dataset
-                            dataset = load_from_disk(tokenized_dataset_path)
-
-                            # Apply filter if specified
-                            if filter_data_dict:
-                                for col, values in filter_data_dict.items():
-                                    if col in dataset.column_names:
-                                        dataset = dataset.filter(lambda x: x[col] in values)
-
-                            # Apply class balancing if enabled
-                            if st.session_state.get('geneformer_ft_balance', False):
-                                balance_col = st.session_state.get('geneformer_ft_balance_col', label_column)
-                                balance_n = st.session_state.get('geneformer_ft_balance_n', 0)
-                                if balance_col and balance_n > 0 and balance_col in dataset.column_names:
-                                    status_text.text(f"Balancing classes (each {balance_n} cells)...")
-
-                                    # Get indices for each class and downsample
-                                    balanced_indices = []
-                                    for class_val in set(dataset[balance_col]):
-                                        class_indices = [i for i, v in enumerate(dataset[balance_col]) if v == class_val]
-                                        if len(class_indices) > balance_n:
-                                            np.random.seed(42)
-                                            class_indices = np.random.choice(class_indices, balance_n, replace=False).tolist()
-                                        balanced_indices.extend(class_indices)
-
-                                    np.random.seed(42)
-                                    np.random.shuffle(balanced_indices)
-                                    dataset = dataset.select(balanced_indices)
-                                    st.success(f"✓ Balanced dataset: {len(dataset)} cells")
-
-                            # Split into train/val/test
-                            indices = list(range(len(dataset)))
-                            train_idx, temp_idx = train_test_split(indices, train_size=train_split, random_state=42)
-                            val_idx, test_idx = train_test_split(temp_idx, train_size=0.5, random_state=42)
-
-                            train_dataset = dataset.select(train_idx)
-                            val_dataset = dataset.select(val_idx)
-                            test_dataset = dataset.select(test_idx)
-
-                            # Save splits
-                            mtl_data_dir = os.path.join(prepared_data_dir, "mtl_splits")
-                            os.makedirs(mtl_data_dir, exist_ok=True)
-                            train_path = os.path.join(mtl_data_dir, "train.dataset")
-                            val_path = os.path.join(mtl_data_dir, "val.dataset")
-                            test_path = os.path.join(mtl_data_dir, "test.dataset")
-
-                            train_dataset.save_to_disk(train_path)
-                            val_dataset.save_to_disk(val_path)
-                            test_dataset.save_to_disk(test_path)
-
-                            st.write(f"Data split: Train={len(train_dataset)}, Val={len(val_dataset)}, Test={len(test_dataset)}")
-
-                            status_text.text("Initializing Multi-task Classifier...")
-                            progress_bar.progress(40)
-
-                            # Initialize MTLClassifier
-                            mtl_results_dir = os.path.join(output_model_dir, "mtl_results")
-                            os.makedirs(mtl_results_dir, exist_ok=True)
-
-                            # For Hub models, pass model ID directly; for local, use absolute path
-                            pretrained_path_mtl = model_path if is_hf_model else os.path.abspath(model_path)
-                            mc = MTLClassifier(
-                                task_columns=task_columns,
-                                study_name=output_model_name,
-                                pretrained_path=pretrained_path_mtl,
-                                train_path=train_path,
-                                val_path=val_path,
-                                test_path=test_path,
-                                model_save_path=output_model_dir,
-                                results_dir=mtl_results_dir,
-                                trials_result_path=os.path.join(mtl_results_dir, "trials.txt"),
-                                tensorboard_log_dir=os.path.join(mtl_results_dir, "tb_logs"),
-                                batch_size=batch_size,
-                                epochs=num_epochs,
-                                n_trials=3,  # Reduced for faster training
-                                use_manual_hyperparameters=True,
-                                manual_hyperparameters={
-                                    "learning_rate": learning_rate,
-                                    "max_layers_to_freeze": freeze_layers,
-                                    "task_weights": [1.0] * len(task_columns),
-                                },
-                            )
-
-                            status_text.text("Training Multi-task Classifier (this may take a while)...")
-                            progress_bar.progress(50)
-
-                            # Run training
-                            mc.run_optuna_study()
-
-                            status_text.text("Evaluating on test set...")
-                            progress_bar.progress(80)
-
-                            # Evaluate
-                            mc.load_and_evaluate_test_model()
-
-                            # Save model
-                            mc.save_model_without_heads()
-
-                            progress_bar.progress(90)
-                            all_metrics = {"multi_task": True, "task_columns": task_columns}
-
-                        else:
-                            # ===== Single-task Classification (Classifier) =====
-                            # Create state dictionary based on classifier type
-                            # state_key is the classification column selected by user
-                            if classifier_type == "cell":
-                                cell_state_dict = {
-                                    "state_key": label_column,
-                                    "states": "all"
-                                }
-                                gene_class_dict = None
-                            else:
-                                # Gene classifier - cell_state_dict is not used
-                                cell_state_dict = None
-
-                            # Training arguments (dict, not TrainingArguments object)
-                            # The Classifier class creates TrainingArguments internally
-                            training_args = {
-                                "num_train_epochs": num_epochs,
-                                "per_device_train_batch_size": batch_size,
-                                "per_device_eval_batch_size": batch_size,
-                                "learning_rate": learning_rate,
-                                "warmup_steps": warmup_steps,
-                                "gradient_accumulation_steps": gradient_accumulation_steps,
-                                # Save best model based on eval_macro_f1
-                                "load_best_model_at_end": True,
-                                "metric_for_best_model": "eval_macro_f1",
-                                "greater_is_better": True,
-                                "evaluation_strategy": "epoch",
-                                "logging_strategy": "epoch",
-                            }
-
-                            # Build classifier kwargs
-                            classifier_kwargs = {
-                                "training_args": training_args,
-                                "freeze_layers": freeze_layers,
-                                "num_crossval_splits": 1,
-                                "split_sizes": {"train": train_split, "valid": (1-train_split)/2, "test": (1-train_split)/2},
-                                "forward_batch_size": forward_batch_size_ft,  # Batch size for evaluation
-                            }
-                            if filter_data_dict:
-                                classifier_kwargs["filter_data"] = filter_data_dict
-
-                            # Apply class balancing if enabled (use max_ncells_per_class)
-                            if st.session_state.get('geneformer_ft_balance', False):
-                                balance_n = st.session_state.get('geneformer_ft_balance_n', 0)
-                                if balance_n > 0:
-                                    classifier_kwargs["max_ncells_per_class"] = balance_n
-                                    st.info(f"✓ Class balancing enabled: max {balance_n} cells per class")
-
-                            # Initialize classifier with appropriate parameters
-                            if classifier_type == "cell":
-                                classifier = Classifier(
-                                    classifier="cell",
-                                    cell_state_dict=cell_state_dict,
-                                    **classifier_kwargs
-                                )
-                            else:
-                                # Gene classifier
-                                classifier = Classifier(
-                                    classifier="gene",
-                                    gene_class_dict=gene_class_dict,
-                                    **classifier_kwargs
-                                )
-
-                            status_text.text("Preparing dataset splits...")
-                            progress_bar.progress(40)
-
-                            # Prepare data
-                            classifier.prepare_data(
-                                input_data_file=tokenized_dataset_path,
-                                output_directory=prepared_data_dir,
-                                output_prefix="classifier"
-                            )
-
-                            status_text.text("Training classifier...")
-                            progress_bar.progress(50)
-
-                            # Use validate() method as per Geneformer tutorial
-                            # prepare_data creates: {prefix}_labeled_train.dataset, {prefix}_labeled_test.dataset, {prefix}_id_class_dict.pkl
-                            train_data_path = os.path.join(prepared_data_dir, "classifier_labeled_train.dataset")
-                            test_data_path = os.path.join(prepared_data_dir, "classifier_labeled_test.dataset")
-                            id_class_dict_path = os.path.join(prepared_data_dir, "classifier_id_class_dict.pkl")
-
-                            # Determine which file to use for training
-                            if os.path.exists(train_data_path):
-                                prepared_input_file = train_data_path
-                            else:
-                                prepared_input_file = os.path.join(prepared_data_dir, "classifier_labeled.dataset")
-
-                            # Train and validate using validate() method
-                            # Use absolute paths for local files, but keep Hub model IDs as-is
-                            model_dir_for_validate = model_path if is_hf_model else os.path.abspath(model_path)
-                            all_metrics = classifier.validate(
-                                model_directory=model_dir_for_validate,
-                                prepared_input_data_file=os.path.abspath(prepared_input_file),
-                                id_class_dict_file=os.path.abspath(id_class_dict_path),
-                                output_directory=os.path.abspath(output_model_dir),
-                                output_prefix="classifier",
-                                predict_eval=True
-                            )
-
-                            # Display validation metrics
-                            st.subheader("Training/Validation Metrics")
-                            if all_metrics:
-                                if isinstance(all_metrics, dict):
-                                    # Helper function to extract numeric value from metrics (may be list or scalar)
-                                    def get_metric_value(metrics_dict, *keys):
-                                        for key in keys:
-                                            val = metrics_dict.get(key)
-                                            if val is not None:
-                                                if isinstance(val, (list, np.ndarray)):
-                                                    return float(np.mean(val)) if len(val) > 0 else None
-                                                elif isinstance(val, (int, float, np.floating)):
-                                                    return float(val)
-                                        return None
-
-                                    col1, col2, col3 = st.columns(3)
-                                    with col1:
-                                        acc = get_metric_value(all_metrics, 'acc', 'accuracy')
-                                        if acc is not None:
-                                            st.metric("Accuracy", f"{acc:.4f}")
-                                    with col2:
-                                        f1 = get_metric_value(all_metrics, 'macro_f1', 'f1')
-                                        if f1 is not None:
-                                            st.metric("Macro F1", f"{f1:.4f}")
-                                    with col3:
-                                        wf1 = get_metric_value(all_metrics, 'weighted_f1')
-                                        if wf1 is not None:
-                                            st.metric("Weighted F1", f"{wf1:.4f}")
-                                    # Show all metrics for debugging
-                                    with st.expander("All metrics"):
-                                        # Convert non-serializable types for JSON display
-                                        display_metrics = {}
-                                        for k, v in all_metrics.items():
-                                            if callable(v):
-                                                continue
-                                            elif isinstance(v, np.ndarray):
-                                                display_metrics[k] = v.tolist()
-                                            elif isinstance(v, (list, dict, str, int, float, bool, type(None))):
-                                                display_metrics[k] = v
-                                            else:
-                                                display_metrics[k] = str(v)
-                                        st.json(display_metrics)
-                                else:
-                                    st.write(f"Metrics: {all_metrics}")
-
-                            progress_bar.progress(90)
-                            status_text.text("Evaluating on test set...")
-
-                            # Evaluate on held-out test set
-                            # validate saves model in dated subdirectory like: 260118_geneformer_cellClassifier_classifier/ksplit1
-                            ksplit_model_dir = None
-                            for subdir in os.listdir(output_model_dir):
-                                subdir_path = os.path.join(output_model_dir, subdir)
-                                if os.path.isdir(subdir_path) and "cellclassifier" in subdir.lower():
-                                    ksplit_path = os.path.join(subdir_path, "ksplit1")
-                                    if os.path.exists(ksplit_path):
-                                        ksplit_model_dir = ksplit_path
-                                        break
-
-                            if os.path.exists(test_data_path) and ksplit_model_dir and os.path.exists(ksplit_model_dir):
-                                # Use absolute path for model directory
-                                ksplit_model_dir_abs = os.path.abspath(ksplit_model_dir)
-                                test_metrics = classifier.evaluate_saved_model(
-                                    model_directory=ksplit_model_dir_abs,
-                                    id_class_dict_file=os.path.abspath(id_class_dict_path),
-                                    test_data_file=os.path.abspath(test_data_path),
-                                    output_directory=os.path.abspath(output_model_dir),
-                                    output_prefix="test_eval"
-                                )
-                                st.subheader("Test Set Metrics")
-                                test_acc = test_metrics.get('acc', 0)
-                                test_f1 = test_metrics.get('macro_f1', 0)
-                                col1, col2 = st.columns(2)
-                                with col1:
-                                    st.metric("Accuracy", f"{test_acc:.4f}")
-                                with col2:
-                                    st.metric("Macro F1", f"{test_f1:.4f}")
-
-                                # Interpretation guide
-                                with st.expander("Metrics Interpretation Guide", expanded=True):
-                                    st.markdown("""
-### Accuracy
-Proportion of correct predictions out of all predictions. Easily biased toward the majority class.
-
-| Score    | Rating           |
-|----------|------------------|
-| 0.9+     | Excellent        |
-| 0.7-0.9  | Good             |
-| 0.5-0.7  | Room for improvement |
-| Below 0.5| Equivalent to random (for 2-class) |
-
----
-
-### Macro F1
-**Simple average** of F1 scores across all classes. Sensitive to class imbalance.
-
-**What is F1 score?**
-- **Precision**: Among "predicted as A", the fraction that was actually A
-- **Recall**: Among actual A, the fraction correctly predicted as A
-- **F1 = 2 x (Precision x Recall) / (Precision + Recall)**: Harmonic mean of both
-
-**Macro F1 example (2 classes: DTX, PBS):**
-```
-F1(DTX) = 0.30, F1(PBS) = 0.80
-Macro F1 = (0.30 + 0.80) / 2 = 0.55
-```
-
-| Score    | Rating                         |
-|----------|--------------------------------|
-| 0.8+     | Excellent (good across all classes) |
-| 0.6-0.8  | Good                           |
-| 0.4-0.6  | Weak prediction for some classes |
-| Below 0.4| Problems predicting certain classes |
-
----
-
-### Why check both metrics?
-
-| Pattern          | Accuracy | Macro F1 | Interpretation                  |
-|-----------------|----------|----------|---------------------------------|
-| Ideal           | High     | High     | Good prediction across all classes |
-| Class imbalance | High     | Low      | Only majority class predicted well |
-| Underfitting    | Low      | Low      | Model has not learned            |
-
-**Example: Class imbalance problem**
-```
-Data: DTX 70 cells, PBS 230 cells
-
-If all predicted as PBS:
-  Accuracy = 230/300 = 0.77   <- looks high!
-  F1(DTX) = 0                 <- DTX not predicted at all
-  F1(PBS) = 0.87
-  Macro F1 = 0.43             <- detects the problem!
-```
-                                    """)
-
-                                    # Diagnosis based on metrics with specific parameter recommendations
-                                    st.markdown("---")
-                                    st.markdown("**Diagnosis:**")
-
-                                    # Get current training settings for recommendations
-                                    current_epochs = num_epochs
-                                    current_lr = learning_rate
-
-                                    # Detailed diagnosis based on accuracy thresholds
-                                    if test_acc < 0.5:
-                                        # Worse than random - serious issue
-                                        st.error(f"""
-**Serious training failure** (Accuracy {test_acc:.1%} < 50%)
-
-For a 2-class problem, accuracy below 50% is worse than random prediction.
-The model may be learning in the wrong direction.
-
-**Recommended parameter adjustments:**
-""")
-                                        # Create recommendation table
-                                        rec_epochs = max(10, current_epochs * 3)
-                                        st.markdown(f"""
-| Parameter | Current | Recommended | Reason |
-|-----------|---------|-------------|--------|
-| **Epochs** | {current_epochs} | **{rec_epochs}** | Significantly insufficient training |
-| Learning rate | {current_lr:.0e} | **1e-5** | More careful learning |
-| Class balance | - | **Enable** | Address imbalance |
-
-**Step-by-step approach:**
-1. First increase Epochs to **{min(10, rec_epochs)}** and re-run
-2. If no improvement, increase to **{rec_epochs}**
-3. If still no improvement, lower learning rate to **1e-5**
-4. Check class distribution and enable balancing
-""")
-                                    elif test_acc >= 0.7 and test_f1 < 0.5:
-                                        st.warning(f"""
-**Class imbalance problem** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
-
-When accuracy is high but Macro F1 is low, the model is only predicting the majority class.
-
-**Recommended parameter adjustments:**
-""")
-                                        rec_epochs = max(10, current_epochs + 5)
-                                        st.markdown(f"""
-| Parameter | Current | Recommended | Reason |
-|-----------|---------|-------------|--------|
-| **Class balance** | - | **Required** | Imbalance is the main cause |
-| Epochs | {current_epochs} | **{rec_epochs}** | Strengthen minority class learning |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | No change needed |
-
-**Approach:**
-1. **Enable class balancing and re-run** (most important)
-2. If insufficient improvement, increase Epochs to {rec_epochs}
-""")
-                                    elif test_acc < 0.6 and test_f1 < 0.5:
-                                        st.warning(f"""
-**Underfitting** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
-
-The model has not sufficiently learned the differences between classes.
-
-**Recommended parameter adjustments:**
-""")
-                                        rec_epochs = max(15, current_epochs * 2)
-                                        st.markdown(f"""
-| Parameter | Current | Recommended | Reason |
-|-----------|---------|-------------|--------|
-| **Epochs** | {current_epochs} | **{rec_epochs}** | Insufficient training |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | Keep for now |
-| Class balance | - | Recommended | Effective in combination |
-
-**Step-by-step approach:**
-1. Increase Epochs to **{current_epochs + 5}** and re-run
-2. If accuracy below 60%, increase to **{rec_epochs}**
-3. If still below 70%, adjust learning rate to **1e-5**
-""")
-                                    elif test_acc >= 0.6 and test_f1 >= 0.5 and (test_acc < 0.8 or test_f1 < 0.7):
-                                        st.info(f"""
-**Room for improvement** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
-
-The model is learning but is not yet optimal.
-
-**Recommended parameter adjustments:**
-""")
-                                        rec_epochs = current_epochs + 5
-                                        st.markdown(f"""
-| Parameter | Current | Recommended | Expected Effect |
-|-----------|---------|-------------|-----------------|
-| Epochs | {current_epochs} | **{rec_epochs}** | +5-10% improvement |
-| Learning rate | {current_lr:.0e} | {current_lr:.0e} | Keep |
-
-**Fine-tuning options:**
-- Increasing epochs to **{rec_epochs}** may improve performance
-- For 80%+ accuracy, try **{rec_epochs + 5}** epochs
-""")
-                                    elif test_acc >= 0.8 and test_f1 >= 0.7:
-                                        st.success(f"""
-**Good model performance** (Accuracy {test_acc:.1%}, F1 {test_f1:.2f})
-
-Both metrics are high with appropriate predictions across all classes.
-This model can be used for Prediction and In Silico Perturbation.
-
-**Current settings:** Epochs={current_epochs}, LR={current_lr:.0e}
-""")
-                            else:
-                                st.warning("Test set evaluation skipped (test data or model not found)")
-
-                        progress_bar.progress(100)
-                        status_text.text("Fine-tuning complete!")
-
-                        # Copy id_class_dict to model directory for later use
-                        import shutil
-                        dest_id_class_dict = os.path.join(output_model_dir, "id_class_dict.pkl")
-                        shutil.copy(id_class_dict_path, dest_id_class_dict)
-
-                        st.session_state.geneformer_finetuned_model_dir = output_model_dir
-                        st.session_state.geneformer_finetune_complete = True
-                        st.session_state.geneformer_finetune_n_classes = n_classes
-                        st.session_state.geneformer_finetune_label_col = label_column
-                        st.session_state.geneformer_finetune_classifier_type = classifier_type
-                        st.session_state.geneformer_finetune_id_class_dict_path = dest_id_class_dict
-
-                        st.success(f"✅ Fine-tuning completed! Model saved to: {output_model_name}")
-
-                    except Exception as e:
-                        error_msg = str(e)
-                        st.error(f"Error during fine-tuning: {error_msg}")
-
-                        # Provide specific guidance for OOM errors
-                        if "OutOfMemoryError" in error_msg or "CUDA out of memory" in error_msg:
-                            st.warning("""
-### CUDA Out of Memory - Troubleshooting
-
-GPU memory is insufficient. Try the following solutions:
-
-**1. Reduce Batch size / Gradient accumulation**
-- Batch size: {batch_size} -> 2
-- Gradient accumulation: 1
-
-**2. Reduce Eval batch size**
-- 8 -> 4 -> 2
-
-**3. Select Model input size = 2048 in Data Preparation**
-- Saves significantly more memory than 4096
-
-**4. Reduce data volume**
-- Limit the number of cells per class with Class balancing
-
-**Important: If you reduce Batch size x Accumulation, increase Epochs**
-- If effective batch size is reduced from 12 to 2: increase Epochs 2-3x
-- Example: 10 epochs -> 20-30 epochs
-                            """.format(batch_size=batch_size))
-
-                        # Check for multiprocessing error and suggest fix
-                        error_msg_lower = error_msg.lower()
-                        if "subprocess" in error_msg_lower or "multiprocessing" in error_msg_lower or "died during map" in error_msg_lower:
-                            st.warning("**Hint:** A multiprocessing error occurred. Set **Num processes to 1** and retry.")
-
-                        st.exception(e)
+                    filter_data_dict = None
+
+                # クラスバランス化設定（UI で選択済みの値を渡す）
+                balance_n = None
+                balance_col = None
+                if st.session_state.get('geneformer_ft_balance', False):
+                    balance_n = int(st.session_state.get('geneformer_ft_balance_n', 0)) or None
+                    balance_col = st.session_state.get('geneformer_ft_balance_col', label_column)
+                    if balance_n:
+                        st.info(f"✓ Class balancing enabled: max {balance_n} cells per class")
+
+                training_mode_cfg = "multitask" if (training_mode == "Multi-task" and classifier_type == "cell") else "single"
+                if training_mode_cfg == "multitask":
+                    st.info(f"🔄 Multi-task training on: {', '.join(task_columns)}")
+
+                # Fine-tuning 本体（Classifier.prepare_data → validate →
+                # evaluate_saved_model / MTLClassifier + optuna）はバックグラウンド
+                # ジョブとして実行する（GPU で数十分〜数時間かかるため）
+                job_config = {
+                    "species_model": species_ft,
+                    "tokenized_dataset_path": os.path.abspath(tokenized_path_shared),
+                    "model_path": model_path if is_hf_model else os.path.abspath(model_path),
+                    "is_hf_model": is_hf_model,
+                    "classifier_type": classifier_type,
+                    "training_mode": training_mode_cfg,
+                    "label_column": label_column,
+                    "task_columns": task_columns,
+                    "gene_class_dict": gene_class_dict,
+                    "filter_data": filter_data_dict,
+                    "balance_n_per_class": balance_n,
+                    "balance_column": balance_col,
+                    "n_classes": int(n_classes),
+                    "output_model_name": output_model_name,
+                    "num_epochs": int(num_epochs),
+                    "batch_size": int(batch_size),
+                    "learning_rate": float(learning_rate),
+                    "warmup_steps": int(warmup_steps),
+                    "gradient_accumulation_steps": int(gradient_accumulation_steps),
+                    "train_split": float(train_split),
+                    "freeze_layers": int(freeze_layers),
+                    "forward_batch_size": int(forward_batch_size_ft),
+                }
+                job_id, _job_dir = submit_geneformer_job("finetune", job_config)
+                st.success(f"✅ Fine-tuning job を投入しました (ID: {job_id})。"
+                           "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
+                st.info("ブラウザを閉じても学習は継続します（GPU で数十分〜数時間）。"
+                        "読み込んだモデルは Prediction / In Silico Perturbation / "
+                        "State Transition タブから使用できます。")
+            except Exception as e:
+                st.error(f"Job submission failed: {e}")
+                st.exception(e)
+
+        # ========================================
+        # Job Monitor（Fine-tuning ジョブ）
+        # ========================================
+        st.divider()
+        render_geneformer_job_monitor("finetune", "gf_ft",
+                                      on_load=load_finetune_job_results,
+                                      load_label="📥 結果を読み込む（このセッションで使用）")
 
         # Fine-tuning results
         if st.session_state.geneformer_finetune_complete:
             st.subheader("Fine-tuning Results")
 
             output_model_dir = st.session_state.geneformer_finetuned_model_dir
+
+            # バックグラウンドジョブ由来のメトリクス（result.json）があれば表示
+            if st.session_state.get("geneformer_finetune_job_metrics"):
+                render_finetune_metrics(
+                    st.session_state.geneformer_finetune_job_metrics)
 
             # List output files (use cached values if available)
             if os.path.exists(output_model_dir):
@@ -2959,7 +2969,7 @@ GPU memory is insufficient. Try the following solutions:
                         if len(eval_results) > 1:
                             last_f1 = df_epochs.iloc[-1]['Macro F1']
                             if last_f1 < best_f1:
-                                st.info(f"Overfitting detected: Epoch {best_epoch} was the best. The best model has been saved due to load_best_model_at_end=True.")
+                                st.info(f"💡 過学習検出: Epoch {best_epoch} がベスト。load_best_model_at_end=True により、ベストモデルが保存されています。")
 
                 # Download model - use expander to avoid running on every render
                 with st.expander("📥 Download Model", expanded=False):
@@ -3037,10 +3047,10 @@ GPU memory is insufficient. Try the following solutions:
 with tab2:
     st.header("Prediction with Fine-tuned Model")
     st.markdown("""
-    Classify data using a fine-tuned model.
+    Fine-tunedモデルを使用してデータを分類します。
 
-    - **Same data**: Evaluate and verify the model (uses data prepared in Data Preparation)
-    - **New data**: Classify unknown samples (upload a new h5ad file)
+    - **同じデータ**: モデルの評価・確認（Data Preparationで準備したデータを使用）
+    - **新しいデータ**: 未知サンプルの分類（新しいh5adファイルをアップロード）
     """)
 
     # Check for fine-tuned model
@@ -3141,6 +3151,13 @@ with tab2:
                 type=['h5ad'],
                 key="geneformer_h5ad_predict"
             )
+            if uploaded_h5ad_predict is None:
+                _server_h5ad_predict = server_file_tree_browser(
+                    label="またはサーバーからh5adを選択 (SCALA Personal Folders)",
+                    root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+                    key_prefix="gf_predict", multiple=False)
+                if _server_h5ad_predict:
+                    uploaded_h5ad_predict = ServerUploadedFile(_server_h5ad_predict)
 
             if uploaded_h5ad_predict:
                 # Only process if file changed (same pattern as ISP tab)
@@ -3149,8 +3166,18 @@ with tab2:
 
                     with st.spinner("Reading file..."):
                         temp_h5ad_path = os.path.join(geneformer_temp_dir, "input_predict.h5ad")
-                        with open(temp_h5ad_path, "wb") as f:
-                            f.write(uploaded_h5ad_predict.read())
+                        if os.path.exists(temp_h5ad_path):
+                            # 前回分がハードリンクの可能性があるため削除してから書き直す
+                            os.remove(temp_h5ad_path)
+                        if isinstance(uploaded_h5ad_predict, ServerUploadedFile):
+                            # サーバー上のファイルはメモリに載せずハードリンク/コピー
+                            try:
+                                os.link(uploaded_h5ad_predict.path, temp_h5ad_path)
+                            except OSError:
+                                shutil.copy2(uploaded_h5ad_predict.path, temp_h5ad_path)
+                        else:
+                            with open(temp_h5ad_path, "wb") as f:
+                                f.write(uploaded_h5ad_predict.read())
 
                         # Use cached loading
                         file_hash = get_file_hash(temp_h5ad_path)
@@ -3456,8 +3483,8 @@ with tab4:
     st.markdown("""
     **Goal-state directed perturbation analysis**
 
-    Identifies genes that promote transition from a specific cell state (start_state) to a target state (goal_state).
-    Uses a fine-tuned model to perform directional perturbation analysis of cell states.
+    特定の細胞状態（start_state）から目標状態（goal_state）への遷移を促進する遺伝子を同定します。
+    Fine-tunedモデルを使用して、細胞状態の方向性を持った摂動解析を行います。
     """)
 
     # Variables initialization
@@ -3509,7 +3536,7 @@ with tab4:
                 options=metadata_cols_state,
                 index=0,
                 key="state_column_select",
-                help="Column to use for state transition analysis"
+                help="状態遷移解析に使用するカラム"
             )
 
         unique_states = get_state_unique_values(state_column)
@@ -3611,7 +3638,7 @@ with tab4:
             }[x],
             index=1,  # Default to HVG+TF
             key="state_gene_mode",
-            help="HVG intersect TF: Reduces computation time by focusing on TFs while analyzing biologically important genes"
+            help="HVG∩TF: TFのみに絞ることで計算時間を短縮しつつ、生物学的に重要な遺伝子を解析"
         )
 
         # Mode-specific options
@@ -3619,7 +3646,7 @@ with tab4:
             genes_to_perturb_state = st.text_area(
                 "Genes to perturb",
                 placeholder="TP53\nCDKN2A\nMYC",
-                help="Enter one gene per line",
+                help="1行に1遺伝子を入力",
                 key="state_manual_genes"
             )
             n_top_hvg = 2000  # Default, not used
@@ -3629,20 +3656,20 @@ with tab4:
             col_hvg1, col_hvg2 = st.columns(2)
             with col_hvg1:
                 n_top_hvg = st.number_input("Top N HVGs", 500, 5000, 2000, key="state_n_hvg",
-                                             help="Select top N highly variable genes")
+                                             help="高変動遺伝子の上位N個を選択")
             with col_hvg2:
-                st.info("TF list: SCENIC database")
+                st.info("✅ TFリスト: SCENIC database")
 
             additional_genes_state = st.text_area(
                 "Additional genes to include (optional)",
                 placeholder="STAT3\nNFKB1\nJUN",
-                help="Genes to add to the HVG intersect TF list (non-TF genes are also OK). One gene per line.",
+                help="HVG∩TFリストに追加したい遺伝子（TF以外も可）。1行に1遺伝子。",
                 key="state_additional_genes"
             )
             genes_to_perturb_state = ""  # Not used in this mode
 
         else:  # all mode
-            st.warning("All genes mode: This will take a very long time")
+            st.warning("⚠️ All genes mode: 非常に時間がかかります")
             genes_to_perturb_state = ""
             n_top_hvg = 2000
             additional_genes_state = ""
@@ -3741,7 +3768,7 @@ with tab4:
                     # Manual input mode
                     if genes_to_perturb_state.strip():
                         gene_list_raw_state = [g.strip() for g in genes_to_perturb_state.replace(',', '\n').replace('\t', '\n').split('\n') if g.strip()]
-                        gene_list_state, unresolved_state, symbol_to_ensembl_state, ensembl_to_symbol_state = resolve_gene_names(gene_list_raw_state, species_state)
+                        gene_list_state, unresolved_state, symbol_to_ensembl_state, ensembl_to_symbol_state = resolve_gene_names_auto(gene_list_raw_state, species_state)
 
                         if unresolved_state:
                             st.warning(f"⚠️ Could not resolve: {', '.join(unresolved_state[:10])}")
@@ -3826,7 +3853,7 @@ with tab4:
                     # Get HVGs from tokenized data's source adata
                     adata_hvg = st.session_state.get("geneformer_adata_working")
                     if adata_hvg is None:
-                        st.error("Tokenized data from Data Preparation not found")
+                        st.error("Data Preparationでtokenizeされたデータが見つかりません")
                         st.stop()
 
                     # Compute HVGs if not already done
@@ -3836,8 +3863,18 @@ with tab4:
                     st.write(f"  - HVGs: {len(hvg_genes)} genes")
 
                     # Intersection
-                    tf_set = set([g.upper() for g in tf_list])  # Normalize case
-                    hvg_tf_genes = [g for g in hvg_genes if g.upper() in tf_set]
+                    if st.session_state.get("geneformer_prep_ortholog_active"):
+                        # adata var_names are human Ensembl IDs → map TF symbols to ENSG first
+                        _hn, _hci = get_gene_name_to_ensembl_dict("human")
+                        tf_ensg = set()
+                        for g in tf_list:
+                            e = _hn.get(g) or _hci.get(g.lower())
+                            if e:
+                                tf_ensg.add(e)
+                        hvg_tf_genes = [g for g in hvg_genes if g in tf_ensg]
+                    else:
+                        tf_set = set([g.upper() for g in tf_list])  # Normalize case
+                        hvg_tf_genes = [g for g in hvg_genes if g.upper() in tf_set]
                     st.write(f"  - **HVG ∩ TF: {len(hvg_tf_genes)} genes**")
 
                     # Add additional genes if specified
@@ -3857,7 +3894,7 @@ with tab4:
                         st.stop()
 
                     # Resolve to Ensembl IDs
-                    gene_list_state, unresolved_state, symbol_to_ensembl_state, ensembl_to_symbol_state = resolve_gene_names(hvg_tf_genes, species_state)
+                    gene_list_state, unresolved_state, symbol_to_ensembl_state, ensembl_to_symbol_state = resolve_gene_names_auto(hvg_tf_genes, species_state)
 
                     if unresolved_state:
                         st.warning(f"⚠️ Could not resolve {len(unresolved_state)} genes")
@@ -3927,758 +3964,370 @@ with tab4:
                     ensembl_to_symbol_state = {}
                     st.info("ℹ️ All genes mode: Testing all genes in dataset (this may take a long time)")
 
-                with st.spinner("Running State Transition Analysis..."):
-                        progress_bar = st.progress(0)
-                        status_text = st.empty()
+                # ---- バックグラウンドジョブとして投入 ----
+                # EmbExtractor（state embeddings）・遺伝子ごとの摂動ループ・
+                # ranksums/FDR 計算はすべて geneformer_worker.py 内で実行される
+                # （state_embs_dict は torch tensor のため同一プロセス内で生成する必要がある）
+                try:
+                    job_config = {
+                        "species_model": species_state,
+                        "tokenized_dataset_path": os.path.abspath(tokenized_path_state),
+                        "model_path": os.path.abspath(state_model_path),
+                        "state_column": state_column,
+                        "start_state": start_state,
+                        "goal_state": goal_state,
+                        "alt_states": alt_states,
+                        "state_num_classes": int(state_num_classes),
+                        "gene_list": gene_list_state,  # 解決済み Ensembl ID リスト or "all"
+                        "ensembl_to_symbol": ensembl_to_symbol_state,
+                        "perturb_type": perturb_type_state,
+                        "forward_batch_size": int(forward_batch_size_state),
+                        "max_ncells": int(max_ncells_state) if max_ncells_state > 0 else None,
+                        "nproc": int(nproc_state),
+                    }
+                    job_id, _job_dir = submit_geneformer_job("state_transition", job_config)
+                    n_genes_disp = "all" if gene_list_state == "all" else len(gene_list_state)
+                    st.success(f"✅ State Transition job を投入しました (ID: {job_id}, genes: {n_genes_disp})。"
+                               "下の Job Monitor で進捗を確認し、完了後に「結果を読み込む」を押してください。")
+                    st.info("ブラウザを閉じても計算は継続します（遺伝子ごとに摂動を実行するため、"
+                            "遺伝子数に応じて数時間かかることがあります）。進捗は Job Monitor に "
+                            "遺伝子単位で表示されます。")
+                except Exception as e:
+                    st.error(f"Job submission failed: {e}")
+                    st.exception(e)
 
-                        try:
-                            import sys
+        # ========================================
+        # Job Monitor（State Transition ジョブ）
+        # ========================================
+        st.divider()
+        render_geneformer_job_monitor("state_transition", "gf_state",
+                                      on_load=load_state_transition_job_results)
 
-                            # Use species-specific Geneformer package
-                            if species_state == "mouse":
-                                mouse_geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                      "geneformer_models/mouse-Geneformer-L12-E20")
-                                if mouse_geneformer_path not in sys.path:
-                                    sys.path.insert(0, mouse_geneformer_path)
-                                # Mouse-Geneformer doesn't have EmbExtractor - state embeddings computed internally
-                                from geneformer import InSilicoPerturber, InSilicoPerturberStats
-                            else:
-                                geneformer_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                "geneformer_models/Geneformer")
-                                if geneformer_path not in sys.path:
-                                    sys.path.insert(0, geneformer_path)
-                                # Human Geneformer requires EmbExtractor for state embeddings
-                                from geneformer import EmbExtractor, InSilicoPerturber, InSilicoPerturberStats
+        # Display results outside spinner (check session state)
+        if st.session_state.get('geneformer_state_transition_complete', False):
+            stats_output_dir = st.session_state.get('geneformer_state_transition_output')
+            transition_info = st.session_state.get('geneformer_state_transition_info', {})
 
-                            status_text.text("Preparing data...")
-                            progress_bar.progress(5)
+            if stats_output_dir and os.path.exists(stats_output_dir):
+                start_state_display = transition_info.get('start_state', 'Unknown')
+                goal_state_display = transition_info.get('goal_state', 'Unknown')
+                alt_states_display = transition_info.get('alt_states', [])
+                perturb_type_display = transition_info.get('perturb_type', 'delete')
 
-                            # Prepare directories
-                            emb_output_dir = os.path.join(geneformer_temp_dir, "state_embeddings")
-                            perturb_output_dir = os.path.join(geneformer_temp_dir, "state_perturbation")
-                            stats_output_dir = os.path.join(geneformer_temp_dir, "state_transition_stats")
+                st.success(f"✅ State Transition Analysis completed!")
+                st.write(f"**Transition:** {start_state_display} → {goal_state_display}")
+                if alt_states_display:
+                    st.write(f"**Alternative states:** {', '.join(alt_states_display)}")
 
-                            for d in [emb_output_dir, perturb_output_dir, stats_output_dir]:
-                                os.makedirs(d, exist_ok=True)
+                # Load and display results
+                stats_file_state = os.path.join(stats_output_dir, "goal_state_shift.csv")
+                if os.path.exists(stats_file_state):
+                    stats_df_state = pd.read_csv(stats_file_state)
 
-                            # Use shared tokenized data from Data Preparation
-                            tokenized_dataset_path_state = tokenized_path_state
-                            filter_info_state = st.session_state.geneformer_prep_filter_info
+                    # Rename 'Unnamed: 0' to 'Ensembl_ID' if present
+                    if 'Unnamed: 0' in stats_df_state.columns:
+                        stats_df_state = stats_df_state.rename(columns={'Unnamed: 0': 'Ensembl_ID'})
 
-                            status_text.text("Using prepared tokenized data...")
-                            progress_bar.progress(10)
+                    st.subheader("State Transition Analysis Results")
 
-                            st.info(f"ℹ️ Using tokenized data: {filter_info_state['filtered']} cells")
-
-                            # Build cell_states_to_model dictionary
-                            # state_key is the state column selected by user
-                            cell_states_to_model = {
-                                "state_key": state_column,
-                                "start_state": start_state,
-                                "goal_state": goal_state,
-                                "alt_states": alt_states
-                            }
-
-                            # Build filter for all states (for EmbExtractor)
-                            all_states = [start_state, goal_state] + alt_states
-                            filter_all_states = {state_column: all_states}
-
-                            # Species-specific handling for state embeddings
-                            if species_state == "mouse":
-                                # Mouse-Geneformer computes state embeddings internally
-                                status_text.text("Step 1/3: Preparing perturbation (state embeddings computed internally)...")
-                                progress_bar.progress(20)
-
-                                # Create perturber - mouse-Geneformer doesn't need state_embs_dict
-                                perturber_state = InSilicoPerturber(
-                                    perturb_type=perturb_type_state,
-                                    perturb_rank_shift=None,  # Always None for delete/overexpress modes
-                                    genes_to_perturb=gene_list_state,
-                                    combos=0,
-                                    anchor_gene=None,
-                                    model_type="CellClassifier",
-                                    num_classes=state_num_classes,
-                                    emb_mode="cell",
-                                    cell_emb_style="mean_pool",
-                                    filter_data=filter_all_states,  # Filter by all states
-                                    cell_states_to_model=cell_states_to_model,
-                                    max_ncells=max_ncells_state if max_ncells_state > 0 else None,
-                                    cell_inds_to_perturb="all",
-                                    emb_layer=0,  # Last layer (per tutorial)
-                                    forward_batch_size=forward_batch_size_state,
-                                    nproc=nproc_state,
-                                )
-                            else:
-                                # Human Geneformer requires state_embs_dict from EmbExtractor
-                                status_text.text("Step 1/3: Extracting state embeddings...")
-                                progress_bar.progress(20)
-
-                                # Create EmbExtractor with exact_mean for state embeddings
-                                embex = EmbExtractor(
-                                    model_type="CellClassifier",
-                                    num_classes=state_num_classes,
-                                    emb_mode="cls",  # V2 uses cls mode
-                                    filter_data=filter_all_states,  # Filter by all states (per tutorial)
-                                    max_ncells=max_ncells_state if max_ncells_state > 0 else None,
-                                    emb_layer=0,  # Last layer (per tutorial)
-                                    emb_label=None,
-                                    forward_batch_size=forward_batch_size_state,
-                                    nproc=nproc_state,
-                                    summary_stat="exact_mean",
-                                    model_version="V2",
-                                )
-
-                                # Extract state embeddings
-                                state_embs_dict = embex.get_state_embs(
-                                    cell_states_to_model=cell_states_to_model,
-                                    model_directory=os.path.abspath(state_model_path),
-                                    input_data_file=tokenized_dataset_path_state,
-                                    output_directory=emb_output_dir,
-                                    output_prefix="state_embs"
-                                )
-
-                                st.write(f"**Extracted state embeddings:** {list(state_embs_dict.keys())}")
-
-                                # Move tensors to CPU if on CUDA (required for multiprocessing)
-                                import torch
-                                cuda_tensors = [k for k, v in state_embs_dict.items() if v.device.type == 'cuda']
-                                if cuda_tensors:
-                                    for k in cuda_tensors:
-                                        state_embs_dict[k] = state_embs_dict[k].cpu()
-                                    st.info(f"ℹ️ Moved {len(cuda_tensors)} embeddings from CUDA to CPU for multiprocessing")
-
-                                progress_bar.progress(40)
-
-                                # Create perturber with state_embs_dict for human Geneformer
-                                perturber_state = InSilicoPerturber(
-                                    perturb_type=perturb_type_state,
-                                    perturb_rank_shift=None,  # Always None for delete/overexpress modes
-                                    genes_to_perturb=gene_list_state,
-                                    combos=0,
-                                    anchor_gene=None,
-                                    model_type="CellClassifier",
-                                    num_classes=state_num_classes,
-                                    emb_mode="cls",  # V2 uses cls mode
-                                    cell_emb_style="mean_pool",
-                                    filter_data=filter_all_states,  # Filter by all states (per tutorial)
-                                    cell_states_to_model=cell_states_to_model,
-                                    state_embs_dict=state_embs_dict,
-                                    max_ncells=max_ncells_state if max_ncells_state > 0 else None,
-                                    cell_inds_to_perturb="all",
-                                    emb_layer=0,  # Last layer (per tutorial)
-                                    forward_batch_size=forward_batch_size_state,
-                                    nproc=nproc_state,
-                                    model_version="V2",
-                                )
-
-                            # Step 2 & 3: Run perturbation for each gene individually
-                            # This allows comparing effect of each gene on state transition
-
-                            if gene_list_state == "all":
-                                # Use "all" mode - Geneformer will test each gene one by one
-                                status_text.text("Step 2/3: Running perturbation for all genes...")
-
-                                perturber_state.perturb_data(
-                                    model_directory=os.path.abspath(state_model_path),
-                                    input_data_file=tokenized_dataset_path_state,
-                                    output_directory=perturb_output_dir,
-                                    output_prefix="state_perturbation"
-                                )
-
-                                progress_bar.progress(70)
-                                status_text.text("Step 3/3: Calculating statistics...")
-
-                                ispstats_state = InSilicoPerturberStats(
-                                    mode="goal_state_shift",
-                                    genes_perturbed="all",
-                                    combos=0,
-                                    anchor_gene=None,
-                                    cell_states_to_model=cell_states_to_model
-                                )
-
-                                ispstats_state.get_stats(
-                                    perturb_output_dir,
-                                    None,
-                                    stats_output_dir,
-                                    "goal_state_shift"
-                                )
-                            else:
-                                # Process each gene individually and calculate FDR
-                                import pickle
-                                import random
-                                from scipy.stats import ranksums
-                                import statsmodels.stats.multitest as smt
-
-                                n_genes = len(gene_list_state)
-                                st.info(f"🧬 Processing {n_genes} genes individually with FDR calculation...")
-                                gene_progress = st.progress(0)
-                                gene_status = st.empty()
-
-                                # Store raw cosine similarity data for each gene
-                                # Structure: {gene: {state: [cos_sim_values]}}
-                                gene_raw_data = {}
-
-                                # Get token dictionary for gene ID conversion
-                                if species_state == "mouse":
-                                    token_dict_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                    "geneformer_models/mouse-Geneformer-L12-E20/mouse_dictionaries/MLM-re_token_dictionary_v1.pkl")
-                                else:
-                                    token_dict_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                                                    "geneformer_models/Geneformer/geneformer/token_dictionary_gc104M.pkl")
-                                with open(token_dict_path, 'rb') as f:
-                                    gene_token_dict = pickle.load(f)
-                                token_gene_dict = {v: k for k, v in gene_token_dict.items()}
-
-                                for i, gene in enumerate(gene_list_state):
-                                    gene_status.text(f"Processing gene {i+1}/{n_genes}: {gene}")
-                                    gene_progress.progress((i) / n_genes)
-
-                                    # Create temp directory for this gene
-                                    gene_perturb_dir = os.path.join(perturb_output_dir, f"gene_{i}")
-                                    os.makedirs(gene_perturb_dir, exist_ok=True)
-
-                                    # Get gene token
-                                    gene_token = gene_token_dict.get(gene)
-                                    if gene_token is None:
-                                        st.warning(f"Gene {gene} not in token dictionary, skipping")
-                                        continue
-
-                                    # Create perturber for single gene
-                                    if species_state == "mouse":
-                                        perturber_single = InSilicoPerturber(
-                                            perturb_type=perturb_type_state,
-                                            perturb_rank_shift=None,  # Always None for delete/overexpress modes
-                                            genes_to_perturb=[gene],
-                                            combos=0,
-                                            anchor_gene=None,
-                                            model_type="CellClassifier",
-                                            num_classes=state_num_classes,
-                                            emb_mode="cell",
-                                            cell_emb_style="mean_pool",
-                                            filter_data=filter_all_states,
-                                            cell_states_to_model=cell_states_to_model,
-                                            max_ncells=max_ncells_state if max_ncells_state > 0 else None,
-                                            cell_inds_to_perturb="all",
-                                            emb_layer=0,
-                                            forward_batch_size=forward_batch_size_state,
-                                            nproc=nproc_state,
-                                        )
-                                    else:
-                                        perturber_single = InSilicoPerturber(
-                                            perturb_type=perturb_type_state,
-                                            perturb_rank_shift=None,  # Always None for delete/overexpress modes
-                                            genes_to_perturb=[gene],
-                                            combos=0,
-                                            anchor_gene=None,
-                                            model_type="CellClassifier",
-                                            num_classes=state_num_classes,
-                                            emb_mode="cls",
-                                            cell_emb_style="mean_pool",
-                                            filter_data=filter_all_states,
-                                            cell_states_to_model=cell_states_to_model,
-                                            state_embs_dict=state_embs_dict,
-                                            max_ncells=max_ncells_state if max_ncells_state > 0 else None,
-                                            cell_inds_to_perturb="all",
-                                            emb_layer=0,
-                                            forward_batch_size=forward_batch_size_state,
-                                            nproc=nproc_state,
-                                            model_version="V2",
-                                        )
-
-                                    # Run perturbation
-                                    perturber_single.perturb_data(
-                                        model_directory=os.path.abspath(state_model_path),
-                                        input_data_file=tokenized_dataset_path_state,
-                                        output_directory=gene_perturb_dir,
-                                        output_prefix=f"gene_{i}"
-                                    )
-
-                                    # Read pickle files directly to get raw cosine similarity values
-                                    gene_raw_data[gene] = {}
-                                    for pkl_file in os.listdir(gene_perturb_dir):
-                                        if pkl_file.endswith("_raw.pickle"):
-                                            pkl_path = os.path.join(gene_perturb_dir, pkl_file)
-                                            with open(pkl_path, 'rb') as f:
-                                                cos_sims_dict = pickle.load(f)
-
-                                            # Determine format: mouse vs human Geneformer
-                                            # Mouse: {(perturbed_genes, "cell_emb"): [(cos_sim_state1, cos_sim_state2, ...), ...]}
-                                            # Human: {state_name: {(token, "cell_emb"): [cos_sim_values]}}
-                                            first_key = next(iter(cos_sims_dict.keys()), None)
-
-                                            if first_key and isinstance(first_key, tuple):
-                                                # Mouse format: tuples as keys, values are lists of tuples
-                                                # State order: [start_state, goal_state] + alt_states (from get_possible_states)
-                                                possible_states = [start_state, goal_state] + alt_states
-                                                for key, values in cos_sims_dict.items():
-                                                    if isinstance(key, tuple) and len(key) == 2 and key[1] == "cell_emb":
-                                                        # values is list of tuples: [(cos_sim_state1, cos_sim_state2, ...), ...]
-                                                        for val_tuple in values:
-                                                            if isinstance(val_tuple, tuple):
-                                                                for state_idx, state in enumerate(possible_states):
-                                                                    if state_idx < len(val_tuple):
-                                                                        if state not in gene_raw_data[gene]:
-                                                                            gene_raw_data[gene][state] = []
-                                                                        gene_raw_data[gene][state].append(val_tuple[state_idx])
-                                            else:
-                                                # Human format: state names as top-level keys
-                                                for state in [goal_state] + alt_states:
-                                                    if state in cos_sims_dict:
-                                                        state_data = cos_sims_dict[state]
-                                                        for key, values in state_data.items():
-                                                            if key[1] == "cell_emb" and isinstance(values, list):
-                                                                if state not in gene_raw_data[gene]:
-                                                                    gene_raw_data[gene][state] = []
-                                                                gene_raw_data[gene][state].extend(values)
-
-                                    gene_progress.progress((i + 1) / n_genes)
-
-                                gene_status.text(f"✅ Perturbation complete. Calculating FDR...")
-
-                                # Calculate FDR like Geneformer does
-                                # 1. Create background distribution from all genes
-                                goal_random_megalist = []
-                                alt_random_dict = {alt: [] for alt in alt_states}
-
-                                for gene, state_data in gene_raw_data.items():
-                                    if goal_state in state_data:
-                                        goal_random_megalist.extend(state_data[goal_state])
-                                    for alt in alt_states:
-                                        if alt in state_data:
-                                            alt_random_dict[alt].extend(state_data[alt])
-
-                                # Downsample if too large (like Geneformer)
-                                if len(goal_random_megalist) > 100_000:
-                                    random.seed(42)
-                                    goal_random_megalist = random.sample(goal_random_megalist, k=100_000)
-                                for alt in alt_states:
-                                    if len(alt_random_dict[alt]) > 100_000:
-                                        random.seed(42)
-                                        alt_random_dict[alt] = random.sample(alt_random_dict[alt], k=100_000)
-
-                                # 2. Calculate stats for each gene
-                                results_list = []
-                                for gene, state_data in gene_raw_data.items():
-                                    result = {
-                                        'Ensembl_ID': gene,
-                                        'Gene_name': ensembl_to_symbol_state.get(gene, gene),
-                                    }
-
-                                    # Goal state shift
-                                    if goal_state in state_data and state_data[goal_state]:
-                                        gene_goal_values = state_data[goal_state]
-                                        result['Shift_to_goal_end'] = np.mean(gene_goal_values)
-                                        result['N_Detections'] = len(gene_goal_values)
-                                        if goal_random_megalist:
-                                            result['Goal_end_vs_random_pval'] = ranksums(
-                                                goal_random_megalist, gene_goal_values
-                                            ).pvalue
-                                        else:
-                                            result['Goal_end_vs_random_pval'] = 1.0
-                                    else:
-                                        result['Shift_to_goal_end'] = np.nan
-                                        result['N_Detections'] = 0
-                                        result['Goal_end_vs_random_pval'] = 1.0
-
-                                    # Alt state shifts
-                                    for alt in alt_states:
-                                        if alt in state_data and state_data[alt]:
-                                            gene_alt_values = state_data[alt]
-                                            result[f'Shift_to_alt_end_{alt}'] = np.mean(gene_alt_values)
-                                            if alt_random_dict[alt]:
-                                                result[f'Alt_end_vs_random_pval_{alt}'] = ranksums(
-                                                    alt_random_dict[alt], gene_alt_values
-                                                ).pvalue
-                                            else:
-                                                result[f'Alt_end_vs_random_pval_{alt}'] = 1.0
-                                        else:
-                                            result[f'Shift_to_alt_end_{alt}'] = np.nan
-                                            result[f'Alt_end_vs_random_pval_{alt}'] = 1.0
-
-                                    results_list.append(result)
-
-                                # Create dataframe
-                                combined_df = pd.DataFrame(results_list)
-
-                                # 3. Calculate FDR (Benjamini-Hochberg)
-                                if 'Goal_end_vs_random_pval' in combined_df.columns:
-                                    pvals = combined_df['Goal_end_vs_random_pval'].fillna(1.0).tolist()
-                                    _, fdr_values, _, _ = smt.multipletests(pvals, method='fdr_bh')
-                                    combined_df['Goal_end_FDR'] = fdr_values
-                                    combined_df['Sig'] = (combined_df['Goal_end_FDR'] < 0.05).astype(int)
-
-                                for alt in alt_states:
-                                    pval_col = f'Alt_end_vs_random_pval_{alt}'
-                                    if pval_col in combined_df.columns:
-                                        pvals = combined_df[pval_col].fillna(1.0).tolist()
-                                        _, fdr_values, _, _ = smt.multipletests(pvals, method='fdr_bh')
-                                        combined_df[f'Alt_end_FDR_{alt}'] = fdr_values
-
-                                # Sort by significance and shift
-                                sort_cols = ['Sig', 'Shift_to_goal_end', 'Goal_end_FDR'] if 'Sig' in combined_df.columns else ['Shift_to_goal_end']
-                                combined_df = combined_df.sort_values(
-                                    by=sort_cols,
-                                    ascending=[False, False, True] if len(sort_cols) == 3 else [False]
-                                )
-
-                                # Reorder columns
-                                priority_cols = ['Ensembl_ID', 'Gene_name', 'Shift_to_goal_end', 'Goal_end_vs_random_pval', 'Goal_end_FDR', 'Sig', 'N_Detections']
-                                other_cols = [c for c in combined_df.columns if c not in priority_cols]
-                                new_order = [c for c in priority_cols if c in combined_df.columns] + other_cols
-                                combined_df = combined_df[new_order]
-
-                                # Save results
-                                combined_df.to_csv(os.path.join(stats_output_dir, "goal_state_shift.csv"), index=False)
-                                st.success(f"✅ FDR calculation complete for {len(combined_df)} genes")
-
-                            progress_bar.progress(100)
-                            status_text.text("Analysis complete!")
-
-                            st.session_state.geneformer_state_transition_complete = True
-                            st.session_state.geneformer_state_transition_output = stats_output_dir
-                            st.session_state.geneformer_state_transition_info = {
-                                'start_state': start_state,
-                                'goal_state': goal_state,
-                                'alt_states': alt_states,
-                                'perturb_type': perturb_type_state
-                            }
-
-                            progress_bar.progress(100)
-                            status_text.text("Complete!")
-
-                        except Exception as e:
-                            st.error(f"Error during State Transition Analysis: {str(e)}")
-                            # Check for multiprocessing error and suggest fix
-                            error_msg = str(e).lower()
-                            if "subprocess" in error_msg or "multiprocessing" in error_msg or "died during map" in error_msg:
-                                st.warning("**Hint:** A multiprocessing error occurred. Please set **Num processes to 1** in Advanced options and try again.")
-                            st.exception(e)
-
-                # Display results outside spinner (check session state)
-                if st.session_state.get('geneformer_state_transition_complete', False):
-                    stats_output_dir = st.session_state.get('geneformer_state_transition_output')
-                    transition_info = st.session_state.get('geneformer_state_transition_info', {})
-
-                    if stats_output_dir and os.path.exists(stats_output_dir):
-                        start_state_display = transition_info.get('start_state', 'Unknown')
-                        goal_state_display = transition_info.get('goal_state', 'Unknown')
-                        alt_states_display = transition_info.get('alt_states', [])
-                        perturb_type_display = transition_info.get('perturb_type', 'delete')
-
-                        st.success(f"✅ State Transition Analysis completed!")
-                        st.write(f"**Transition:** {start_state_display} → {goal_state_display}")
-                        if alt_states_display:
-                            st.write(f"**Alternative states:** {', '.join(alt_states_display)}")
-
-                        # Load and display results
-                        stats_file_state = os.path.join(stats_output_dir, "goal_state_shift.csv")
-                        if os.path.exists(stats_file_state):
-                            stats_df_state = pd.read_csv(stats_file_state)
-
-                            # Rename 'Unnamed: 0' to 'Ensembl_ID' if present
-                            if 'Unnamed: 0' in stats_df_state.columns:
-                                stats_df_state = stats_df_state.rename(columns={'Unnamed: 0': 'Ensembl_ID'})
-
-                            st.subheader("State Transition Analysis Results")
-
-                            # Explanation of Shift_to_goal_end interpretation
-                            with st.expander("Shift_to_goal_end Interpretation and Calculation", expanded=True):
-                                st.markdown("""
-**Shift_to_goal_end formula:**
+                    # Explanation of Shift_to_goal_end interpretation
+                    with st.expander("📖 Shift_to_goal_end の解釈と計算方法", expanded=True):
+                        st.markdown("""
+**Shift_to_goal_end の計算式:**
 ```
-Shift = cos_sim(perturbed_embedding, goal_state) - cos_sim(original_embedding, goal_state)
+Shift = cos_sim(摂動後embedding, goal_state) - cos_sim(元embedding, goal_state)
 ```
-Positive Shift = perturbation moves cells **closer** to the goal state
-Negative Shift = perturbation moves cells **away** from the goal state
+正のShift = 摂動により細胞がgoal stateに**近づく**
+負のShift = 摂動により細胞がgoal stateから**遠ざかる**
 """)
-                                st.markdown("---")
+                        st.markdown("---")
 
-                                if perturb_type_display == "delete":
-                                    st.markdown(f"""
+                        if perturb_type_display == "delete":
+                            st.markdown(f"""
 **Perturbation type: Delete (Knockout)**
 
-Geneformer ranks genes by expression level.
-In Delete mode, the specified gene token is **removed** from the rank list.
+Geneformerは遺伝子を発現量順にランク付けしています。
+Deleteモードでは、指定した遺伝子トークンをランクリストから**削除**します。
 
-| Shift_to_goal_end | Meaning | Gene Role |
-|-------------------|---------|-----------|
-| **Positive (+)** | Deletion **promotes** {start_state_display} -> {goal_state_display} transition | Transition **inhibitor** (brake) |
-| **Negative (-)** | Deletion **inhibits** transition | Transition **promoter** (driver) |
+| Shift_to_goal_end | 意味 | 遺伝子の役割 |
+|-------------------|------|-------------|
+| **正（+）** | 削除すると {start_state_display} → {goal_state_display} 遷移が**促進** | 遷移の**阻害因子**（ブレーキ） |
+| **負（-）** | 削除すると遷移が**阻害** | 遷移の**促進因子**（ドライバー） |
 
-**Note**: In Delete mode, genes with positive Shift are those whose deletion promotes transition = they normally **inhibit** the transition.
-To find transition **promoters**, look at genes with negative Shift values, or consider using **Overexpress** mode.
+⚠️ **注意**: Deleteモードでは、正のShiftを持つ遺伝子は「削除すると遷移が促進される」= 通常は遷移を**阻害**している遺伝子です。
+遷移の**促進因子**を探す場合は、負のShift値を持つ遺伝子、または **Overexpress** モードの使用を検討してください。
 """)
-                                else:  # overexpress
-                                    st.markdown(f"""
+                        else:  # overexpress
+                            st.markdown(f"""
 **Perturbation type: Overexpress**
 
-Geneformer ranks genes by expression level (position 0 = highest expression).
-In Overexpress mode, the specified gene token is **moved to the top (highest expression position)** of the rank list.
-- If the gene is already in the cell: removed from its original position and inserted at the top
-- If the gene is not in the cell: inserted at the top (inducing expression of a non-expressed gene)
+Geneformerは遺伝子を発現量順にランク付けしています（位置0=最高発現）。
+Overexpressモードでは、指定した遺伝子トークンをランクリストの**先頭（最高発現位置）に移動**します。
+- 遺伝子が既に細胞内にある場合: 元の位置から削除し、先頭に挿入
+- 遺伝子が細胞内にない場合: 先頭に挿入（発現していない遺伝子を発現させる）
 
-| Shift_to_goal_end | Meaning | Gene Role |
-|-------------------|---------|-----------|
-| **Positive (+)** | Overexpression **promotes** {start_state_display} -> {goal_state_display} transition | Transition **promoter** (driver) |
-| **Negative (-)** | Overexpression **inhibits** transition | Transition **inhibitor** (brake) |
+| Shift_to_goal_end | 意味 | 遺伝子の役割 |
+|-------------------|------|-------------|
+| **正（+）** | 過剰発現すると {start_state_display} → {goal_state_display} 遷移が**促進** | 遷移の**促進因子**（ドライバー） |
+| **負（-）** | 過剰発現すると遷移が**阻害** | 遷移の**阻害因子**（ブレーキ） |
 
-In Overexpress mode, positive Shift = promoter and negative Shift = inhibitor, which is intuitive to interpret.
+✅ Overexpressモードでは、正のShift = 促進因子、負のShift = 阻害因子と直感的に解釈できます。
 """)
 
-                                # Common explanation for both modes
-                                st.markdown("---")
-                                st.markdown("""
-**Delete vs Overexpress: Results are not a simple sign reversal**
+                        # Common explanation for both modes
+                        st.markdown("---")
+                        st.markdown("""
+**📊 Delete vs Overexpress: 結果は単純な正負の逆転ではない**
 
-The two modes perturb in different directions, so the magnitude of results differs:
+両モードは摂動の方向が異なるため、結果の大きさ（magnitude）が異なります：
 
-| Original Expression | Delete (-> 0) | Overexpress (-> max) |
-|--------------------|---------------|---------------------|
-| **Low** | Small change | **Large change** |
-| **Medium** | Medium change | Medium change |
-| **High** | **Large change** | Small change |
+| 遺伝子の元の発現 | Delete (→ 0) | Overexpress (→ 最大) |
+|-----------------|--------------|---------------------|
+| **低発現** | 小さな変化 | **大きな変化** |
+| **中程度** | 中程度の変化 | 中程度の変化 |
+| **高発現** | **大きな変化** | 小さな変化 |
 
-**Conclusions:**
-- **Sign**: Often reversed (due to the inhibitor/promoter relationship)
-- **Magnitude**: Differs because it depends on original expression level
-- **Statistical significance**: May differ
+**結論:**
+- **符号**: 多くの場合は逆転する（阻害因子/促進因子の関係から）
+- **大きさ**: 元の発現レベルに依存するため異なる
+- **統計的有意性**: 異なる可能性がある
 
-**Recommendation**: Running both modes and comparing results provides more reliable findings.
+💡 **推奨**: 両モードを実行して比較すると、より信頼性の高い結果が得られます。
 """)
 
-                                st.markdown("---")
-                                st.markdown("""
-**Computation Time: Delete vs Overexpress**
+                        st.markdown("---")
+                        st.markdown("""
+**⏱️ 計算時間の違い: Delete vs Overexpress**
 
-Overexpress mode takes **significantly longer than Delete mode**.
+Overexpressモードは**Deleteモードより大幅に時間がかかります**。
 
-| Mode | Cells Processed | Reason |
-|------|----------------|--------|
-| **Delete** | Only cells **expressing** the gene | Can only delete genes that exist |
-| **Overexpress** | **All** start_state cells | Can add to cells not expressing the gene |
+| モード | 処理対象の細胞 | 理由 |
+|--------|--------------|------|
+| **Delete** | 遺伝子を発現している細胞**のみ** | 存在する遺伝子しか削除できない |
+| **Overexpress** | **全ての**start_state細胞 | 発現していない細胞にも追加可能 |
 
-Example: If gene A is expressed in 100 out of 1000 cells
-- Delete: processes 100 cells
-- Overexpress: processes 1000 cells -> **10x the time**
+例：遺伝子Aが1000細胞中100細胞で発現している場合
+- Delete: 100細胞を処理
+- Overexpress: 1000細胞を処理 → **10倍の時間**
 """)
 
-                                st.markdown("---")
-                                st.markdown("""
-**Alternative States (alt_states)**
+                        st.markdown("---")
+                        st.markdown("""
+**🔄 Alternative States (alt_states) について**
 
-Setting alt_states **does not affect the Shift_to_goal_end values**.
+alt_statesを設定しても、**Shift_to_goal_endの値には影響しません**。
 
-The Shift to each state is calculated independently:
-- `Shift_to_goal_end`: uses only the goal_state embedding
-- `Shift_to_alt_end_X`: uses only the alt_state X embedding
+各状態へのShiftは独立して計算されます：
+- `Shift_to_goal_end`: goal_state embeddingのみを使用
+- `Shift_to_alt_end_X`: alt_state X embeddingのみを使用
 
 ```
-# Formula (independent for each state)
-Shift_to_state = cos_sim(perturbed, state_embedding) - cos_sim(original, state_embedding)
+# 計算式（各状態で独立）
+Shift_to_state = cos_sim(摂動後, state_embedding) - cos_sim(元, state_embedding)
 ```
 
-Use cases for alt_states:
-- Evaluate transition **specificity** (check effects on other states, not just goal state)
-- Example: Genes that move toward both goal state and alt state have low specificity
+alt_statesの用途：
+- 遷移の**特異性**を評価（goal stateだけでなく他の状態への影響も確認）
+- 例：「goal stateに近づくが、alt stateにも近づく」遺伝子は特異性が低い
 """)
 
-                            # Check for Shift_to_goal_end column
-                            shift_col = None
-                            for col in ["Shift_to_goal_end", "Shift_to_goal"]:
-                                if col in stats_df_state.columns:
-                                    shift_col = col
-                                    break
+                    # Check for Shift_to_goal_end column
+                    shift_col = None
+                    for col in ["Shift_to_goal_end", "Shift_to_goal"]:
+                        if col in stats_df_state.columns:
+                            shift_col = col
+                            break
 
-                            fig_state = None  # Store figure for download
+                    fig_state = None  # Store figure for download
 
-                            if shift_col:
-                                # Filter significant genes if available
-                                if "Sig" in stats_df_state.columns:
-                                    sig_genes = stats_df_state[stats_df_state["Sig"] == 1]
-                                    st.write(f"**Significant genes (FDR < 0.05):** {len(sig_genes)}")
-                                    base_df = sig_genes if len(sig_genes) > 0 else stats_df_state
-                                else:
-                                    base_df = stats_df_state
-
-                                # Get top positive and top negative genes
-                                top_positive = base_df.nlargest(10, shift_col)
-                                top_negative = base_df.nsmallest(10, shift_col)
-                                # Use subset to properly identify duplicates by gene name
-                                # (when fewer than 20 genes exist, nlargest and nsmallest overlap)
-                                display_df = pd.concat([top_positive, top_negative]).drop_duplicates(subset=['Gene_name'])
-                                display_df = display_df.sort_values(shift_col, ascending=False)
-
-                                # Display columns
-                                display_cols = ["Gene_name", "Ensembl_ID", shift_col]
-                                if "Goal_end_FDR" in stats_df_state.columns:
-                                    display_cols.append("Goal_end_FDR")
-                                if "Shift_to_alt_end" in stats_df_state.columns:
-                                    display_cols.append("Shift_to_alt_end")
-                                if "N_Detections" in stats_df_state.columns:
-                                    display_cols.append("N_Detections")
-
-                                display_cols = [c for c in display_cols if c in display_df.columns]
-
-                                # Show tables for positive and negative separately
-                                col_pos, col_neg = st.columns(2)
-                                with col_pos:
-                                    if perturb_type_display == "delete":
-                                        st.markdown("**Inhibitors (Positive Shift)**")
-                                        st.caption("Deletion promotes transition")
-                                    else:
-                                        st.markdown("**Promoters (Positive Shift)**")
-                                        st.caption("Overexpression promotes transition")
-                                    st.dataframe(top_positive[display_cols])
-
-                                with col_neg:
-                                    if perturb_type_display == "delete":
-                                        st.markdown("**Promoters (Negative Shift)**")
-                                        st.caption("Deletion inhibits transition")
-                                    else:
-                                        st.markdown("**Inhibitors (Negative Shift)**")
-                                        st.caption("Overexpression inhibits transition")
-                                    st.dataframe(top_negative[display_cols])
-
-                                # Visualization - show both positive and negative
-                                import plotly.express as px
-                                plot_positive = top_positive.head(10).copy()
-                                plot_negative = top_negative.head(10).copy()
-                                # Use subset to properly identify duplicates by gene name
-                                # (when fewer than 20 genes exist, nlargest and nsmallest overlap)
-                                plot_df = pd.concat([plot_positive, plot_negative]).drop_duplicates(subset=['Gene_name'])
-                                plot_df = plot_df.sort_values(shift_col, ascending=True)  # For horizontal bar chart
-
-                                if "Gene_name" in plot_df.columns:
-                                    x_col = "Gene_name"
-                                elif "Ensembl_ID" in plot_df.columns:
-                                    x_col = "Ensembl_ID"
-                                else:
-                                    x_col = plot_df.columns[0]
-
-                                # Color by FDR (-log10 for better visualization)
-                                fdr_col = "Goal_end_FDR" if "Goal_end_FDR" in plot_df.columns else None
-                                if fdr_col:
-                                    plot_df['-log10(FDR)'] = -np.log10(plot_df[fdr_col].clip(lower=1e-10))
-                                    max_log_fdr = plot_df['-log10(FDR)'].max()
-                                    fig_state = px.bar(
-                                        plot_df,
-                                        y=x_col,
-                                        x=shift_col,
-                                        color='-log10(FDR)',
-                                        orientation='h',
-                                        title=f"Top genes affecting {start_state_display} → {goal_state_display} transition",
-                                        labels={shift_col: 'Shift towards goal state', x_col: 'Gene'},
-                                        color_continuous_scale='RdYlBu_r',  # Red=high significance, Blue=low
-                                        range_color=[0, max_log_fdr]  # Fix minimum to 0 for proper color scaling
-                                    )
-                                    fig_state.update_coloraxes(colorbar_title="-log10(FDR)")
-                                else:
-                                    fig_state = px.bar(
-                                        plot_df,
-                                        y=x_col,
-                                        x=shift_col,
-                                        orientation='h',
-                                        title=f"Top genes affecting {start_state_display} → {goal_state_display} transition",
-                                        labels={shift_col: 'Shift towards goal state', x_col: 'Gene'}
-                                    )
-                                fig_state.update_layout(yaxis={'categoryorder': 'total ascending'})
-                                st.plotly_chart(fig_state, use_container_width=True)
-                            else:
-                                st.dataframe(stats_df_state.head(50))
-
-                            # Download as ZIP (CSV + PNG)
-                            st.subheader("📥 Download Results")
-
-                            import io
-                            import zipfile
-
-                            zip_buffer = io.BytesIO()
-                            with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-                                # Add CSV
-                                csv_data = stats_df_state.to_csv(index=False)
-                                zf.writestr("state_transition_results.csv", csv_data)
-
-                                # Add PDF if figure exists (using matplotlib as fallback)
-                                if fig_state is not None:
-                                    try:
-                                        # Try kaleido first
-                                        pdf_buffer = io.BytesIO()
-                                        fig_state.write_image(pdf_buffer, format='pdf', width=1200, height=800)
-                                        pdf_buffer.seek(0)
-                                        zf.writestr("top20_genes_plot.pdf", pdf_buffer.read())
-                                    except Exception as img_err:
-                                        # Fallback to matplotlib (horizontal bar chart with FDR coloring)
-                                        try:
-                                            import matplotlib
-                                            matplotlib.use('Agg')
-                                            import matplotlib.pyplot as plt
-                                            from matplotlib.colors import Normalize
-                                            from matplotlib.cm import ScalarMappable
-
-                                            fig_mpl, ax = plt.subplots(figsize=(10, 8))
-
-                                            # Horizontal bar chart
-                                            y_pos = range(len(plot_df))
-                                            values = plot_df[shift_col].values
-
-                                            # Color by FDR if available
-                                            if '-log10(FDR)' in plot_df.columns:
-                                                fdr_values = plot_df['-log10(FDR)'].values
-                                                norm = Normalize(vmin=0, vmax=fdr_values.max())
-                                                cmap = plt.cm.RdYlBu_r
-                                                colors = [cmap(norm(v)) for v in fdr_values]
-                                                bars = ax.barh(y_pos, values, color=colors)
-
-                                                # Add colorbar
-                                                sm = ScalarMappable(cmap=cmap, norm=norm)
-                                                sm.set_array([])
-                                                cbar = plt.colorbar(sm, ax=ax)
-                                                cbar.set_label('-log10(FDR)')
-                                            else:
-                                                # Simple coloring by sign
-                                                colors = ['#d62728' if v > 0 else '#1f77b4' for v in values]
-                                                bars = ax.barh(y_pos, values, color=colors)
-
-                                            ax.set_yticks(y_pos)
-                                            ax.set_yticklabels(plot_df[x_col].values)
-                                            ax.set_xlabel('Shift towards goal state')
-                                            ax.set_ylabel('Gene')
-                                            ax.set_title(f"Top genes affecting {start_state_display} → {goal_state_display} transition")
-                                            ax.axvline(x=0, color='gray', linestyle='--', linewidth=0.5)
-                                            plt.tight_layout()
-
-                                            pdf_buffer = io.BytesIO()
-                                            fig_mpl.savefig(pdf_buffer, format='pdf', bbox_inches='tight', dpi=150)
-                                            pdf_buffer.seek(0)
-                                            zf.writestr("top20_genes_plot.pdf", pdf_buffer.read())
-                                            plt.close(fig_mpl)
-                                        except Exception as mpl_err:
-                                            st.warning(f"⚠️ Could not export plot as PDF: {mpl_err}")
-
-                            zip_buffer.seek(0)
-
-                            st.download_button(
-                                "⬇️ Download Results (ZIP: CSV + PDF)",
-                                zip_buffer.getvalue(),
-                                f"state_transition_{start_state_display}_to_{goal_state_display}.zip",
-                                "application/zip",
-                                key="state_transition_download"
-                            )
-
-                            # Also offer CSV only download
-                            st.download_button(
-                                "📄 Download CSV only",
-                                stats_df_state.to_csv(index=False),
-                                "state_transition_results.csv",
-                                "text/csv",
-                                key="state_transition_csv_download"
-                            )
+                    if shift_col:
+                        # Filter significant genes if available
+                        if "Sig" in stats_df_state.columns:
+                            sig_genes = stats_df_state[stats_df_state["Sig"] == 1]
+                            st.write(f"**Significant genes (FDR < 0.05):** {len(sig_genes)}")
+                            base_df = sig_genes if len(sig_genes) > 0 else stats_df_state
                         else:
-                            # List output files
-                            output_files = os.listdir(stats_output_dir)
-                            st.write("**Output files:**")
-                            for f in output_files:
-                                st.write(f"- {f}")
+                            base_df = stats_df_state
+
+                        # Get top positive and top negative genes
+                        top_positive = base_df.nlargest(10, shift_col)
+                        top_negative = base_df.nsmallest(10, shift_col)
+                        # Use subset to properly identify duplicates by gene name
+                        # (when fewer than 20 genes exist, nlargest and nsmallest overlap)
+                        display_df = pd.concat([top_positive, top_negative]).drop_duplicates(subset=['Gene_name'])
+                        display_df = display_df.sort_values(shift_col, ascending=False)
+
+                        # Display columns
+                        display_cols = ["Gene_name", "Ensembl_ID", shift_col]
+                        if "Goal_end_FDR" in stats_df_state.columns:
+                            display_cols.append("Goal_end_FDR")
+                        if "Shift_to_alt_end" in stats_df_state.columns:
+                            display_cols.append("Shift_to_alt_end")
+                        if "N_Detections" in stats_df_state.columns:
+                            display_cols.append("N_Detections")
+
+                        display_cols = [c for c in display_cols if c in display_df.columns]
+
+                        # Show tables for positive and negative separately
+                        col_pos, col_neg = st.columns(2)
+                        with col_pos:
+                            if perturb_type_display == "delete":
+                                st.markdown("**🔴 阻害因子 (正のShift)**")
+                                st.caption("削除すると遷移が促進")
+                            else:
+                                st.markdown("**🟢 促進因子 (正のShift)**")
+                                st.caption("過剰発現すると遷移が促進")
+                            st.dataframe(top_positive[display_cols])
+
+                        with col_neg:
+                            if perturb_type_display == "delete":
+                                st.markdown("**🟢 促進因子 (負のShift)**")
+                                st.caption("削除すると遷移が阻害")
+                            else:
+                                st.markdown("**🔴 阻害因子 (負のShift)**")
+                                st.caption("過剰発現すると遷移が阻害")
+                            st.dataframe(top_negative[display_cols])
+
+                        # Visualization - show both positive and negative
+                        import plotly.express as px
+                        plot_positive = top_positive.head(10).copy()
+                        plot_negative = top_negative.head(10).copy()
+                        # Use subset to properly identify duplicates by gene name
+                        # (when fewer than 20 genes exist, nlargest and nsmallest overlap)
+                        plot_df = pd.concat([plot_positive, plot_negative]).drop_duplicates(subset=['Gene_name'])
+                        plot_df = plot_df.sort_values(shift_col, ascending=True)  # For horizontal bar chart
+
+                        if "Gene_name" in plot_df.columns:
+                            x_col = "Gene_name"
+                        elif "Ensembl_ID" in plot_df.columns:
+                            x_col = "Ensembl_ID"
+                        else:
+                            x_col = plot_df.columns[0]
+
+                        # Color by FDR (-log10 for better visualization)
+                        fdr_col = "Goal_end_FDR" if "Goal_end_FDR" in plot_df.columns else None
+                        if fdr_col:
+                            plot_df['-log10(FDR)'] = -np.log10(plot_df[fdr_col].clip(lower=1e-10))
+                            max_log_fdr = plot_df['-log10(FDR)'].max()
+                            fig_state = px.bar(
+                                plot_df,
+                                y=x_col,
+                                x=shift_col,
+                                color='-log10(FDR)',
+                                orientation='h',
+                                title=f"Top genes affecting {start_state_display} → {goal_state_display} transition",
+                                labels={shift_col: 'Shift towards goal state', x_col: 'Gene'},
+                                color_continuous_scale='RdYlBu_r',  # Red=high significance, Blue=low
+                                range_color=[0, max_log_fdr]  # Fix minimum to 0 for proper color scaling
+                            )
+                            fig_state.update_coloraxes(colorbar_title="-log10(FDR)")
+                        else:
+                            fig_state = px.bar(
+                                plot_df,
+                                y=x_col,
+                                x=shift_col,
+                                orientation='h',
+                                title=f"Top genes affecting {start_state_display} → {goal_state_display} transition",
+                                labels={shift_col: 'Shift towards goal state', x_col: 'Gene'}
+                            )
+                        fig_state.update_layout(yaxis={'categoryorder': 'total ascending'})
+                        st.plotly_chart(fig_state, use_container_width=True)
+                    else:
+                        st.dataframe(stats_df_state.head(50))
+
+                    # Download as ZIP (CSV + PNG)
+                    st.subheader("📥 Download Results")
+
+                    import io
+                    import zipfile
+
+                    zip_buffer = io.BytesIO()
+                    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+                        # Add CSV
+                        csv_data = stats_df_state.to_csv(index=False)
+                        zf.writestr("state_transition_results.csv", csv_data)
+
+                        # Add PDF if figure exists (using matplotlib as fallback)
+                        if fig_state is not None:
+                            try:
+                                # Try kaleido first
+                                pdf_buffer = io.BytesIO()
+                                fig_state.write_image(pdf_buffer, format='pdf', width=1200, height=800)
+                                pdf_buffer.seek(0)
+                                zf.writestr("top20_genes_plot.pdf", pdf_buffer.read())
+                            except Exception as img_err:
+                                # Fallback to matplotlib (horizontal bar chart with FDR coloring)
+                                try:
+                                    import matplotlib
+                                    matplotlib.use('Agg')
+                                    import matplotlib.pyplot as plt
+                                    from matplotlib.colors import Normalize
+                                    from matplotlib.cm import ScalarMappable
+
+                                    fig_mpl, ax = plt.subplots(figsize=(10, 8))
+
+                                    # Horizontal bar chart
+                                    y_pos = range(len(plot_df))
+                                    values = plot_df[shift_col].values
+
+                                    # Color by FDR if available
+                                    if '-log10(FDR)' in plot_df.columns:
+                                        fdr_values = plot_df['-log10(FDR)'].values
+                                        norm = Normalize(vmin=0, vmax=fdr_values.max())
+                                        cmap = plt.cm.RdYlBu_r
+                                        colors = [cmap(norm(v)) for v in fdr_values]
+                                        bars = ax.barh(y_pos, values, color=colors)
+
+                                        # Add colorbar
+                                        sm = ScalarMappable(cmap=cmap, norm=norm)
+                                        sm.set_array([])
+                                        cbar = plt.colorbar(sm, ax=ax)
+                                        cbar.set_label('-log10(FDR)')
+                                    else:
+                                        # Simple coloring by sign
+                                        colors = ['#d62728' if v > 0 else '#1f77b4' for v in values]
+                                        bars = ax.barh(y_pos, values, color=colors)
+
+                                    ax.set_yticks(y_pos)
+                                    ax.set_yticklabels(plot_df[x_col].values)
+                                    ax.set_xlabel('Shift towards goal state')
+                                    ax.set_ylabel('Gene')
+                                    ax.set_title(f"Top genes affecting {start_state_display} → {goal_state_display} transition")
+                                    ax.axvline(x=0, color='gray', linestyle='--', linewidth=0.5)
+                                    plt.tight_layout()
+
+                                    pdf_buffer = io.BytesIO()
+                                    fig_mpl.savefig(pdf_buffer, format='pdf', bbox_inches='tight', dpi=150)
+                                    pdf_buffer.seek(0)
+                                    zf.writestr("top20_genes_plot.pdf", pdf_buffer.read())
+                                    plt.close(fig_mpl)
+                                except Exception as mpl_err:
+                                    st.warning(f"⚠️ Could not export plot as PDF: {mpl_err}")
+
+                    zip_buffer.seek(0)
+
+                    st.download_button(
+                        "⬇️ Download Results (ZIP: CSV + PDF)",
+                        zip_buffer.getvalue(),
+                        f"state_transition_{start_state_display}_to_{goal_state_display}.zip",
+                        "application/zip",
+                        key="state_transition_download"
+                    )
+
+                    # Also offer CSV only download
+                    st.download_button(
+                        "📄 Download CSV only",
+                        stats_df_state.to_csv(index=False),
+                        "state_transition_results.csv",
+                        "text/csv",
+                        key="state_transition_csv_download"
+                    )
+                else:
+                    # List output files
+                    output_files = os.listdir(stats_output_dir)
+                    st.write("**Output files:**")
+                    for f in output_files:
+                        st.write(f"- {f}")
 
 
 # Footer

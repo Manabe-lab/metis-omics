@@ -1,5 +1,6 @@
 # Core web framework
 streamlit>=1.28.0
+PyYAML>=6.0
 streamlit-sortables>=0.2.0
 streamlit-tree-select>=0.0.5
 

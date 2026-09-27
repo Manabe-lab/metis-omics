@@ -50,60 +50,46 @@ from pages.cellchat_vis import (
     netVisual_circle, netVisual_circle_individual,
     netVisual_aggregate, netVisual_heatmap,
     netAnalysis_signalingRole_network, plotGeneExpression)
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
-def get_r_permutation(nC, nboot, seed=1):
+def get_r_permutation(nC, nboot, seed=1, use_r=False):
     """
-    Generate permutation data using R's sample.int function
-    with robust error handling implementation
+    Generate an nC x nboot bootstrap permutation matrix.
+
+    use_r=True  : Calls R's `set.seed(seed); sample.int(nC, nC)` nboot times
+                  (bit-for-bit identical to R CellChat, but ~700ms/call).
+    use_r=False : Uses numpy's np.random.default_rng(seed).permutation
+                  (~1ms/call, roughly 1000x faster. Uses a different pseudo-random
+                   sequence than R, but the bootstrap average over nboot=100 is
+                   statistically equivalent).
+
+    Falls back to numpy automatically if use_r=True but rpy2 is unavailable.
     """
-    try:
-        import rpy2.robjects as ro
-        from rpy2.robjects.packages import importr
-        
-        # Import R base package
-        base = importr('base')
-        
-        # Set random seed in R
-        ro.r('set.seed({})'.format(seed))
-        
-        # Generate permutation data on R side (with comments for troubleshooting)
-        r_code = """
-        nC <- {}
-        nboot <- {}
-        cat("Generating permutation in R with nC =", nC, "and nboot =", nboot, "\\n")
-        permutation <- replicate(nboot, sample.int(nC, size = nC))
-        cat("R permutation dimensions:", dim(permutation), "\\n")
-        permutation
-        """.format(nC, nboot)
-        
-        # Execute R code and get results
-        r_permutation = ro.r(r_code)
-        
-        # Convert R matrix to NumPy array
-        permutation = np.array(r_permutation).astype(int)
-        
-        # Convert from R's 1-based indexing to Python's 0-based indexing
-        permutation = permutation - 1
-        
-        # Check array shape and transpose if necessary
-        if permutation.shape[0] == nboot and permutation.shape[1] == nC:
-            permutation = permutation.T  # Match expected CellChat format
-        
-        print(f"Successfully generated R permutation with shape: {permutation.shape}")
-        print(f"Permutation range: min={np.min(permutation)}, max={np.max(permutation)}")
-        print(f"Expected range: 0 to {nC-1}")
-        return permutation
-        
-    except Exception as e:
-        print(f"Error generating R permutation: {str(e)}")
-        print("Falling back to numpy permutation")
-        
-        # Fallback: Use NumPy random generation
-        np.random.seed(seed)
-        permutation = np.zeros((nC, nboot), dtype=int)
-        for i in range(nboot):
-            permutation[:, i] = np.random.permutation(nC)
-        return permutation
+    if use_r:
+        try:
+            import rpy2.robjects as ro
+            from rpy2.robjects.packages import importr
+            importr('base')
+            ro.r('set.seed({})'.format(seed))
+            r_code = """
+            nC <- {}; nboot <- {}
+            permutation <- replicate(nboot, sample.int(nC, size = nC))
+            permutation
+            """.format(nC, nboot)
+            r_permutation = ro.r(r_code)
+            permutation = np.array(r_permutation).astype(int) - 1  # R 1-based -> 0-based
+            if permutation.shape[0] == nboot and permutation.shape[1] == nC:
+                permutation = permutation.T
+            print(f"R permutation generated: shape {permutation.shape}, seed {seed}")
+            return permutation
+        except Exception as e:
+            print(f"R permutation failed ({e}); falling back to numpy")
+            # fall through
+
+    # NumPy path (default, ~1000x faster)
+    rng = np.random.default_rng(seed)
+    permutation = np.column_stack([rng.permutation(nC) for _ in range(nboot)])
+    return permutation
 
 @st.cache_data
 def create_cell_color_mapping(cell_list, palette_name):
@@ -307,7 +293,10 @@ def identify_overexpressed_genes(
                                     (genes_de["logFC_abs"] >= thresh_fc) &
                                     (genes_de["pct.max"] > thresh_pct * 100)].copy()
             markers_all.sort_values("pvalues", inplace=True)
-            
+            # R CellChat: if (only.pos & nrow(markers.all) > 0) markers.all <- subset(logFC > 0)
+            if only_pos and len(markers_all) > 0:
+                markers_all = markers_all[markers_all["logFC"] > 0].copy()
+
         else:
             # Traditional Python implementation (using scipy Mann-Whitney U test)
             markers = []
@@ -335,7 +324,10 @@ def identify_overexpressed_genes(
                                       (markers_all["logFC_abs"] >= thresh_fc) &
                                       (markers_all["pct.max"] > thresh_pct)].copy()
             markers_all.sort_values("pvalues", inplace=True)
-        
+            # R CellChat: only.pos filter
+            if only_pos and len(markers_all) > 0:
+                markers_all = markers_all[markers_all["logFC"] > 0].copy()
+
         features_sig = markers_all["features"].unique()
     else:
         st.warning("DEG filter is off.")
