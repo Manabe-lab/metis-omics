@@ -20,7 +20,7 @@ _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOME = str(Path.home())
 JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "streme_jobs")
 WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "streme_worker.py")
-PYTHON_PATH = "python3"
+PYTHON_PATH = os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin", "python3")
 
 os.makedirs(JOBS_DIR, exist_ok=True)
 
@@ -91,6 +91,10 @@ def submit_job(config):
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     env = os.environ.copy()
+    extra_paths = [os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin"),
+                   os.path.join(_HOME, "bin"),
+                   os.path.join(_HOME, "Programs", "NGStools")]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
         [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,

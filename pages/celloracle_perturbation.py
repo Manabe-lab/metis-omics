@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import time
 import shutil
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
 st.set_page_config(page_title="CellOracle Perturbation", page_icon="🔮", layout="wide")
 st.title("🔮 CellOracle — GRN-based in silico TF Perturbation")
@@ -166,6 +167,24 @@ _co_monitor()
 # ---------------------------------------------------------------------------
 st.header("Step 1: Upload h5ad")
 up = st.file_uploader("AnnData h5ad (raw counts + clusters + embedding)", type=["h5ad"])
+if up is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="co_h5ad", multiple=False)
+    if _server_h5ad and \
+            st.session_state.get("co_upload_id") != f"server:{_server_h5ad}":
+        # Bring in server-side files via hardlink (fall back to copy) instead of loading into memory
+        work = tempfile.mkdtemp(prefix="celloracle_")
+        apath = os.path.join(work, "input.h5ad")
+        try:
+            os.link(_server_h5ad, apath)
+        except OSError:
+            shutil.copy2(_server_h5ad, apath)
+        st.session_state.co_upload_id = f"server:{_server_h5ad}"
+        st.session_state.co_work = work
+        st.session_state.co_adata_path = apath
+        st.session_state.pop("co_build", None)
 if up is None and not st.session_state.get("co_adata_path"):
     st.info("Upload an h5ad containing raw counts, a cluster column, and an "
             "embedding (obsm), or Load a previous GRN build from the Job Monitor above.")

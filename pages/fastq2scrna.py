@@ -114,7 +114,8 @@ def _cellranger_major_cached():
     """cellranger major version (used to switch create-bam/no-bam in multi.csv)"""
     try:
         _r = subprocess.run(
-            [CELLRANGER_PATH, "--version"],
+            [os.path.join(str(Path.home()), "Programs", "Chromium", "cellranger"),
+             "--version"],
             capture_output=True, text=True, timeout=60,
         )
         _m = re.search(r"(\d+)\.\d+", _r.stdout or "")
@@ -130,8 +131,8 @@ _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HOME = str(Path.home())
 JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "fastq2scrna_jobs")
 WORKER_SCRIPT = os.path.join(_STREAMLIT_DIR, "fastq2scrna_worker.py")
-PYTHON_PATH = "python3"
-CELLRANGER_PATH = os.environ.get("CELLRANGER_PATH", "cellranger")
+PYTHON_PATH = os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin", "python3")
+CELLRANGER_PATH = os.path.join(_HOME, "Programs", "Chromium", "cellranger")
 
 _CELLRANGER_REF_DIR = os.environ.get(
     "CELLRANGER_REF_DIR", os.path.expanduser("~/cellranger_refs")
@@ -296,7 +297,7 @@ def list_remote_dir(sftp, path):
 def list_oss_files(oss_path, access_key_id, access_key_secret, endpoint):
     """List files in an OSS path using ossutil"""
     cmd = [
-        "ossutil", "ls", oss_path,
+        os.path.join(_STREAMLIT_DIR, "ossutil"), "ls", oss_path,
         "-i", access_key_id,
         "-k", access_key_secret,
         "-e", endpoint,
@@ -2614,7 +2615,7 @@ with tab_local:
         "Work directory",
         value=DEFAULT_WORK_DIR,
         key="local_work_dir",
-        placeholder="/data/analysis/project_scRNA",
+        placeholder=f"{DEFAULT_WORK_DIR}project_scRNA",
     )
 
     if local_mode != "mkfastq only":
@@ -2950,7 +2951,7 @@ with tab_azenta:
                         "Work directory (download destination)",
                         value=DEFAULT_WORK_DIR,
                         key="dropbox_work_dir",
-                        placeholder="/data/analysis/project_scRNA",
+                        placeholder=f"{DEFAULT_WORK_DIR}project_scRNA",
                     )
                     if st.button("Download & Extract", type="primary", key="scrna_dropbox_dl"):
                         if not dropbox_work_dir:
@@ -3068,7 +3069,7 @@ with tab_azenta:
                         "Work directory (download destination)",
                         value=DEFAULT_WORK_DIR,
                         key="gdrive_work_dir",
-                        placeholder="/data/analysis/project_scRNA",
+                        placeholder=f"{DEFAULT_WORK_DIR}project_scRNA",
                     )
                     if st.button("Download", type="primary", key="scrna_gdrive_dl"):
                         if not gdrive_work_dir:
@@ -3732,7 +3733,7 @@ with tab_azenta:
         "Work directory",
         value=_az_work_dir_default,
         key="azenta_work_dir",
-        placeholder="/data/analysis/project_scRNA",
+        placeholder=f"{DEFAULT_WORK_DIR}project_scRNA",
     )
 
     az_scala_dest = scala_dir_browser("azenta")

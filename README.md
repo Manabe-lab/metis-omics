@@ -37,13 +37,40 @@ If a gene set directory is absent, the relevant pages show a clear message rathe
 
 Data locations are configurable via environment variables (each falls back to a sensible default under your home directory if unset):
 
+**Data locations**
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `METIS_DATA_DIR` | Root of the managed data-file browser / uploads area | `~/metis_data` |
+| `METIS_CELLXGENE_DATA_DIR` | cellxgene datasets shown in the data-file browser | under `METIS_DATA_DIR` |
+| `METIS_CELLXGENE_UPLOAD_DIR` | Upload drop-box for cellxgene datasets | under `METIS_DATA_DIR` |
+| `METIS_SCALA_PF_DIR` / `SCALA_PF_DIR` | SCALA personal folders exposed to the server file browser | under `METIS_DATA_DIR` |
+| `SCALA_DATA_DIR` | SCALA data root used as a pipeline destination | `~/scala_data/Personal_folders` |
+| `NGS_DATA_DIR` | Root of raw/aligned NGS data (FASTQ, BAM, tag directories, etc.) | `~/ngs_data` |
+| `NGS_WORK_ROOT` | Working directory root for the BD Rhapsody pipeline | under `NGS_DATA_DIR` |
+| `SCRNA_WORK_DIR` | Default working directory for the Cell Ranger pipeline | `~/analysis` |
+
+**Reference files**
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `CELLRANGER_REF_DIR` | Cell Ranger genome reference bundles | `~/cellranger_refs` |
+| `RHAPSODY_REF_DIR` | BD Rhapsody reference archives | under `CELLRANGER_REF_DIR` |
+| `GENOME_FASTA_DIR` | Genome FASTA files, laid out as `<genome>/genome.fa` (STREME) | `~/genomes` |
+| `HOMER_ANN_DIR` | Homer annotation files used for X/Y gene filtering etc. | `~/homer_annotations` |
+| `GTF_RESOURCES_DIR` | Standalone GTF files used where a full Cell Ranger reference isn't needed | `~/gtf_resources` |
+
+**External tools and services**
+
 | Variable | Purpose |
 |----------|---------|
-| `METIS_DATA_DIR` | Root of the managed data-file browser / uploads area |
-| `NGS_DATA_DIR` | Root of raw/aligned NGS data (FASTQ, BAM, tag directories, etc.) |
-| `CELLRANGER_REF_DIR` | Cell Ranger genome reference bundles |
-| `HOMER_ANN_DIR` | Homer annotation files used for X/Y gene filtering etc. |
-| `GTF_RESOURCES_DIR` | Standalone GTF files used where a full Cell Ranger reference isn't needed |
+| `ANTHROPIC_API_KEY` | Enables the home-page app assistant and LLM-assisted cluster naming |
+| `CELLORACLE_PYTHON` | Python interpreter of the CellOracle environment |
+| `METIS_VELOCYTO_BIN` | Path to the `velocyto` executable |
+
+Pages that shell out to a tool in a separate conda environment (pyVIA, UniTVelo,
+noSpliceVelo, RegVelo, CellOracle) default to
+`~/anaconda3/envs/<name>_env/bin/python` and let you override the path in the UI.
 
 ## Workflow Guides
 
