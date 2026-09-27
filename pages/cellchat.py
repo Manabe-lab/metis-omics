@@ -49,7 +49,8 @@ logger.disabled = True
 from pages.cellchat_vis import (
     netVisual_circle, netVisual_circle_individual,
     netVisual_aggregate, netVisual_heatmap,
-    netAnalysis_signalingRole_network, plotGeneExpression)
+    netAnalysis_signalingRole_network, plotGeneExpression,
+    netVisual_bubble, netVisual_hierarchy, netAnalysis_pathway_similarity)
 from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
 
 def get_r_permutation(nC, nboot, seed=1, use_r=False):
@@ -3475,7 +3476,21 @@ if __name__ == "__main__":
                                                min_value=0.01, max_value=0.20, step=0.01, value=0.05)
                     st.markdown('---')
                     population_size = st.checkbox("population.size", value=False, help="Use when you want to evaluate communication between clusters with more cells as stronger (higher probability).")
-      
+
+                    st.markdown('---')
+                    use_r_perm = st.checkbox(
+                        "Use R sample.int for bootstrap permutation",
+                        value=False,
+                        help="How to generate the cell-label shuffling used by the bootstrap (nboot).\n\n"
+                             "**OFF (default, numpy)**: generated via np.random.default_rng. "
+                             "~1000x faster with no rpy2 overhead (700ms -> 1ms per call). "
+                             "Uses a different pseudo-random sequence than R, so per-LR pvals are not "
+                             "bit-for-bit identical, but the bootstrap average at nboot=100 is "
+                             "statistically equivalent.\n\n"
+                             "**ON (R sample.int)**: uses R's `set.seed(seed); sample.int(nC, nC)`. "
+                             "Matches R CellChat down to the pval bit-for-bit, but at a large speed "
+                             "penalty (~700ms/call x 200 calls = 2.4 min overhead).")
+
                 
                 submitted_basic = st.form_submit_button("Apply settings")
 
@@ -3553,9 +3568,13 @@ if __name__ == "__main__":
                             apply_pval_filter=apply_pval_filter,
                             r_patcher=r_patcher,
                             population_size=population_size,
-                            do_de=do_de
+                            do_de=do_de,
+                            de_thresh_pc=de_thresh_pc,
+                            de_thresh_fc=de_thresh_fc,
+                            de_thresh_p=de_thresh_p,
+                            use_r_perm=use_r_perm,
                         )
-                        
+
                         st.session_state.cellchat_res = result
                     
                     if 'error' in result:
@@ -3721,8 +3740,11 @@ if __name__ == "__main__":
                     "Role sctr",
                     "Sig contrib",
                     "Circle",   # New tab for circle plots
-                    "Sig role",   # New tab for signaling role analysis 
-                    "Expression"     # New tab for gene expression analysis
+                    "Sig role",   # New tab for signaling role analysis
+                    "Expression",     # New tab for gene expression analysis
+                    "Bubble",
+                    "Hierarchy",
+                    "Pathway Sim"
                 ])
 
                 # Keep your existing tab implementations
@@ -4759,7 +4781,132 @@ if __name__ == "__main__":
                                         st.error(f"Gene expression analysis error: {str(e)}")
                     else:
                         st.warning("Pathway information is not available in the results.")
-                
+
+                # --- Tab 10: Bubble Plot ---
+                with tabs[10]:
+                    st.markdown("#### Bubble Plot (Dot Plot)")
+                    st.info("Ligand-receptor communication probability shown as a bubble plot. "
+                            "Size = -log10(pval), Color = communication probability.")
+
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        pathways_list = list(result['netP']['pathways']) if 'netP' in result and 'pathways' in result['netP'] else []
+                        bubble_scope = st.radio("Pathway scope:", ["All pathways", "Specific pathways"],
+                            horizontal=True, key="sc_bubble_scope")
+                        if bubble_scope == "Specific pathways" and pathways_list:
+                            bubble_pathways = st.multiselect("Select pathways:", sorted(pathways_list),
+                                default=sorted(pathways_list)[:min(3, len(pathways_list))], key="sc_bubble_pw")
+                        else:
+                            bubble_pathways = None
+                        top_n_bubble = st.slider("Top N interactions:", 5, 50, 20, key="sc_bubble_top_n")
+                        sort_by_bubble = st.selectbox("Sort by:", ["prob", "pval"], key="sc_bubble_sort")
+                    with col2:
+                        bubble_font = st.slider("Font size:", 6, 16, 10, key="sc_bubble_font")
+                        bubble_pval = st.number_input("P-value threshold:", 0.001, 1.0, 0.05, key="sc_bubble_pval")
+                        bubble_figw = st.slider("Fig width:", 4, 24, 12, key="sc_bubble_figw")
+                        bubble_figh = st.slider("Fig height:", 4, 20, 8, key="sc_bubble_figh")
+
+                    if st.button("Generate Bubble Plot", key="btn_sc_bubble"):
+                        with st.spinner("Generating bubble plot..."):
+                            try:
+                                fig = netVisual_bubble(
+                                    result, signaling=bubble_pathways, top_n=top_n_bubble,
+                                    sort_by=sort_by_bubble, pval_threshold=bubble_pval,
+                                    color_heatmap=color_heatmap, font_size=bubble_font,
+                                    figsize=(bubble_figw, bubble_figh),
+                                    sources_use=sources_use if filter_cells else None,
+                                    targets_use=targets_use if filter_cells else None,
+                                    title="Bubble Plot")
+                                st.pyplot(fig)
+                                pdf_path = f"{cellchat_temp_dir}/bubble_plot.pdf"
+                                fig.savefig(pdf_path, bbox_inches='tight')
+                                with open(pdf_path, "rb") as pdf_file:
+                                    st.download_button(label="Download Bubble Plot PDF", data=pdf_file.read(),
+                                        file_name='cellchat_bubble_plot.pdf',
+                                        mime='application/octet-stream', key="dl_sc_bubble")
+                            except Exception as e:
+                                st.error(f"Error generating bubble plot: {str(e)}")
+
+                # --- Tab 11: Hierarchy Plot ---
+                with tabs[11]:
+                    st.markdown("#### Hierarchy Plot")
+                    st.info("Hierarchical network centered on a selected cell type, showing incoming and outgoing signaling.")
+
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        hier_center = st.selectbox("Center cell type:", cell_list, key="sc_hier_center")
+                        hier_direction = st.radio("Direction:", ["both", "incoming", "outgoing"],
+                            horizontal=True, key="sc_hier_dir")
+                        pathways_list_h = list(result['netP']['pathways']) if 'netP' in result and 'pathways' in result['netP'] else []
+                        hier_pathway = st.selectbox("Pathway:", ["Aggregate"] + sorted(pathways_list_h), key="sc_hier_pw")
+                    with col2:
+                        hier_edge = st.slider("Edge width max:", 1, 20, 8, key="sc_hier_edge")
+                        hier_alpha = st.slider("Edge transparency:", 0.1, 1.0, 0.6, step=0.1, key="sc_hier_alpha")
+                        hier_vertex = st.slider("Node size max:", 1, 15, 6, key="sc_hier_vertex")
+                        hier_font = st.slider("Font size:", 6, 16, 10, key="sc_hier_font")
+                        hier_figw = st.slider("Fig width:", 4, 20, 10, key="sc_hier_figw")
+                        hier_figh = st.slider("Fig height:", 4, 20, 8, key="sc_hier_figh")
+
+                    if st.button("Generate Hierarchy Plot", key="btn_sc_hier"):
+                        with st.spinner("Generating hierarchy plot..."):
+                            try:
+                                signaling_h = None if hier_pathway == "Aggregate" else [hier_pathway]
+                                fig = netVisual_hierarchy(
+                                    result, vertex_receiver=hier_center, signaling=signaling_h,
+                                    direction=hier_direction, cmap_name=cmap_name,
+                                    color_use=st.session_state.get('cell_color_map', None),
+                                    edge_width_max=hier_edge, alpha_edge=hier_alpha,
+                                    vertex_size_max=hier_vertex, font_size=hier_font,
+                                    figsize=(hier_figw, hier_figh),
+                                    sources_use=sources_use if filter_cells else None,
+                                    targets_use=targets_use if filter_cells else None,
+                                    title=f"Hierarchy: {hier_center}")
+                                st.pyplot(fig)
+                                pdf_path = f"{cellchat_temp_dir}/hierarchy_{hier_center}.pdf"
+                                fig.savefig(pdf_path, bbox_inches='tight')
+                                with open(pdf_path, "rb") as pdf_file:
+                                    st.download_button(label="Download Hierarchy Plot PDF", data=pdf_file.read(),
+                                        file_name=f'cellchat_hierarchy_{hier_center}.pdf',
+                                        mime='application/octet-stream', key="dl_sc_hier")
+                            except Exception as e:
+                                st.error(f"Error generating hierarchy plot: {str(e)}")
+
+                # --- Tab 12: Pathway Similarity ---
+                with tabs[12]:
+                    st.markdown("#### Pathway Similarity Analysis")
+                    st.info("Compute and visualize similarity between signaling pathways (functional or structural).")
+
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        sim_type = st.radio("Similarity type:", ["functional", "structural"],
+                            horizontal=True, key="sc_sim_type")
+                        sim_method = st.selectbox("Similarity metric:", ["correlation", "cosine"], key="sc_sim_method")
+                        sim_plot = st.selectbox("Plot type:", ["dendrogram", "mds", "both"], key="sc_sim_plot")
+                    with col2:
+                        sim_clusters = st.slider("Number of clusters (0=auto):", 0, 10, 0, key="sc_sim_clusters")
+                        sim_font = st.slider("Font size:", 6, 16, 10, key="sc_sim_font")
+                        sim_figw = st.slider("Fig width:", 4, 20, 12, key="sc_sim_figw")
+                        sim_figh = st.slider("Fig height:", 4, 20, 8, key="sc_sim_figh")
+
+                    if st.button("Generate Pathway Similarity Plot", key="btn_sc_sim"):
+                        with st.spinner("Analyzing pathway similarity..."):
+                            try:
+                                fig = netAnalysis_pathway_similarity(
+                                    result, sim_type=sim_type, method=sim_method,
+                                    n_clusters=sim_clusters if sim_clusters > 0 else None,
+                                    plot_type=sim_plot, font_size=sim_font,
+                                    figsize=(sim_figw, sim_figh), cmap_name=cmap_name,
+                                    title=f"Pathway Similarity ({sim_type})")
+                                st.pyplot(fig)
+                                pdf_path = f"{cellchat_temp_dir}/pathway_similarity_{sim_type}.pdf"
+                                fig.savefig(pdf_path, bbox_inches='tight')
+                                with open(pdf_path, "rb") as pdf_file:
+                                    st.download_button(label="Download Pathway Similarity PDF", data=pdf_file.read(),
+                                        file_name=f'cellchat_pathway_similarity_{sim_type}.pdf',
+                                        mime='application/octet-stream', key="dl_sc_sim")
+                            except Exception as e:
+                                st.error(f"Error generating pathway similarity plot: {str(e)}")
+
                 # Add the following at the end of Visualization section, before the rerun analysis button:
                 st.markdown("---")
 
@@ -4776,10 +4923,20 @@ if __name__ == "__main__":
                             # Create signal type string
                             signal_str = "_".join([s[:3] for s in selected_types])
                             
-                            # Prepare data for saving
-                            import pickle
-                            output = pickle.dumps(st.session_state.get('cellchat_res'))
-                            
+                            # Prepare data for saving (copy adata to avoid weakref pickle errors)
+                            import pickle, copy
+                            save_data = st.session_state.get('cellchat_res')
+                            if isinstance(save_data, dict):
+                                save_data = save_data.copy()
+                                if 'adata' in save_data:
+                                    try:
+                                        save_data['adata'] = save_data['adata'].copy()
+                                        if hasattr(save_data['adata'], 'file'):
+                                            save_data['adata'].file._adata_ref = save_data['adata']
+                                    except Exception:
+                                        save_data.pop('adata', None)
+                            output = pickle.dumps(save_data)
+
                             # Display download button
                             st.download_button(
                                 label="Download the result file",

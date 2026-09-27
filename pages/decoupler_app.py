@@ -29,11 +29,11 @@ from io import StringIO
 #     # Build the absolute path to the components directory
 #     components_dir = os.path.join(os.path.dirname(current_dir), 'components', 'pathway_summary')
 #
-#     # Custom component definition - use components directly
+#     # Define the custom component - use components directly
 #     st.session_state.pathway_summary = components.declare_component(
 #         "pathway_summary",
 #         path=components_dir,
-#         url=None  # explicitly set url to None
+#         url=None  # Explicitly set url to None
 #     )
 #
 # # Retrieve from session state
@@ -55,7 +55,7 @@ def get_tf_databases(species):
       - weighted:        gene set + continuous weight (positive only)
       - signed:          gene set + sign (+/-, activation/inhibition)
       - signed_weighted: both sign and weight
-    The UI filters to the appropriate algorithm based on data_kind
+    The UI filters to the appropriate algorithms based on data_kind.
     """
     msigdb_dir = "db/mSigDB_mouse" if species == "mouse" else "db/mSigDB"
     enrichr_dir = "db/enrichr_gmt_mouse" if species == "mouse" else "db/enrichr_gmt"
@@ -80,7 +80,7 @@ def get_tf_databases(species):
     ]
 
 def _resolve_msigdb_file(directory: str, prefix: str, fallback: str) -> str:
-    """Find the latest {prefix}.v*.symbols.gmt file (for DB Manager integration).
+    """Find the latest {prefix}.v*.symbols.gmt version (integrates with DB Manager).
     fallback is the original string used when no file is found."""
     import glob
     matches = sorted(glob.glob(os.path.join(directory, f"{prefix}.v*.symbols.gmt")))
@@ -95,8 +95,9 @@ def _resolve_msigdb_file(directory: str, prefix: str, fallback: str) -> str:
 
 def get_pathway_databases(species):
     """Return the pathway database definitions.
-    All GMTs are binary (gene set only, no weight/sign).
-    DB file names are auto-detected to the latest version (chosen among all v* files updated via the DB Manager).
+    All GMTs are binary (gene set membership only, no weight/sign).
+    DB file names are auto-detected to the latest version (selected from all
+    v* files kept up to date via DB Manager).
     """
     msigdb_dir = "db/mSigDB_mouse" if species == "mouse" else "db/mSigDB"
     enrichr_dir = "db/enrichr_gmt_mouse" if species == "mouse" else "db/enrichr_gmt"
@@ -134,7 +135,7 @@ def get_pathway_databases(species):
         ]
 
 def get_celltype_databases(species):
-    """Return the pathway database definitions"""
+    """Return the cell type database definitions"""
     msigdb_dir = "db/mSigDB_mouse" if species == "mouse" else "db/mSigDB"
     enrichr_dir = "db/enrichr_gmt_mouse" if species == "mouse" else "db/enrichr_gmt"
 
@@ -159,12 +160,12 @@ def get_celltype_databases(species):
 
 def run_summary_analysis(databases, gene_list, n_background):
     """
-    Shared analysis-execution function
+    Shared analysis execution function
     """
     all_results = {}
     progress_bar = st.progress(0)
 
-    # Create a 2-column layout
+    # Create a two-column layout
     col1, col2 = st.columns(2)
 
     # Run the analysis for each database
@@ -184,7 +185,7 @@ def run_summary_analysis(databases, gene_list, n_background):
             else:
                 net = dc.read_gmt(filepath)
 
-            # Use the cached function to run the analysis
+            # Run the analysis using the cached function
             ora_res = run_single_database_analysis(
                 filepath,
                 gene_list,
@@ -196,11 +197,11 @@ def run_summary_analysis(databases, gene_list, n_background):
             )
 
             if ora_res is not None:
-                # Save the result
+                # Save the results
                 all_results[db['name']] = ora_res
                 progress_bar.progress((idx + 1) / len(databases))
 
-                # Display the plot (split across 2 columns)
+                # Display the plot (split across two columns)
                 with col1 if idx % 2 == 0 else col2:
                     if len(ora_res) > 0:
                         display_results(db, ora_res)
@@ -215,7 +216,7 @@ def run_summary_analysis(databases, gene_list, n_background):
 
 def display_results(db, ora_res):
     """
-    Shared result-display function
+    Shared results display function
     """
     with st.expander(f"📊 {db['name']}", expanded=True):
         # Create the plot
@@ -226,7 +227,7 @@ def display_results(db, ora_res):
         plot_data['neg_log10_fdr'] = -np.log10(plot_data['FDR p-value'])
         plot_data = plot_data.sort_values('neg_log10_fdr', ascending=True)
 
-        # Create the bar plot and colorize it
+        # Create the bar plot and apply colors
         y_pos = range(len(plot_data))
         scores = plot_data['neg_log10_fdr']
         cmap = plt.cm.Reds
@@ -237,9 +238,9 @@ def display_results(db, ora_res):
             bar.set_color(color)
 
         ax.set_yticks(y_pos)
-        # Term-name tidying (opt-in), aimed at ORA (pathway) results. Default OFF
-        # because it can mangle gene symbols in TF-activity results.
-        # Tidying only affects the display label; the results table is unchanged.
+        # Term name formatting (opt-in). Intended for ORA (pathway) use.
+        # Defaults to OFF to avoid mangling gene symbols in TF activity etc.
+        # Formatting only affects the display label; the results table is unchanged.
         if st.checkbox("Tidy term names (strip prefix / acronym-aware Title Case)",
                        value=False, key=f"fmt_terms_{db['name']}"):
             ax.set_yticklabels([format_term_label(str(t))[:50] for t in plot_data['Term']])
@@ -250,13 +251,13 @@ def display_results(db, ora_res):
         st.pyplot(fig)
         plt.close()
 
-        # Detail-view button
+        # Detailed view button
         if st.button(f"Analyze {db['name']} in detail"):
             display_detailed_analysis(ora_res)
 
 def display_detailed_analysis(ora_res):
     """
-    Shared detailed-analysis-display function
+    Shared detailed analysis display function
     """
     try:
         fig = create_enrichment_plot(ora_res, '')
@@ -272,7 +273,7 @@ def display_detailed_analysis(ora_res):
 
     # Display the results table
     st.markdown("### Results Table")
-    # Display directly instead of using .style (to avoid a jinja2 error)
+    # Display directly instead of using .style (avoids a jinja2 error)
     display_df = ora_res[['Term', 'FDR p-value', 'Features']].copy()
     display_df['FDR p-value'] = display_df['FDR p-value'].apply(lambda x: f'{x:.2e}')
     st.dataframe(display_df)
@@ -345,14 +346,14 @@ def run_pathway_analysis(gene_list, net, source, target, n_background):
     return ora_res_detail.sort_values('FDR p-value', ascending=True)
 
 
-# Function to set the plot style
+# Function that sets the plot style
 def set_plot_style():
     plt.style.use('default')  # Reset to the default style
-    plt.rcParams['figure.facecolor'] = 'white'  # Set the figure background color to white
-    plt.rcParams['axes.facecolor'] = 'white'    # Set the plot-area background color to white
-#    sns.set_style("white")                      # Set the seaborn style to a white background
+    plt.rcParams['figure.facecolor'] = 'white'  # Set the figure background to white
+    plt.rcParams['axes.facecolor'] = 'white'    # Set the plot area background to white
+#    sns.set_style("white")                      # Set seaborn's style to a white background
 
-# Call before generating graphs
+# Call this before generating plots
 set_plot_style()
 
 
@@ -423,36 +424,36 @@ def set_back_func():
         else:
             df = read_excel(uploaded_file, index_col = None, header = None)
 
-        # In case it's single-column data and the first entry isn't "Gene"
+        # If the data has a single column and the first entry isn't 'Gene'
         if df.shape[1] == 1:
             bk_genes = df.iloc[:,1].values
             if bk_genes[0] == "Gene" or bk_genes[0] == "GENE":
                 bk_genes = bk_genes[1:]
 
         else:
-            df.columns = df.iloc[0,:].tolist()  # Transposing garbles things, so decide columns after transposing
-            df = df.drop(0, axis = 0) # Use the first row as column names, then drop it
+            df.columns = df.iloc[0,:].tolist()  # determined after transposing since transposing would otherwise break things
+            df = df.drop(0, axis = 0) # use the first row as column names and drop it
 
             st.write(df.head())
             content = df.columns.tolist()
             Gene_column = content[0]
             if "Annotation/Divergence" in content:
-                  # Convert the column names
+                  # convert column names
                 search_word = '([^\ \(]*)\ \(.*'
 
                 for i in range(1, len(content)):
                     match = re.search(search_word, content[i])
                     if match:
                         content[i] = match.group(1).replace(' ', '_')
-                df.columns = content # Rename temporarily
-                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for excel compatibility
+                df.columns = content # temporarily rename
+                df['Annotation/Divergence'] = df['Annotation/Divergence'].astype(str) # for Excel compatibility
 
                 pattern = "([^|]*)"
                 repatter = re.compile(pattern)
                 f_annotation = lambda x: repatter.match(x).group(1)
                 df.loc[:,'Annotation/Divergence'] = df.loc[:,'Annotation/Divergence'].apply(f_annotation)
         #       df.loc[:,'Annotation/Divergence'] = df.apply(lambda x: re.sub(r'([^|]*).*', r'\1', x['Annotation/Divergence']), axis=1)
-                # Drop everything before Annotation/Divergence
+                # drop everything before Annotation/Divergence
                 df = df.loc[:,'Annotation/Divergence':]
                 content = df.columns.tolist()
                 content[0] = 'Gene'
@@ -494,7 +495,7 @@ if "dc_temp_dir" not in st.session_state:
 else:
     dc_temp_dir = st.session_state.dc_temp_dir
 
-# Control for loading progeny
+# Control progeny loading
 
 if "net" not in st.session_state:
     st.session_state.net = None
@@ -512,8 +513,8 @@ if 'rank_source' not in st.session_state:
     st.session_state.rank_source = None
 if 'Loading_column' not in st.session_state:
     st.session_state.Loading_column = None
-# Sign-inversion flag — stores the state of the inv_switch checkbox during rank/score
-# calculation, referenced later in the results section (activity display and output zip name).
+# Sign-inversion flag — stores the inv_switch checkbox state from the rank/score
+# calculation, referenced later in the results section (activity display, output zip name).
 if 'dc_inverted' not in st.session_state:
     st.session_state.dc_inverted = False
 
@@ -593,14 +594,14 @@ else: #ORA
             	st.session_state.cluster_submitted = False
 
 
-            # Roughly auto-detect the gene / cluster columns. Common column names are
-            # matched in priority order, ignoring case and separators; if none match,
-            # fall back to a substring match, then to column 0. The user can still
-            # override via the selectbox.
+            # Auto-guess the gene / cluster columns to some extent. Common column
+            # names are matched in priority order, ignoring case and delimiters;
+            # if no exact match, fall back to a substring match, then to column 0.
+            # The user can still override the choice via the selectbox.
             def _guess_col_index(columns, candidates):
                 norm = [re.sub(r'[^a-z0-9]', '', str(c).lower()) for c in columns]
                 cand = [re.sub(r'[^a-z0-9]', '', c.lower()) for c in candidates]
-                # 1) Prefer an exact match after normalization, in priority order
+                # 1) Exact match after normalization, in priority order
                 for cn in cand:
                     if cn in norm:
                         return norm.index(cn)
@@ -697,7 +698,7 @@ else: #ORA
                     if "Row_name" in df_res.columns.to_list(): # when Row_name is present
                         df_res = df_res.set_index('Row_name')
                         df_res.index.name = "Gene"
-                    st.session_state.df_res = df_res # record into df_res
+                    st.session_state.df_res = df_res # store in df_res
             elif "df_res" in st.session_state:
                 df_res = st.session_state.df_res
             else:
@@ -705,7 +706,7 @@ else: #ORA
 
 
 
-        if use_upload == 'Yes': # when using DEG results, df_res
+        if use_upload == 'Yes': # when using DEG results, into df_res
     #        st.session_state.deseq2 = None
             input_file_type = st.radio(
                 "Data from:",
@@ -729,7 +730,7 @@ else: #ORA
                 st.session_state.df_res = df_res
                 file_name_head = os.path.splitext(uploaded_file.name)[0]
                 st.session_state.deseq2_uploaded_file_name = file_name_head
-            #    if 'seurat_res' not in st.session_state: # True once seurat processing has been done
+            #    if 'seurat_res' not in st.session_state: # True once Seurat processing is done
             #        st.session_state.seurat_res = False
 
             else:
@@ -744,9 +745,9 @@ else: #ORA
 
 
 #            if use_upload == 'Yes': # when Seurat is clicked
-    #        if 'seurat_res' not in st.session_state: # True once seurat processing has been done
+    #        if 'seurat_res' not in st.session_state: # True once Seurat processing is done
     #            st.session_state.seurat_res = False
-    #        elif not st.session_state.seurat_res: # when seurat processing hasn't been done yet
+    #        elif not st.session_state.seurat_res: # when Seurat processing hasn't run yet
             seurat = st.checkbox('Seurat resuls?', value=False)
             if seurat:
 #                df_res.columns = ['col', 'p_val','avg_log2FC','pct.1','pct.2','p_val_adj','cluster','gene']
@@ -754,7 +755,7 @@ else: #ORA
 
             #    st.write(df_res.head())
 
-                # Identify the unique clusters
+                # Identify unique clusters
                 clusters = df_res['cluster'].unique()
                 #clusters = list(set(df_res['cluster']))
             #    st.write(clusters)
@@ -764,7 +765,7 @@ else: #ORA
                 cluster_dfs = []
 
                 for cluster in clusters:
-                    # Filter the data for this cluster
+                    # Filter data for this cluster
                     cluster_data = df_res[df_res['cluster'] == cluster].copy()
 
             #        st.write(f"Processing cluster {cluster}, shape: {cluster_data.shape}")
@@ -772,7 +773,7 @@ else: #ORA
                     cluster_data = cluster_data.set_index('gene')
                     # Drop the 'cluster' column
                     cluster_data = cluster_data.drop('cluster', axis=1)
-                    # Rename columns, prefixing with the cluster number
+                    # Rename columns with the cluster number prefixed
                     new_columns = [f'{cluster}_{col}' for col in cluster_data.columns]
                     cluster_data.columns = new_columns
                     # Add to the list of cluster DataFrames
@@ -787,7 +788,7 @@ else: #ORA
                 df_res = result_df
                 df_res["Gene"] = df_res.index.to_list()
                 st.write(df_res.head(3))
-                #st.session_state.seurat_res = True — doing this breaks re-entry when coming back from the start
+                #st.session_state.seurat_res = True doing this breaks the flow when returning from the start
 
             content = df_res.columns.tolist()
             p_patterns = ['p.val', 'pvalue', 'p-val', 'p val', 'p_val', 'pval']
@@ -795,11 +796,11 @@ else: #ORA
             fc_patterns = ['log2fc', 'fold change', 'log2foldchange', 'coef', 'logfc']
             fc = [i for i in content if any(pattern in i.lower() for pattern in fc_patterns)]
 
-            # Auto-detection of PCA loadings
+            # Auto-detect PCA loadings
             loading_patterns = ['pc', 'loadings', 'component']
             loadings_cols = [i for i in content if any(p in i.lower() for p in loading_patterns)]
 
-            # If there is no P-value/FDR column but there is a PC column, treat it as PCA loadings
+            # Treat as PCA loadings if there are no p-value/FDR columns but PC columns exist
             is_pca_loading = (len(pvalue) == 0 and len(loadings_cols) > 0)
 
             if is_pca_loading:
@@ -869,7 +870,7 @@ else: #ORA
                     gene_for_selection)
 
             if use_upload == 'Yes':
-                # Make the index the Gene column
+                # set the index to Gene
                 df_res.index = df_res[Gene_column].tolist()
 
             if 'df_res' in st.session_state:
@@ -888,11 +889,11 @@ else: #ORA
                     down=None
                     df_thre  = None
 
-                    # PCA loadings-mode processing
+                    # PCA loadings mode processing
                     df_thre = df_res.copy(deep=True)
-                    df_thre = df_thre.dropna(subset=[Loading_column])  # remove NA
+                    df_thre = df_thre.dropna(subset=[Loading_column])  # drop NA
 
-                    # Sort by absolute value
+                    # sort by absolute value
                     df_thre = df_thre.sort_values(Loading_column, ascending=False, key=abs)
 
                     # Split by Positive or Negative loadings
@@ -927,7 +928,7 @@ else: #ORA
                     down=None
                     df_thre  = None
 
-                    if p_or_top == 'top': # force p_thre to 1 when only 'top' is used
+                    if p_or_top == 'top': # force p_thre to 1 when only top is used
                         p_thre = 1
 
 
@@ -940,7 +941,7 @@ else: #ORA
                         st.write("These genes will be excluded from ORA analysis:", ', '.join(excluded_genes[:10]),
                                  "..." if len(excluded_genes) > 10 else "")
 
-                        # Exclude from df_res
+                        # exclude from df_res
                         df_res = df_res[~problematic_mask]
 
                     df_thre = df_res.copy(deep=True)
@@ -972,7 +973,7 @@ else: #ORA
                 st.session_state.down = down
             try:
                 if len(df_thre) > 0:
-                    # For PCA loadings mode, handle Positive/Negative
+                    # Handle Positive/Negative in PCA loadings mode
                     if is_pca_loading:
                         if up_or_down == "Positive":
                             st.write(','.join(st.session_state.up))
@@ -1026,7 +1027,7 @@ else: #ORA
 
 
 
-if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when a df or genes have been entered
+if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when a df or gene list has been entered
 
 
     if Analysis_mode == "Rank":
@@ -1037,7 +1038,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         if not rnk_input:
             # Copy the index into a Gene column
             df['Gene'] = df.index
-            # Remove the index name
+            # Clear the index name
             df.index.name = None
             content = df.columns.tolist()
 
@@ -1047,7 +1048,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             loading_patterns = ['pc', 'loadings', 'component']
             loadings_cols = [i for i in content if any(p in i.lower() for p in loading_patterns)]
 
-            # If there is no P-value/FDR column but there is a PC column, treat it as PCA loadings
+            # Treat as PCA loadings if there are no p-value/FDR columns but PC columns exist
             is_pca_loading = (len(pvalue) == 0 and len(loadings_cols) > 0)
 
             if is_pca_loading:
@@ -1064,8 +1065,8 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     # calculate stat value
         if rank_metric ==  "DESeq2 stat/limma t" and not rnk_input and rank_source == 'P values (DEA results)':
             # Bug fix: a substring match ('stat' in i) or ('t' in i) would pick up
-            # any column containing 't', so restrict to a trailing `.stat`/`_stat`
-            # suffix, or an exact match to `stat`/`t`.
+            # every column containing 't', so restrict to columns ending in
+            # `.stat`/`_stat`, or exactly `stat`/`t`.
             def _is_stat_col(c):
                 cl = c.lower()
                 return (cl.endswith('.stat') or cl.endswith('_stat')
@@ -1079,27 +1080,27 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             stat_column = st.selectbox('Select stat column', statvalue)
             inv_switch = st.checkbox(
                 'Invert the sign', key='inv_switch_stat',
-                help="When ON, inverts the sign of stat (stat -> -stat). This flips "
-                     "the positive/negative direction of the downstream activity "
-                     "(e.g. positive = activation becomes suppression in the original "
-                     "data). If the original comparison is `A vs B`, this is "
-                     "effectively an analysis in the `B vs A` direction.")
+                help="When ON, inverts the sign of stat (stat → -stat). This flips "
+                     "the positive/negative direction of downstream activity (e.g. "
+                     "positive = activation → repressed in the original data). "
+                     "If the original comparison was `A vs B`, this effectively "
+                     "analyzes the `B vs A` direction.")
             if inv_switch:
                 st.warning(
                     "🔁 **Sign inverted**: the sign of stat will be inverted."
-                    " Interpret the resulting activity as **positive = suppressed "
-                    "in the original data, negative = activated in the original "
-                    "data**. The output zip name will also get an `_inverted` suffix.")
+                    " Interpret the resulting activity as **positive = repressed in "
+                    "the original data, negative = activated in the original data**."
+                    " The output zip file name will also get an `_inverted` suffix.")
             st.session_state.dc_inverted = bool(inv_switch)
 
         elif not rnk_input and rank_source == 'P values (DEA results)':
-            generated_rnk = True # when decoupler built the rnk file internally
+            generated_rnk = True # when decoupler builds the rank file internally
             st.write("Select pvalue and logFC")
-            # pvalue was already defined via auto-detection
+            # pvalue is already defined via auto-detection
             fc = [i for i in content if ('log2FC' in i) or ('Fold Change' in i) or ('log2FoldChange' in i) or ('coef' in i) or ('logFC' in i)]
             gene = [i for i in content if (i not in pvalue) and (i not in fc)]
             P_column = st.selectbox('Select P-value column', pvalue)
-            stat_column = re.match(r'([^\.]+)', P_column).group(1) # rename it
+            stat_column = re.match(r'([^\.]+)', P_column).group(1) # rename
             # Jaro-Winkler distance method
             JW_dist = [jaro_winkler_similarity(P_column, x) for x in fc]
             try:
@@ -1121,19 +1122,17 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
             inv_switch = st.checkbox(
                 'Invert the sign', key='inv_switch_pfc',
-                help="When ON, inverts the sign of the score "
-                     "(sign(LFC) x -log10(P), etc.). This flips the "
-                     "positive/negative direction of the downstream activity "
-                     "(e.g. positive = activation becomes suppression in the "
-                     "original data). If the original comparison is `A vs B`, "
-                     "this is effectively an analysis in the `B vs A` direction.")
+                help="When ON, inverts the sign of the score (sign(LFC) x -log10(P), etc.). "
+                     "This flips the positive/negative direction of downstream activity "
+                     "(e.g. positive = activation → repressed in the original data). "
+                     "If the original comparison was `A vs B`, this effectively analyzes "
+                     "the `B vs A` direction.")
             if inv_switch:
                 st.warning(
-                    "🔁 **Sign inverted**: the sign of the score (P-value + FC) "
-                    "will be inverted. Interpret the resulting activity as "
-                    "**positive = suppressed in the original data, negative = "
-                    "activated in the original data**. The output zip name will "
-                    "also get an `_inverted` suffix.")
+                    "🔁 **Sign inverted**: the sign of the score (P-value + FC) will be inverted."
+                    " Interpret the resulting activity as **positive = repressed in "
+                    "the original data, negative = activated in the original data**."
+                    " The output zip file name will also get an `_inverted` suffix.")
             st.session_state.dc_inverted = bool(inv_switch)
 
             df_sub = df[[P_column, FC_column]]
@@ -1144,13 +1143,13 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             st.write(mat.iloc[:,:10])
             df = df_score
 
-            # If P_column changed, wipe the files
+            # Clear cached files if P_column has changed
             if st.session_state.P_column != P_column:
                 shutil.rmtree(dc_temp_dir)
                 os.mkdir(dc_temp_dir)
                 st.session_state.P_column = P_column
 
-            # Save to session state (for later reference)
+            # Save to session state (referenced later)
             st.session_state.rank_source = 'P values (DEA results)'
 
         elif not rnk_input and rank_source == 'PCA loadings':
@@ -1158,7 +1157,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             generated_rnk = True
             st.write("Select PCA loadings column")
 
-            # Patterns for loadings columns (PC1, PC2, etc.)
+            # Loadings column patterns (PC1, PC2, etc.)
             loading_patterns = ['pc', 'loadings', 'component']
             loadings_cols = [i for i in content if any(p in i.lower() for p in loading_patterns)]
 
@@ -1169,7 +1168,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             Loading_column = st.selectbox('Select PCA loading column', loadings_cols)
             stat_column = Loading_column
 
-            # Select the Gene column
+            # Select the gene column
             gene = [i for i in content if i not in loadings_cols]
             if "Gene" in content:
                 Gene_column = "Gene"
@@ -1180,24 +1179,21 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
             inv_switch = st.checkbox(
                 'Invert the sign', key='inv_switch_pca_load',
-                help="When ON, inverts the sign of the PCA loading "
-                     "(loading -> -loading). The downstream activity's "
-                     "positive/negative direction should then be interpreted as "
-                     "involvement of TFs/pathways in the direction opposite the "
-                     "original PC axis.")
+                help="When ON, inverts the sign of the PCA loading (loading → -loading). "
+                     "Interpret the resulting positive/negative activity direction as "
+                     "TF/pathway involvement opposite to the original PC axis direction.")
             if inv_switch:
                 st.warning(
-                    "🔁 **Sign inverted (PCA loading)**: the sign of the loading "
-                    "will be inverted. Interpret the resulting activity as "
-                    "**positive = TF/pathway contributing in the negative "
-                    "direction on the original PC axis**, **negative = "
-                    "contributing in the positive direction**. The output zip "
-                    "name will also get an `_inverted` suffix.")
+                    "🔁 **Sign inverted (PCA loading)**: the sign of the loading will be inverted."
+                    " Interpret the resulting activity as **positive = TFs/pathways "
+                    "contributing in the negative direction on the original PC axis**, "
+                    "**negative = contributing in the positive direction**."
+                    " The output zip file name will also get an `_inverted` suffix.")
             st.session_state.dc_inverted = bool(inv_switch)
 
-            # Convert the loadings values into a rank file
+            # Convert loadings values into a rank file
             df_score = df[[Gene_column, Loading_column]].copy()
-            df_score = df_score.dropna()  # remove NA
+            df_score = df_score.dropna()  # drop NA
             df_score.columns = ['Gene', 'score']
             df_score = df_score.set_index('Gene')
 
@@ -1213,20 +1209,20 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             st.write(mat.iloc[:,:10])
             df = df_score
 
-            # If Loading_column changed, wipe the files
+            # Clear cached files if Loading_column has changed
             if st.session_state.P_column != Loading_column:
                 shutil.rmtree(dc_temp_dir)
                 os.mkdir(dc_temp_dir)
-                st.session_state.P_column = Loading_column  # store in P_column for PCA loadings mode too
+                st.session_state.P_column = Loading_column  # also stored in P_column for PCA loadings mode
 
-            # Save to session state (for later reference)
+            # Save to session state (referenced later)
             st.session_state.rank_source = 'PCA loadings'
-            # Unified into P_column (for PCA loadings this holds the Loading_column name)
+            # Unified into P_column (holds the Loading_column name for PCA loadings)
 
         else: # rank file
             stat_column = 'Rank'
             df.columns = ['Rank']
-            # Direct .rnk upload has no invert UI, so explicitly clear the flag
+            # No invert UI exists for a directly-uploaded rnk file, so clear the flag explicitly
             st.session_state.dc_inverted = False
 
         if not rank_calc:
@@ -1253,24 +1249,24 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 #--------------------------------------
     st.markdown("---")
 
-    # ===== DB type × algorithm correspondence table (always-visible expander) =====
+    # ===== DB type x algorithm correspondence table (always-visible expander) =====
     with st.expander("📖 DB type × algorithm correspondence table (click to expand)"):
         st.markdown("""
-**The input type × DB type combination determines the appropriate algorithm** (the UI filters automatically):
+**The DB type × input type combination determines the appropriate algorithm** (auto-filtered in the UI):
 
 | DB type | Examples | Recommended for Rank (★ = primary reference) | Recommended for ORA |
 |-----------|-----|----------------|----------------|
 | 🔵 **Unweighted** | mSigDB Hallmark / KEGG / Reactome / GO BP, standard Enrichr GMTs | **GSEA ★** (Subramanian 2005), ulm, consensus | **Fisher's** (Hypergeometric) |
 | ⚖️ **Weighted** (+only) | Enrichr ChIP-seq, Epigenomics_Roadmap | **mlm ★ / ulm ★ / wsum_norm ★** (decoupler benchmark top 3) | (weight ignored — not recommended) |
-| ⚡ **Signed** (±) | CollecTRI, DoRothEA, OmniPath core | **ulm ★** (Müller-Dott 2023), viper (alt) | (sign is lost — not recommended) |
+| ⚡ **Signed** (±) | CollecTRI, DoRothEA, OmniPath core | **ulm ★** (Müller-Dott 2023), viper (alt) | (sign lost — not recommended) |
 | ⚡⚖️ **Signed-Weighted** | PROGENy | **mlm ★** (PROGENy tutorial primary), ulm/wsum_norm (benchmark top), consensus | (not recommended) |
 
-💡 Once a DB is selected, only the appropriate algorithm choices are shown automatically.
+💡 Only the algorithm options appropriate for the selected DB are shown automatically.
 
 **Primary references**:
 - decoupler benchmark top 3 (mlm/ulm/wsum) → Badia-i-Mompel et al. *Bioinformatics Advances* 2022
-- CollecTRI recommends ulm → Müller-Dott et al. *NAR Genom Bioinform* 2023
-- PROGENy mlm tutorial → Schubert et al. *Nat Commun* 2018 + the official decoupler PROGENy tutorial
+- CollecTRI ulm recommendation → Müller-Dott et al. *NAR Genom Bioinform* 2023
+- PROGENy mlm tutorial → Schubert et al. *Nat Commun* 2018 + decoupler's official PROGENy tutorial
 - GSEA → Subramanian et al. *PNAS* 2005
 """)
 
@@ -1285,7 +1281,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         PROGENy [⚡⚖️ Signed-Weighted]: signaling pathway\n
         CollecTRI [⚡ Signed]: TF targets (signed: activation/inhibition)\n
         DoRothEA [⚡ Signed]: TF targets (legacy, with confidence A-D)\n
-        OmniPath [⚡ Signed]: signaling network — DB Manager cache (auto-converted for Human+Mouse)\n
+        OmniPath [⚡ Signed]: signaling network — DB Manager cache (Hu+Mm auto-converted)\n
         mSigDB / Enrichr (Unweighted) [🔵 Unweighted]: standard gene sets\n
         Enrichr (Weighted) [⚖️ Weighted]: ChIP-seq / Epigenomics scoring (4 libs)
         """)
@@ -1296,19 +1292,19 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
 | Dataset | Content | Scale (Human) | Source |
 |---------|------|------------|------|
-| **PROGENy** | 14 signaling pathways × top N footprint genes (with regression weight) | top=500 -> 7,000 rows | Schubert et al. *Nat Commun* 2018 |
+| **PROGENy** | 14 signaling pathways x top-N footprint genes (with regression weight) | top=500 → 7,000 rows | Schubert et al. *Nat Commun* 2018 |
 
 ### ⚡ Signed (±1; activation/inhibition)
 
 | Dataset | Content | Scale (Human) | Source |
 |---------|------|------------|------|
-| **CollecTRI** | TF->target, integrating 22 source DBs (successor to DoRothEA, ★ recommended) | 64,516 (1,201 TFs) | Müller-Dott et al. *NAR Genom Bioinform* 2023 |
-| **DoRothEA** | TF->target legacy (integrating ChEA/HTRIdb etc.), A-D confidence | A-D all: 278,677 / A: 6,125 | Holland et al. *Genome Res* 2020 |
-| **OmniPath omnipath** (core) | All curated signaling network integration (literature-derived) | ~85k interactions | Türei et al. *Nat Methods* 2016, 2021 |
-| **OmniPath pathwayextra** | Pathway interactions beyond core | ~48k | OmniPath |
-| **OmniPath kinaseextra** | Kinase-substrate (PhosphoSitePlus, etc.) | ~25k | OmniPath |
-| **OmniPath ligrecextra** | Ligand-receptor pairs beyond core | ~7k | OmniPath |
-| **OmniPath tf_target** | General TF-target beyond core | ~70k | OmniPath |
+| **CollecTRI** | TF→target, integrating 22 source DBs (successor to DoRothEA, ★ recommended) | 64,516 (1,201 TFs) | Müller-Dott et al. *NAR Genom Bioinform* 2023 |
+| **DoRothEA** | TF→target legacy (integrates ChEA/HTRIdb etc.), A-D confidence | All A-D: 278,677 / A: 6,125 | Holland et al. *Genome Res* 2020 |
+| **OmniPath omnipath** (core) | Integrated curated signaling network (from the literature) | ~85k interactions | Türei et al. *Nat Methods* 2016, 2021 |
+| **OmniPath pathwayextra** | Pathway interactions outside the core | ~48k | OmniPath |
+| **OmniPath kinaseextra** | Kinase-substrate (PhosphoSitePlus etc.) | ~25k | OmniPath |
+| **OmniPath ligrecextra** | Ligand-receptor pairs outside the core | ~7k | OmniPath |
+| **OmniPath tf_target** | General TF-target outside the core | ~70k | OmniPath |
 | **OmniPath annotations** | Gene-level annotations (cell location, function, etc.) | ~32M rows | OmniPath |
 | **OmniPath complexes** | Protein complex composition (binary, no sign) | ~37k | OmniPath |
 
@@ -1332,16 +1328,16 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 | **mSigDB WikiPathways** | Community-curated pathways | ~700 terms | WikiPathways |
 | **mSigDB c8.all** | Cell type signature | ~700 terms | mSigDB |
 | **Enrichr (Unweighted)** | 254 gene set libraries (TF, drug, disease, cell type, etc.) | varies | maayanlab.cloud/Enrichr |
-| **Homemade** | User-defined gmt | varies | manually placed |
+| **Homemade** | User-provided custom gmt | varies | manually placed |
 
-💡 The **DB Manager** (Pathway Analysis section) can auto-update all data; Mouse is auto-converted via MGI 1:1 orthologs.
+💡 All data can be auto-updated from the **DB Manager** (Pathway Analysis section); Mouse is auto-converted via MGI 1:1.
 """)
     else:
         species = st.radio("Species:", ('mouse','human'), index = check_species_index(gene_list[:50]))
 
-        # ORA mode: only Unweighted (binary) is shown
+        # ORA mode: shows Unweighted (binary) only
         # signed (CollecTRI/DoRothEA/OmniPath) and weighted lose their meaning in ORA
-        # -> Rank mode should be used instead
+        # -> use Rank mode instead
         path = st.radio(
             "Pathway:",
             ( 'Pathway_summary','TF_summary', 'Celltype_summary',
@@ -1349,16 +1345,16 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             index = 0)
         st.write("""
         🔵 ORA mode only supports **Unweighted (binary)** gene sets\n
-        Pathway/TF/Celltype_summary: run ORA across multiple DBs at once\n
+        Pathway/TF/Celltype_summary: batch ORA across multiple DBs\n
         mSigDB / Enrichr (Unweighted): standard gene sets\n
         To analyze ⚡ Signed (CollecTRI/DoRothEA/OmniPath) or ⚖️ Weighted data, switch to **Rank mode**
         """)
 
     if path == 'PROGENy':
-        # Read from the OmniPath cache (DB Manager): progeny_top{N}__{org}__YYYYMMDD.parquet
+        # Loaded from the OmniPath cache (DB Manager): progeny_top{N}__{org}__YYYYMMDD.parquet
         import glob
         org = "human" if species == "human" else "mouse"
-        # Search for available top-N values
+        # Search for the available top-N options
         avail = {}
         for n in [100, 300, 500, 1000]:
             files = sorted(glob.glob(f"./db/OmniPath_cache/progeny_top{n}__{org}__*.parquet"))
@@ -1366,12 +1362,12 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                 avail[str(n)] = files[-1]
         if not avail:
             st.error(f"PROGENy cache not found ({org}).\n"
-                    "Please fetch it from DB Manager -> OmniPath tab.")
+                    "Please fetch it from the OmniPath tab of DB Manager.")
             st.stop()
         num_progeny = st.radio("Number of top genes per pathway:",
                               list(avail.keys()),
                               index=min(2, len(avail)-1),  # default 500
-                              help="500 is recommended (high reliability + sample size). Higher values include more low-weight genes.")
+                              help="500 is recommended (high confidence + sample size). Higher values include more low-weight genes.")
         net = pd.read_parquet(avail[num_progeny])
         source='source'
         target='target'
@@ -1382,18 +1378,18 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                   f"{net['source'].nunique()} pathways)")
 
     elif path == 'CollecTRI':
-        # Read from the OmniPath cache (latest version auto-fetched via DB Manager)
+        # Loaded from the OmniPath cache (latest version auto-fetched via DB Manager)
         import glob
         org = "human" if species == "human" else "mouse"
         ct_files = sorted(glob.glob(f"./db/OmniPath_cache/collectri__{org}__*.parquet"))
         if not ct_files:
             st.error(f"CollecTRI cache not found ({org}).\n"
-                    "Please fetch it from DB Manager (Pathway Analysis section) -> OmniPath tab.")
+                    "Please fetch it from the OmniPath tab of DB Manager (Pathway Analysis section).")
             st.stop()
         op_df = pd.read_parquet(ct_files[-1])
         op_df['weight'] = (op_df['is_stimulation'].astype(int) - op_df['is_inhibition'].astype(int)).astype(float)
         op_df = op_df[op_df['weight'] != 0]
-        # Use the gene symbol columns for source/target
+        # move gene symbol columns into source/target
         if 'source_genesymbol' in op_df.columns:
             op_df['source'] = op_df['source_genesymbol']
             op_df['target'] = op_df['target_genesymbol']
@@ -1404,16 +1400,16 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         source, target, weight = 'source', 'target', 'weight'
 
     elif path == 'DoRothEA':
-        # Read from the OmniPath cache (fetched via DB Manager with A-D + dorothea_level column)
+        # Loaded from the OmniPath cache (fetched via DB Manager with all A-D levels + dorothea_level column)
         import glob
         org = "human" if species == "human" else "mouse"
         d_files = sorted(glob.glob(f"./db/OmniPath_cache/dorothea__{org}__*.parquet"))
         if not d_files:
             st.error(f"DoRothEA cache not found ({org}).\n"
-                    "Please fetch it from DB Manager -> OmniPath tab (all A-D levels).")
+                    "Please fetch it from the OmniPath tab of DB Manager (all A-D levels).")
             st.stop()
         op_df = pd.read_parquet(d_files[-1])
-        # Select the minimum confidence level (B or higher is recommended)
+        # confidence level selection (B or higher recommended)
         conf = st.selectbox("Minimal confidence level:", ("A","B","C","D"), index=1)
         st.write("B is recommended (high quality).")
         conf_levels_map = {'A': ['A'],
@@ -1421,12 +1417,12 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                           'C': ['A','B','C'],
                           'D': ['A','B','C','D']}
         conf_levels = conf_levels_map[conf]
-        # Filter on the dorothea_level column (multi-level entries like "B;D" are split)
+        # filter by the dorothea_level column (multi-level entries like "B;D" are split)
         if 'dorothea_level' in op_df.columns:
             op_df['_levels'] = op_df['dorothea_level'].astype(str).str.split(';')
             op_df = op_df[op_df['_levels'].apply(lambda lvls: any(l in conf_levels for l in lvls))]
         else:
-            st.warning("⚠️ No dorothea_level column — fetch all A-D levels via DB Manager and regenerate")
+            st.warning("⚠️ No dorothea_level column — please regenerate the cache from DB Manager with all A-D levels fetched")
         # signed weight
         op_df['weight'] = (op_df['is_stimulation'].astype(int) - op_df['is_inhibition'].astype(int)).astype(float)
         op_df = op_df[op_df['weight'] != 0]
@@ -1440,14 +1436,14 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         source, target, weight = 'source', 'target', 'weight'
 
     elif path == 'OmniPath':
-        # Load from the DB Manager (db/OmniPath_cache/*.parquet)
+        # Load from DB Manager (db/OmniPath_cache/*.parquet)
         import glob
         op_dir = "./db/OmniPath_cache"
         if not os.path.isdir(op_dir):
             st.error(f"OmniPath cache not found: {op_dir}\n"
                     "Please fetch it from DB Manager (Pathway Analysis section).")
             st.stop()
-        # Available datasets (CollecTRI/DoRothEA are excluded since they're offered as separate path options)
+        # Available datasets (CollecTRI/DoRothEA are excluded since they have their own path options)
         OP_DATASETS = {
             'omnipath':     'Curated signaling network (causal, ±)',
             'pathwayextra': 'Extra pathway interactions',
@@ -1457,7 +1453,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             'complexes':    'Protein complexes (binary, no sign; Human only)',
         }
         # By species: human -> __human__, mouse -> __mouse__ (orth)
-        # complexes/annotations are shared across organisms (Human only exists)
+        # complexes/annotations are shared across organisms (Human only)
         org_suffix = "human" if species == "human" else "mouse"
         # Search for the latest parquet for each dataset
         available = {}
@@ -1476,7 +1472,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         if species == "mouse":
             st.caption("🔄 Mouse: auto-converted from Human via MGI 1:1 orthologs (through DB Manager)")
         if not available:
-            st.error("No OmniPath parquet files found in the cache. Please fetch them via DB Manager.")
+            st.error("No OmniPath parquet files in the cache. Please fetch them from DB Manager.")
             st.stop()
 
         op_choice = st.selectbox(
@@ -1494,7 +1490,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
         # Reshape into decoupler net format (source/target/weight)
         if op_choice == 'complexes':
-            # complexes has a components column with ';'-separated members
+            # For complexes, the components column holds ;-separated members
             if 'components_genesymbols' in op_df.columns:
                 rows = []
                 for _, r in op_df.iterrows():
@@ -1519,8 +1515,8 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             else:
                 op_df['weight'] = 1.0
             net = op_df[['source', 'target', 'weight']].copy()
-            # Remove duplicate edges (decoupler does not allow duplicates)
-            # When multiple weights exist for the same source-target pair, keep the one with max |weight|
+            # Remove duplicate edges (decoupler does not tolerate duplicates)
+            # When the same source-target pair has multiple registered weights, keep the one with the largest |weight|
             n_before = len(net)
             net['abs_w'] = net['weight'].abs()
             net = (net.sort_values('abs_w', ascending=False)
@@ -1558,6 +1554,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             databases = get_celltype_databases(species)
             all_results = run_summary_analysis(databases, gene_list, n_background)
             st.stop()
+
 
 
     elif path == 'mSigDB' or path.startswith('Enrichr') or path == 'Homemade':
@@ -1607,9 +1604,9 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
         if len(GO_name) > 0:
             for i in GO_name:
                 fpath = os.path.join(dir_path, i)
-                # decoupler's read_gmt splits on whitespace and doesn't support the
-                # gene,score format, so parse tab-separated fields ourselves (this
-                # supports term names containing spaces / the weighted format).
+                # decoupler's read_gmt does whitespace splitting and doesn't support
+                # gene,score, so parse tab-delimited content ourselves (handles term
+                # names with spaces / the weighted format)
                 rows = []
                 with open(fpath) as f:
                     for line in f:
@@ -1633,7 +1630,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                             if gene:
                                 rows.append([term, gene, w_val])
                 df_one = pd.DataFrame(rows, columns=['source', 'target', 'weight'])
-                # Remove duplicates (for the same source-target pair, keep max |weight|)
+                # Remove duplicates (for the same source-target pair, keep the one with the largest |weight|)
                 df_one['_abs'] = df_one['weight'].abs()
                 df_one = (df_one.sort_values('_abs', ascending=False)
                                  .drop_duplicates(['source', 'target'], keep='first')
@@ -1641,14 +1638,14 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                                  .reset_index(drop=True))
                 net_list.append(df_one)
             net = pd.concat(net_list, ignore_index=True)
-            # There can still be duplicates after merging multiple GMTs, so do a final dedup
+            # A final dedup, since combining multiple GMTs can reintroduce duplicates
             if 'weight' in net.columns:
                 net['_abs'] = net['weight'].abs()
                 net = (net.sort_values('_abs', ascending=False)
                           .drop_duplicates(['source', 'target'], keep='first')
                           .drop(columns='_abs')
                           .reset_index(drop=True))
-            # If all weight values are 1.0 (unweighted), pass weight=None
+            # Pass weight=None if the weight column is entirely 1.0 (unweighted)
             if path.startswith('Enrichr') and not path.endswith('(Weighted)'):
                 weight = None
                 source = 'source'
@@ -1685,12 +1682,12 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
     #-------------------------------------
         if Analysis_mode == 'Rank':
             # ----- Determine the data_kind of the selected DB and auto-filter the algorithm -----
-            # Fall back at the path level; for Enrichr/mSigDB check the specific DB's data_kind
+            # Fallback per path; for Enrichr/mSigDB, check the data_kind of the specific DB
             _kind_by_path = {
                 'PROGENy':              'signed_weighted',
                 'CollecTRI':            'signed',
                 'DoRothEA':             'signed',
-                'OmniPath':             'signed',  # anything other than complexes is signed
+                'OmniPath':             'signed',  # signed except for complexes
                 'Enrichr (Weighted)':   'weighted',
                 'mSigDB':               'unweighted',
                 'Enrichr (Unweighted)': 'unweighted',
@@ -1698,25 +1695,25 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                 'Your own GMT file':    'unweighted',
             }
             db_kind = _kind_by_path.get(path, 'unweighted')
-            # Only OmniPath complexes is unweighted
+            # OmniPath complexes is the only unweighted case
             if path == 'OmniPath' and 'op_choice' in locals() and op_choice == 'complexes':
                 db_kind = 'unweighted'
-            # Prefer the data_kind read from the individual DB if available
+            # Prefer reading data_kind from the individual DB when available
             if 'GO_name' in locals() and isinstance(GO_name, list) and len(GO_name) > 0:
                 # When multiple items are selected via multiselect, prefer the "heaviest" kind
                 _rank = {'unweighted': 0, 'weighted': 1, 'signed': 2, 'signed_weighted': 3}
-                # We'd like to look up each individual db's data_kind from files_file etc., but
-                # the current implementation doesn't expose it explicitly
+                # Ideally we'd look up each individual DB's data_kind from files_file etc.,
+                # but the current implementation doesn't expose that explicitly
                 # -> keep deciding at the path level
 
-            # Candidate algorithms and recommendation marks based on data_kind
+            # Algorithm candidates and recommendation marks per data_kind
             # ★ marks the official recommendation based on the primary reference:
             #   - unweighted (GMT):      GSEA ★ (Subramanian 2005 PNAS, the original GSEA paper)
             #   - weighted (positive):   decoupler benchmark top 3: mlm/ulm/wsum
-            #                            (Badia-i-Mompel 2022 BiB, ★ roughly equivalent)
+            #                            (Badia-i-Mompel 2022 BiB, all ★-equivalent)
             #   - signed (CollecTRI):    ulm ★ (Müller-Dott 2023 NAR Genom Bioinform benchmark)
-            #   - signed_weighted:       mlm ★ (decoupler PROGENy tutorial primary;
-            #                            ulm/wsum are also benchmark top, consensus recommended)
+            #   - signed_weighted:       mlm ★ (decoupler's PROGENy tutorial primary choice;
+            #                            ulm/wsum are also benchmark top picks; consensus recommended)
             # The first entry in each list is the radio's default selection
             ALGO_BY_KIND = {
                 'unweighted':      [('GSEA', '★'), ('ulm', ''), ('consensus', ''), ('mlm', ''), ('wsum_norm', '')],
@@ -1728,7 +1725,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                                     ('wsum_norm', '★ benchmark top'), ('consensus', '(mlm+ulm+wsum)'), ('viper', '')],
             }
             # UI mapping: label -> internal method name
-            # Aligned with the existing method names ("ulm", "consensus", "mlm", "wsum_norm", "viper", "GSEA")
+            # Matches the existing method names ("ulm", "consensus", "mlm", "wsum_norm", "viper", "GSEA")
             _ALIAS = {}
 
             options = ALGO_BY_KIND.get(db_kind, ALGO_BY_KIND['unweighted'])
@@ -1767,20 +1764,20 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                         msg = str(e)
                         if "multivariate linear model" in msg or "matrix rank" in msg:
                             st.error(
-                                "❌ MLM cannot run: the number of sources (TF/pathway) exceeds the "
-                                "number of unique targets (input genes), or collinearity prevents "
-                                "the linear model from converging.\n\n"
-                                "**Workarounds**:\n"
+                                "❌ MLM cannot run: the number of sources (TF/pathway) exceeds "
+                                "the number of unique targets (input genes), or the linear model "
+                                "fails to converge due to collinearity.\n\n"
+                                "**Options**:\n"
                                 "- Switch the algorithm to **ULM** (univariate) (recommended)\n"
-                                "- Raise min_n (currently {min_n}) — this excludes small gene sets\n"
-                                "- Increase the number of genes in the input data (e.g. use the full DEA result)\n"
-                                "- consensus calls MLM internally, so it will fail the same way"
+                                "- Increase min_n (currently {min_n}) — excludes small gene sets\n"
+                                "- Increase the number of genes in the input data (e.g. use the full DEA results)\n"
+                                "- consensus internally calls MLM, so it will fail the same way"
                                 .format(min_n=min_n)
                             )
                             st.stop()
                         elif "repeated edges" in msg:
-                            st.error(f"❌ The network has duplicate edges: {msg}\n"
-                                    "Please refresh the DB Manager and regenerate.")
+                            st.error(f"❌ The network contains duplicate edges: {msg}\n"
+                                    "Please update DB Manager and regenerate the data.")
                             st.stop()
                         else:
                             st.error(f"❌ Algorithm execution error: {msg}")
@@ -1797,23 +1794,23 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     st.session_state.dc_score = score
 
                 st.markdown("##### You must run the analysis again if the parameters are changed.")
-                # For a sign-inverted run, clarify the interpretation direction of the activity
+                # For a sign-inverted run, spell out the interpretation direction of activity
                 if st.session_state.get('dc_inverted', False):
                     st.warning(
                         "🔁 **This analysis used a sign-inverted score**.\n\n"
-                        "- For the activity scores below, **positive = suppressed in "
-                        "the original data** (even if the NES/score is positive, it "
-                        "is on the suppression side in the original comparison "
-                        "direction)\n"
-                        "- **Negative = activated in the original data**\n\n"
-                        "All visualizations (barplot, heatmap, dotplot, etc.) are "
-                        "based on the inverted score. The output zip name will also "
-                        "get an `_inverted` suffix.")
+                        "- For the activity scores below, **positive = repressed in the "
+                        "original data** (even a positive NES/score means the repressed "
+                        "side in the original comparison direction)\n"
+                        "- **negative = activated in the original data**\n\n"
+                        "All visualizations (barplot, heatmap, dotplot, etc.) are based on "
+                        "the inverted score. The output zip file name also gets an "
+                        "`_inverted` suffix.")
                 st.markdown("---")
 
                 if st.session_state.dc_res is not None:
                     res = st.session_state.dc_res
                     score = st.session_state.dc_score
+
                     with st.sidebar:
                         st.markdown("#### Barplot parameters")
                         if path == 'mSigDB' or path.startswith('Enrichr') or path == 'Homemade':
@@ -1892,24 +1889,24 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     #            vcenter = bar_v_center, save = dc_temp_dir + "/" + bar_name)
 
 
-                        # Create the plot via DECOUPLER (FDR coloring)
+                        # Create the plot with DECOUPLER (FDR coloring)
                         fig = dc.plot_barplot(score_filtered, stat_column, top=bar_top, vertical=bar_vertical,
                                              figsize=(bar_x_size, bar_y_size), vcenter=bar_v_center, return_fig=True)
 
                         # Remove the existing colorbar
-                        # Get all the axes
+                        # Get all axes
                         axes = fig.axes
-                        # Remove the last axes (the colorbar)
+                        # Remove the last axes (colorbar)
                         if len(axes) > 1:  # if there are axes besides the main plot
                             fig.delaxes(axes[-1])
 
                         # Get the main axes
                         ax = axes[0]
 
-                        # Get the pathway names shown on the bar plot (in display order)
+                        # Get the pathway names displayed on the bar plot (in display order)
                         displayed_pathways = [label.get_text() for label in ax.get_yticklabels()]
 
-                        # Get adj.p_value in the same display order
+                        # Get adj.p_value matching the display order
                         log_padj = -np.log10(res.loc[displayed_pathways, 'adj.p_value'])
 
                         # Build the colormap
@@ -1954,7 +1951,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
                     if generated_rnk:
                         # P_column holds the Loading_column name when in PCA loadings mode
-                        add_head = st.session_state.P_column + '.' # name for the rank file
+                        add_head = st.session_state.P_column + '.' # name the rank file
                     else:
                         add_head = ""
                     if path == 'mSigDB' or path.startswith('Enrichr') or path == "Homemade":
@@ -1967,7 +1964,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     else:
                         out_file_name = dc_temp_dir + "/" + down_file_name + "." + method+ "." + path + '.tsv'
                         zip_name = down_file_name + "." +add_head +  method + "." + path
-                    # Add a suffix so a sign-inverted run can be identified from the archive alone
+                    # Append a suffix so sign-inverted runs are identifiable from the archive alone
                     if st.session_state.get('dc_inverted', False):
                         zip_name += '_inverted'
 
@@ -1994,11 +1991,11 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                 st.markdown("##### You must run the analysis again if the parameters are changed.")
                 if st.session_state.get('dc_inverted', False):
                     st.warning(
-                        "🔁 **Sign inverted run** — the NES interpretation is based "
-                        "on the inverted rank. **Positive NES = enriched toward the "
-                        "Down direction in the original data**, **negative NES = "
-                        "enriched toward the Up direction in the original data**. "
-                        "The output zip name will also get an `_inverted` suffix.")
+                        "🔁 **Sign inverted run** — NES should be interpreted based on the "
+                        "inverted rank. **Positive NES = enriched in the Down direction "
+                        "in the original data**, **negative NES = enriched in the Up "
+                        "direction in the original data**. The output zip file name also "
+                        "gets an `_inverted` suffix.")
                 st.markdown("---")
 
                 if st.session_state.dc_gsea is not None:
@@ -2020,15 +2017,15 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
                     fig, d =  dc.plot_running_score(mat.T, stat_column, net = net, source=source, target=target,
                         set_name=nes_show, cmap='RdBu_r', figsize=(gsea_x_size, gsea_y_size), dpi=100, return_fig=True, save=None)
-                    # A (fig, ax) tuple object is returned; d is the gene names
+                    # returns a (fig, ax) tuple object; d holds the gene names
 
                     nes = GSEA_res[GSEA_res['Term']==nes_show]['NES'].iloc[-1]
                     fdr = GSEA_res[GSEA_res['Term']==nes_show]['FDR p-value'].iloc[-1]
 
                     s = "NES: " + str(nes) + "\nFDR:" + str(fdr)
                     #plt.text(len(mat.T)/10, 18, s, fontsize=14)
-                    plt.figtext(gsea_legend_x, gsea_legend_y, s, fontsize = gsea_legend_size) # written using coordinates within the plot, from the bottom-left. 0-1
-                    # Retrieve the axis and fix the title
+                    plt.figtext(gsea_legend_x, gsea_legend_y, s, fontsize = gsea_legend_size) # written in the plot's own coordinates, from the bottom left, 0-1
+                    # Grab the axis and fix the title
                     gsea_title = nes_show.replace("_", " ")
                     fig.axes[0].set_title(gsea_title, wrap=True, fontsize= gsea_title_size)
                     fig.axes[0].set_ylabel("Enrichment Score")
@@ -2039,7 +2036,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     st.dataframe(GSEA_res)
                     if generated_rnk:
                         # P_column holds the Loading_column name when in PCA loadings mode
-                        add_head = st.session_state.P_column + '.' # name for the rank file
+                        add_head = st.session_state.P_column + '.' # name the rank file
                     else:
                         add_head = ""
                     if path == 'mSigDB' or path.startswith('Enrichr') or path == "Homemade":
@@ -2052,7 +2049,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                     else:
                         out_file_name = dc_temp_dir + "/" + down_file_name + "." + method+ "." + path + '.tsv'
                         zip_name = down_file_name + "." +add_head +  method + "." + path
-                    # Add a suffix so a sign-inverted run can be identified from the archive alone
+                    # Append a suffix so sign-inverted runs are identifiable from the archive alone
                     if st.session_state.get('dc_inverted', False):
                         zip_name += '_inverted'
 
@@ -2075,7 +2072,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             if "ORA_res" not in st.session_state:
                 st.session_state.ORA_res = None
 
-            if st.button('Run ORA analysis') or not st.session_state.ORA: # Don't recompute if the button hasn't been pressed.
+            if st.button('Run ORA analysis') or not st.session_state.ORA: # skip recomputation unless the button is pressed.
                 try:
                     ORA_res = dc.get_ora_df(gene_list, net, source=source, target=target, n_background=n_background, verbose=False)
                 except Exception as e:
@@ -2194,14 +2191,14 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
 
                 # Log-transform
                 enr_pvals = -np.log10(enr_pvals)
-                # Add a count column
+                # add count
                 ORA_res['count'] = ORA_res['Features'].str.split(';').str.len()
                 st.dataframe(ORA_res)
 
                 # Compute the scale based on the maximum count value
                 max_count = ORA_res['count'].max()
 
-                # Rule of thumb: use a larger scale for small counts, a smaller scale for large counts
+                # As a rule of thumb, use a larger scale for small counts and a smaller scale for large counts
                 if max_count <= 10:
                     scale = 4 / max_count  # larger scale for small counts
                 elif max_count <= 50:
@@ -2270,7 +2267,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
                         data=fp,
                         file_name=zip_name + ".zip",
                         mime = "zip",
-                        on_click = delete_file([out_file_name, dc_temp_dir + "/" + bar_name])# delete the file once downloaded
+                        on_click = delete_file([out_file_name, dc_temp_dir + "/" + bar_name])# delete files upon download
                         )
 
             else:

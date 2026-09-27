@@ -8,6 +8,8 @@ import pickle
 import os
 import tempfile
 import traceback
+from helper_func import (server_file_tree_browser, ServerUploadedFile,
+                         SCALA_PF_ROOT)
 
 # App title and header
 st.title("CellChat QS Converter")
@@ -664,6 +666,13 @@ def format_cellchat_for_visualization(cellchat_data):
 if r_initialized:
     # File uploader
     uploaded_file = st.file_uploader("Upload CellChat QS file", type=["qs"])
+    if uploaded_file is None:
+        _p = server_file_tree_browser(
+            label="Or select a qs file from server (SCALA Personal Folders)",
+            root_dir=SCALA_PF_ROOT, file_extensions=('.qs',),
+            key_prefix="r2py_qs", multiple=False)
+        if _p:
+            uploaded_file = ServerUploadedFile(_p)
 
     if uploaded_file is not None:
         st.info(f"Processing file '{uploaded_file.name}'...")
