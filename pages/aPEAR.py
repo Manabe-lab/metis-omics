@@ -8,6 +8,8 @@ import textwrap
 import json
 from dotenv import load_dotenv
 
+# streamlit is launched from the directory containing metis.py, so
+# CWD-based load_dotenv() can find .env
 load_dotenv()
 
 try:
@@ -21,6 +23,26 @@ try:
     OPENAI_AVAILABLE = True
 except ImportError:
     OPENAI_AVAILABLE = False
+
+
+import re as _re
+
+def _supports_temperature(provider, model):
+    """Determine whether the temperature argument is supported.
+    Claude 4.x+ and OpenAI's o1/o3/gpt-5 families have deprecated temperature."""
+    m = (model or "").lower()
+    if provider == "anthropic":
+        # Claude 4.x and later (opus-4-x, sonnet-4-x, haiku-4-x, *-5-*) do not support temperature
+        # e.g. claude-opus-5, claude-sonnet-5, claude-haiku-4-5-20251001
+        if _re.search(r"-(opus|sonnet|haiku)-([4-9]|\d{2,})(-|$)", m):
+            return False
+        return True
+    if provider == "openai":
+        # o1/o3/o4 reasoning models and the gpt-5 family do not support temperature
+        if m.startswith(("o1", "o3", "o4")) or m.startswith("gpt-5"):
+            return False
+        return True
+    return True
 
 
 # RColorBrewer Spectral_r: negative(blue/purple) → 0(yellow) → positive(red)
@@ -178,7 +200,7 @@ def detect_format(df):
 
     # decoupleR GSEA (NES + FDR p-value)
     if "NES" in cols and "FDR p-value" in cols:
-        # Prefer Leading edge column, fall back to Features
+        # Prefer the Leading edge column, fall back to Features
         if "Leading edge" in cols:
             genes_col = "Leading edge"
         elif "Features" in cols:
@@ -221,20 +243,20 @@ _ENRICHR_SUFFIXES = re.compile(
 
 
 def _clean_pathway_name(name):
-    """Remove DB prefixes and suffix IDs from pathway names for readability"""
+    """Remove DB prefixes and suffix IDs from a pathway name for readability"""
     # Remove mSigDB prefixes
     name = _DB_PREFIXES.sub('', name)
     # Remove Enrichr suffix IDs
     name = _ENRICHR_SUFFIXES.sub('', name)
     # Replace underscores with spaces
     name = name.replace('_', ' ')
-    # Keep hyphen-connected Enrichr pathway names as-is (readable)
+    # Keep hyphen-joined Enrichr pathway names as-is (readable)
     return name.strip()
 
 
 def standardize_enrichment(df, fmt):
-    """Convert to aPEAR-compatible DataFrame based on detected format"""
-    # Build columns individually to avoid index alignment issues
+    """Convert to an aPEAR-compatible DataFrame based on the detected format"""
+    # Build each column separately, then assemble the DataFrame (avoids index alignment issues)
     data = {}
 
     # Description column
@@ -287,8 +309,10 @@ def standardize_enrichment(df, fmt):
 
 
 def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
-                inner_cutoff, outer_cutoff, min_cluster_size, repulsion=1.0):
-    """Run aPEAR R functions via rpy2 (data passed through CSV)"""
+                inner_cutoff, outer_cutoff, min_cluster_size, repulsion=1.0,
+                ap_damping=0.9, ap_preference="median",
+                ap_max_iter=200, ap_conv_iter=15):
+    """Run aPEAR's R functions via rpy2 (data passed through a temp CSV)"""
     import tempfile
 
     # Pass data via temp CSV (avoids pandas/rpy2 compatibility issues)
@@ -303,6 +327,12 @@ def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
     tmp_edges.close()
     tmp_clusters.close()
 
+    # AP preference: pass numeric values through as-is, quote string values
+    if isinstance(ap_preference, (int, float)):
+        ap_pref_r = f"{float(ap_preference)}"
+    else:
+        ap_pref_r = f'"{ap_preference}"'
+
     try:
         ro.r(f"""
         enrichment_df <- read.csv("{tmp_input.name}", stringsAsFactors = FALSE)
@@ -315,6 +345,10 @@ def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
             inner_cutoff = {inner_cutoff},
             outer_cutoff = {outer_cutoff},
             min_cluster_size = as.integer({int(min_cluster_size)}),
+            ap_damping = {float(ap_damping)},
+            ap_preference = {ap_pref_r},
+            ap_max_iter = as.integer({int(ap_max_iter)}),
+            ap_conv_iter = as.integer({int(ap_conv_iter)}),
             color_by = "score",
             node_size = "setSize",
             repulsion = {repulsion}
@@ -347,17 +381,19 @@ def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
 @st.cache_data(show_spinner=False)
 def _call_llm_for_labels(cluster_groups_tuple, provider, api_key, model,
                          max_words, prompt_mode):
-    """LLM API call (cached: skips re-call if cluster composition + settings are the same)"""
+    """LLM API call (cached: skips the API call if the cluster composition and settings are unchanged)"""
     cluster_groups = dict(cluster_groups_tuple)
 
-    # Build prompt
+    # Build the prompt
     cluster_text = ""
     cluster_keys = {}
     for i, (cluster_name, pathways) in enumerate(cluster_groups.items(), 1):
         cluster_keys[f"cluster_{i}"] = cluster_name
         cluster_text += f"\nCluster {i}:\n"
         for p in pathways:
-            cluster_text += f"- {p}\n"
+            # Strip control characters and NUL bytes (avoids JSON parse errors in the OpenAI API)
+            p_clean = "".join(c for c in str(p) if c.isprintable() or c in ("\n", "\t"))
+            cluster_text += f"- {p_clean}\n"
 
     if prompt_mode == "biological":
         prompt = f"""For each cluster of pathway names below, generate a concise label (maximum {max_words} words) that captures the shared biological theme.
@@ -403,33 +439,42 @@ Example output:
 
     if provider == "anthropic":
         client = anthropic.Anthropic(api_key=api_key)
-        response = client.messages.create(
-            model=model,
-            max_tokens=1000,
-            temperature=0,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        kwargs = dict(model=model, max_tokens=8000,
+                      messages=[{"role": "user", "content": prompt}])
+        if _supports_temperature(provider, model):
+            kwargs["temperature"] = 0
+        response = client.messages.create(**kwargs)
+        if response.stop_reason == "max_tokens":
+            raise RuntimeError(
+                f"LLM response was truncated at max_tokens (8000). Reduce the number "
+                f"of clusters ({len(cluster_groups)}) or tighten the filters."
+            )
         result_text = response.content[0].text
     elif provider == "openai":
         client = openai.OpenAI(api_key=api_key)
-        response = client.chat.completions.create(
-            model=model,
-            max_completion_tokens=1000,
-            temperature=0,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        kwargs = dict(model=model, max_completion_tokens=8000,
+                      messages=[{"role": "user", "content": prompt}],
+                      response_format={"type": "json_object"})
+        if _supports_temperature(provider, model):
+            kwargs["temperature"] = 0
+        response = client.chat.completions.create(**kwargs)
+        if response.choices[0].finish_reason == "length":
+            raise RuntimeError(
+                f"LLM response was truncated at max_completion_tokens (8000). "
+                f"Reduce the number of clusters ({len(cluster_groups)})."
+            )
         result_text = response.choices[0].message.content
     else:
         return {}
 
-    # Parse JSON (handle code block wrapping)
+    # Parse JSON (also handle responses wrapped in a code block)
     result_text = result_text.strip()
     if result_text.startswith("```"):
         result_text = result_text.split("\n", 1)[1]
         result_text = result_text.rsplit("```", 1)[0]
     labels = json.loads(result_text)
 
-    # Map cluster_N back to original cluster names
+    # Map cluster_N back to the original cluster names
     label_map = {}
     for key, original_name in cluster_keys.items():
         if key in labels:
@@ -438,15 +483,15 @@ Example output:
 
 
 def generate_cluster_labels_llm(nodes_df, clusters_df, provider, api_key, model,
-                                max_words=5, prompt_mode="strict"):
-    """Generate cluster labels using LLM (with caching)"""
+                                max_words=5, prompt_mode="biological"):
+    """Generate cluster labels using an LLM (cached)"""
     valid_clusters = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")]
     cluster_groups = valid_clusters.groupby("Cluster")["Description"].apply(list).to_dict()
 
     if not cluster_groups:
         return {}
 
-    # Convert dict to tuple for cache hash key
+    # Convert the dict to a tuple to use as the cache hash key
     cluster_groups_tuple = tuple(
         (k, tuple(v)) for k, v in sorted(cluster_groups.items())
     )
@@ -471,27 +516,124 @@ def apply_llm_labels(nodes_df, clusters_df, label_map):
     return nodes_df, clusters_df
 
 
-def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2):
-    """Create interactive network plot with plotly"""
-    fig = go.Figure()
+@st.cache_data(show_spinner=False)
+def _call_llm_for_exemplar_refinement(exemplar_names_tuple, provider, api_key, model, max_words):
+    """Simplify each exemplar pathway name using an LLM (cached)"""
+    exemplar_names = list(exemplar_names_tuple)
 
-    # Draw edges
-    if len(edges_df) > 0:
-        for _, edge in edges_df.iterrows():
-            from_node = nodes_df[nodes_df["Description"] == edge["from"]]
-            to_node = nodes_df[nodes_df["Description"] == edge["to"]]
-            if len(from_node) == 0 or len(to_node) == 0:
-                continue
-            x0, y0 = from_node.iloc[0]["x"], from_node.iloc[0]["y"]
-            x1, y1 = to_node.iloc[0]["x"], to_node.iloc[0]["y"]
-            fig.add_trace(go.Scatter(
-                x=[x0, x1, None],
-                y=[y0, y1, None],
-                mode="lines",
-                line=dict(width=edge_width_scale if edge_uniform else max(0.3, edge["similarity"] * edge_width_scale), color=f"rgba(150,150,150,{edge_opacity})"),
-                hoverinfo="skip",
-                showlegend=False,
-            ))
+    prompt = f"""Below is a list of pathway names. Each is an "exemplar" — a representative pathway selected to label a cluster of related pathways. For each name, generate a concise label (maximum {max_words} words).
+
+Rules:
+- Keep terminology faithful to the original name (do not infer beyond it).
+- Remove database prefixes (REACTOME, KEGG, GOBP, etc.) if still present.
+- Remove redundant modifiers, gene IDs, and verbose phrasing.
+- Preserve the core biological concept.
+- Return ONLY a valid JSON object mapping each input name (verbatim) to its refined label.
+
+Input pathway names:
+{json.dumps(exemplar_names, indent=2)}
+
+Output format:
+{{"original_name_1": "refined_label_1", "original_name_2": "refined_label_2", ...}}
+"""
+
+    if provider == "anthropic":
+        client = anthropic.Anthropic(api_key=api_key)
+        kwargs = dict(model=model, max_tokens=8000,
+                      messages=[{"role": "user", "content": prompt}])
+        if _supports_temperature(provider, model):
+            kwargs["temperature"] = 0
+        response = client.messages.create(**kwargs)
+        if response.stop_reason == "max_tokens":
+            raise RuntimeError(
+                f"LLM response was truncated at max_tokens (8000). "
+                f"Reduce the number of exemplars ({len(exemplar_names)})."
+            )
+        result_text = response.content[0].text
+    elif provider == "openai":
+        client = openai.OpenAI(api_key=api_key)
+        kwargs = dict(model=model, max_completion_tokens=8000,
+                      messages=[{"role": "user", "content": prompt}],
+                      response_format={"type": "json_object"})
+        if _supports_temperature(provider, model):
+            kwargs["temperature"] = 0
+        response = client.chat.completions.create(**kwargs)
+        if response.choices[0].finish_reason == "length":
+            raise RuntimeError(
+                f"LLM response was truncated at max_completion_tokens (8000). "
+                f"Reduce the number of exemplars ({len(exemplar_names)})."
+            )
+        result_text = response.choices[0].message.content
+    else:
+        return {}
+
+    result_text = result_text.strip()
+    if result_text.startswith("```"):
+        result_text = result_text.split("\n", 1)[1]
+        result_text = result_text.rsplit("```", 1)[0]
+    return json.loads(result_text)
+
+
+def refine_exemplars_with_llm(clusters_df, provider, api_key, model, max_words=5):
+    """Simplify AP exemplar names using an LLM"""
+    valid = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")]
+    exemplar_names = sorted(set(valid["Cluster"].astype(str)))
+    if not exemplar_names:
+        return {}
+    try:
+        return _call_llm_for_exemplar_refinement(
+            tuple(exemplar_names), provider, api_key, model, max_words
+        )
+    except Exception as e:
+        st.warning(f"LLM exemplar refinement error: {e}")
+        return {}
+
+
+def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
+    """Relabel each cluster with its highest-pagerank member (for AP)"""
+    valid = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")]
+    if len(valid) == 0 or len(edges_df) == 0:
+        return {}
+
+    try:
+        import networkx as nx
+    except ImportError:
+        st.warning("networkx is not installed. Skipping pagerank labeling.")
+        return {}
+
+    G = nx.Graph()
+    for _, e in edges_df.iterrows():
+        w = float(e.get("similarity", 1.0)) if "similarity" in edges_df.columns else 1.0
+        G.add_edge(str(e["from"]), str(e["to"]), weight=w)
+    # Also add isolated nodes
+    for d in valid["Description"].astype(str):
+        if d not in G:
+            G.add_node(d)
+
+    pr = nx.pagerank(G, weight="weight") if G.number_of_edges() > 0 else {n: 1.0 for n in G.nodes()}
+
+    label_map = {}
+    for cluster_name, group in valid.groupby("Cluster"):
+        members = group["Description"].astype(str).tolist()
+        scores = {m: pr.get(m, 0.0) for m in members}
+        top = max(scores, key=scores.get)
+        label_map[str(cluster_name)] = top
+    return label_map
+
+
+def _wrap_br(s, width):
+    """Wrap a label with <br> line breaks.
+    textwrap's \\n does not produce a line break in plotly/kaleido's vector
+    output (SVG/PDF) and collapses to a single line, so use plotly's native
+    <br> instead. With <br>, the SVG renders as a <tspan> inside a single
+    <text> element, keeping the whole label "one editable object"
+    (convenient for Illustrator editing)."""
+    return "<br>".join(textwrap.wrap(str(s), width=width)) or str(s)
+
+
+def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False):
+    """Create an interactive network plot with plotly"""
+    fig = go.Figure()
 
     # Color nodes by cluster
     clustered = nodes_df[nodes_df["cluster"].notna() & (nodes_df["cluster"] != "NA")]
@@ -515,9 +657,56 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
         cmin, cmax = 0, 1
         colorbar_title = ""
 
-    # Node size (area-proportional = sqrt scale, equivalent to ggplot2 scale_size)
-    if "node_size" in nodes_df.columns:
-        sizes = nodes_df["node_size"].fillna(1)
+    # Filter out unclustered nodes
+    if hide_unclustered:
+        display_mask = nodes_df.index.isin(clustered.index)
+        # Restrict edges to pairs between displayed (clustered) nodes
+        clustered_descriptions = set(nodes_df.loc[display_mask, "Description"])
+        edges_df = edges_df[
+            edges_df["from"].isin(clustered_descriptions) & edges_df["to"].isin(clustered_descriptions)
+        ]
+        # To match upstream aPEAR behavior, nodes with no edge at all are not drawn.
+        # aPEAR builds its layout graph from edges (graph_from_data_frame(edges)), so
+        # isolated nodes have no coordinates and are dropped by the inner join.
+        # When hide_unclustered=True we reproduce this upstream behavior and remove
+        # floating single points.
+        if len(edges_df) > 0:
+            connected = set(edges_df["from"]) | set(edges_df["to"])
+            display_mask = display_mask & nodes_df["Description"].isin(connected)
+        plot_df = nodes_df[display_mask].copy()
+        plot_color_vals = color_vals[display_mask]
+    else:
+        plot_df = nodes_df
+        plot_color_vals = color_vals
+
+    # Clustered nodes currently displayed (used for label centroid / ellipse calculation).
+    # When hide_unclustered=True has dropped isolated nodes, base label centroids and
+    # ellipses only on the displayed nodes so they aren't pulled toward hidden ones.
+    clustered_disp = plot_df[plot_df["cluster"].notna() & (plot_df["cluster"] != "NA")]
+
+    # Draw edges (limited to the nodes that remain after the hide_unclustered filter).
+    # Drawn before the nodes so edges sit behind them.
+    # Referencing plot_df avoids "edges dangling into empty space" toward hidden nodes.
+    if len(edges_df) > 0:
+        for _, edge in edges_df.iterrows():
+            from_node = plot_df[plot_df["Description"] == edge["from"]]
+            to_node = plot_df[plot_df["Description"] == edge["to"]]
+            if len(from_node) == 0 or len(to_node) == 0:
+                continue
+            x0, y0 = from_node.iloc[0]["x"], from_node.iloc[0]["y"]
+            x1, y1 = to_node.iloc[0]["x"], to_node.iloc[0]["y"]
+            fig.add_trace(go.Scatter(
+                x=[x0, x1, None],
+                y=[y0, y1, None],
+                mode="lines",
+                line=dict(width=edge_width_scale if edge_uniform else max(0.3, edge["similarity"] * edge_width_scale), color=f"rgba(150,150,150,{edge_opacity})"),
+                hoverinfo="skip",
+                showlegend=False,
+            ))
+
+    # Node size (area-proportional = sqrt scale, equivalent to ggplot2's scale_size)
+    if "node_size" in plot_df.columns:
+        sizes = plot_df["node_size"].fillna(1)
         size_min, size_max = sizes.min(), sizes.max()
         if size_max > size_min:
             normalized_sizes = (4 + np.sqrt(sizes / size_max) * 18) * node_scale
@@ -528,7 +717,7 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
 
     # Build hover text
     hover_texts = []
-    for idx, row in nodes_df.iterrows():
+    for idx, row in plot_df.iterrows():
         text = f"<b>{row['Description']}</b><br>"
         text += f"Cluster: {row['cluster']}<br>"
         if "color_value" in row:
@@ -546,12 +735,12 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
 
     # Draw nodes
     fig.add_trace(go.Scatter(
-        x=nodes_df["x"],
-        y=nodes_df["y"],
+        x=plot_df["x"],
+        y=plot_df["y"],
         mode="markers",
         marker=dict(
             size=normalized_sizes,
-            color=color_vals,
+            color=plot_color_vals,
             colorscale=colorscale,
             cmin=cmin,
             cmax=cmax,
@@ -564,13 +753,13 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
     ))
 
     # Draw cluster labels
-    if len(clustered) > 0:
-        cluster_labels = clustered.groupby("cluster").agg(
+    if len(clustered_disp) > 0:
+        cluster_labels = clustered_disp.groupby("cluster").agg(
             x_mean=("x", "mean"),
             y_mean=("y", "mean"),
         ).reset_index()
 
-        label_texts = [textwrap.fill(str(c), width=30) for c in cluster_labels["cluster"]]
+        label_texts = [_wrap_br(c, width=30) for c in cluster_labels["cluster"]]
 
         fig.add_trace(go.Scatter(
             x=cluster_labels["x_mean"],
@@ -582,9 +771,22 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             showlegend=False,
         ))
 
+    # Draw labels for unclustered nodes
+    if label_unclustered and not hide_unclustered and len(unclustered) > 0:
+        unc_labels = [_wrap_br(d, width=25) for d in unclustered["Description"]]
+        fig.add_trace(go.Scatter(
+            x=unclustered["x"],
+            y=unclustered["y"].values + 0.15,
+            mode="text",
+            text=unc_labels,
+            textfont=dict(size=max(font_size - 2, 6), color="gray"),
+            hoverinfo="skip",
+            showlegend=False,
+        ))
+
     # Draw ellipses
-    if draw_ellipses and len(clustered) > 0:
-        for cluster_name, group in clustered.groupby("cluster"):
+    if draw_ellipses and len(clustered_disp) > 0:
+        for cluster_name, group in clustered_disp.groupby("cluster"):
             if len(group) < 2:
                 continue
             points = group[["x", "y"]].values
@@ -664,7 +866,7 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
 st.title("aPEAR - Pathway Enrichment Network")
 st.caption("Kerseviciute & Gordevicius, Bioinformatics 2023")
 
-# Compact centered submit button within form
+# Compact centered submit button inside the form
 st.markdown("""
 <style>
 div[data-testid="stForm"] div[data-testid="stFormSubmitButton"] {
@@ -685,37 +887,76 @@ uploaded_file = st.file_uploader(
     help="Output files from GSEApy, decoupleR, etc. (tab or comma separated)",
 )
 
-# ----- Dynamic Options (outside form: child options change based on selection) -----
+# ----- Clustering Method (outside the form: selection changes other parameters) -----
+st.subheader("Clustering Method")
+
+CLUST_METHOD_OPTIONS = ["markov", "affinity_propagation", "hier", "spectral"]
+CLUST_METHOD_LABELS = {
+    "markov": "Markov (MCL) — aPEAR default",
+    "affinity_propagation": "Affinity Propagation (Frey & Dueck 2007) — exemplar-based",
+    "hier": "Hierarchical clustering",
+    "spectral": "Spectral clustering",
+}
+
+clust_method = st.selectbox(
+    "Method",
+    CLUST_METHOD_OPTIONS,
+    index=0,
+    format_func=lambda x: CLUST_METHOD_LABELS[x],
+    help="Markov: aPEAR default; AP: automatically selects actual data points as exemplars; Hier/Spectral: classic methods",
+)
+
+is_ap = (clust_method == "affinity_propagation")
+
+# ----- Dynamic Options (outside the form: child options change based on selection) -----
 st.subheader("Label & Filter Settings")
 
 opt_col1, opt_col2 = st.columns(2)
 
 with opt_col1:
-    clust_name_method = st.selectbox(
-        "Cluster Label Method",
-        ["LLM", "pagerank", "hits", "none"],
-        index=0,
-        help="LLM: AI summary (recommended), PageRank: network centrality, HITS: authority score, None: cluster ID",
-    )
+    if is_ap:
+        # AP: the exemplar is already a natural label, so put it first
+        AP_LABEL_OPTIONS = ["exemplar + LLM refinement", "exemplar", "LLM", "pagerank"]
+        AP_LABEL_HELP = ("exemplar + LLM refinement: simplify the exemplar name with an LLM (recommended); "
+                         "exemplar: use the representative pathway name chosen by AP as-is; "
+                         "LLM: summarize the full cluster membership with an LLM; "
+                         "pagerank: the member with the highest pagerank within the cluster")
+        clust_name_method = st.selectbox(
+            "Cluster Label Method",
+            AP_LABEL_OPTIONS,
+            index=0,
+            help=AP_LABEL_HELP,
+        )
+    else:
+        clust_name_method = st.selectbox(
+            "Cluster Label Method",
+            ["LLM", "pagerank", "hits", "none"],
+            index=0,
+            help="LLM: AI summary (recommended), PageRank: network centrality, HITS: authority score, None: cluster ID",
+        )
 
 with opt_col2:
     pass  # Reserved column
 
-# LLM settings (shown only when LLM is selected)
+# Whether an LLM is required
+needs_llm = clust_name_method in ("LLM", "exemplar + LLM refinement")
+
+# LLM settings
 llm_provider = None
 llm_api_key = None
 llm_model = None
 llm_max_words = None
-llm_prompt_mode = "strict"
+llm_prompt_mode = "biological"  # default matches the "biological" option in the UI selectbox
 
-if clust_name_method == "LLM":
+if needs_llm:
     llm_col1, llm_col2, llm_col3 = st.columns(3)
 
     providers = []
-    if OPENAI_AVAILABLE:
-        providers.append("OpenAI")
+    # List Anthropic (Claude) first by default
     if ANTHROPIC_AVAILABLE:
         providers.append("Anthropic (Claude)")
+    if OPENAI_AVAILABLE:
+        providers.append("OpenAI")
     if not providers:
         st.error("The anthropic or openai package is required")
     else:
@@ -731,10 +972,10 @@ if clust_name_method == "LLM":
                 else:
                     pass
                 llm_model = st.selectbox("Model", [
-                    "claude-sonnet-4-6",
-                    "claude-sonnet-4-5-20250929",
+                    "claude-sonnet-5",
+                    "claude-opus-5",
                     "claude-3-5-haiku-20241022",
-                ])
+                ])  # sonnet-5 is the default (balance of accuracy, speed, cost)
             elif provider_choice == "OpenAI":
                 llm_provider = "openai"
                 llm_api_key = os.getenv("OPENAI_API_KEY")
@@ -749,17 +990,19 @@ if clust_name_method == "LLM":
                 ])
 
         with llm_col3:
-            llm_prompt_mode = st.selectbox(
-                "Label Generation Mode",
-                ["strict", "biological"],
-                format_func=lambda x: "Strict (terms from pathway names only)" if x == "strict"
-                    else "Biological (allows biological interpretation)",
-                help="Strict: uses only terms found in the input pathway names. Biological: allows summaries based on biological knowledge.",
-            )
+            if clust_name_method == "LLM":
+                llm_prompt_mode = st.selectbox(
+                    "Label Generation Mode",
+                    ["biological", "strict"],
+                    format_func=lambda x: "Biological (allows biological interpretation)" if x == "biological"
+                        else "Strict (terms from pathway names only)",
+                    help="Biological (default): allows summaries based on biological knowledge, for more natural naming."
+                         " Strict: uses only terms found in the input pathway names, prioritizing safety.",
+                )
             llm_max_words = st.slider("Max label words", 2, 10, 5,
                 help="Maximum number of words for LLM-generated cluster labels")
 
-# Dynamic filter & edge settings (outside form since child options change)
+# Dynamic filter & edge settings (outside the form since child options change)
 use_nes_filter = st.checkbox("Also filter by NES/Score", value=False)
 nes_threshold = 0.0
 if use_nes_filter:
@@ -788,12 +1031,26 @@ with st.form("apear_params"):
             index=0,
             help="Jaccard: gene set overlap (recommended), Cosine: cosine similarity, Cor: correlation",
         )
-        clust_method = st.selectbox(
-            "Clustering Method",
-            ["markov", "hier", "spectral"],
-            index=0,
-            help="Markov: MCL algorithm (recommended), Hier: hierarchical clustering, Spectral: spectral clustering",
-        )
+        # AP-specific parameters
+        ap_damping = 0.9
+        ap_preference = "median"
+        ap_max_iter = 200
+        if is_ap:
+            st.markdown("**Affinity Propagation Settings**")
+            ap_damping = st.slider(
+                "damping (λ)", 0.5, 0.99, 0.9, 0.01,
+                help="Smoothing of message updates (higher = more stable, lower = faster convergence)",
+            )
+            ap_preference = st.selectbox(
+                "preference (self-similarity)",
+                ["median", "min", "max"],
+                index=0,
+                help="median: medium-sized clusters, min: a few large clusters, max: many small clusters",
+            )
+            ap_max_iter = st.number_input(
+                "max iterations", min_value=100, max_value=1000, value=200, step=50,
+                help="Maximum number of iterations if convergence is not reached",
+            )
 
     with form_col2:
         inner_cutoff = st.slider(
@@ -823,6 +1080,8 @@ with st.form("apear_params"):
             format_func=lambda x: "NES / Score" if x == "nes" else "P-value",
         )
         draw_ellipses = st.checkbox("Show Cluster Ellipses", value=True)
+        hide_unclustered = st.checkbox("Hide unclustered nodes", value=True)
+        label_unclustered = st.checkbox("Label unclustered nodes", value=False)
         node_scale = st.slider(
             "Node Size", 0.3, 3.0, 1.0, 0.1,
             help="Node size multiplier (1.0 = default)",
@@ -895,43 +1154,77 @@ Supported formats:
         st.stop()
 
     if len(enrichment_df) < min_cluster_size:
-        st.error(f"Number of pathways ({len(enrichment_df)}) is less than minimum cluster size ({min_cluster_size}).")
+        st.error(f"Number of pathways ({len(enrichment_df)}) is less than the minimum cluster size ({min_cluster_size}).")
         st.stop()
 
     with st.expander("Standardized data (first 10 rows)"):
         st.dataframe(enrichment_df.head(10))
 
-    # Run aPEAR (when LLM is selected, R side uses pagerank)
-    r_name_method = "pagerank" if clust_name_method == "LLM" else clust_name_method
+    # Decide the cluster-label method to pass to R.
+    # AP: the R side always returns "exemplar" (post-processed in Python).
+    # Non-AP: when LLM is selected, R side uses pagerank first, then Python re-labels.
+    if is_ap:
+        r_name_method = "exemplar"  # unused by AP itself, passed only for interface compatibility
+    else:
+        r_name_method = "pagerank" if clust_name_method == "LLM" else clust_name_method
+
     with st.spinner("Running aPEAR..."):
         try:
             nodes_df, edges_df, clusters_df = run_apear_r(
                 enrichment_df, sim_method, clust_method, r_name_method,
                 inner_cutoff, outer_cutoff, min_cluster_size, repulsion,
+                ap_damping=ap_damping, ap_preference=ap_preference,
+                ap_max_iter=ap_max_iter,
             )
         except Exception as e:
             st.error(f"aPEAR execution error: {e}")
             st.stop()
 
-    # LLM label generation
-    if clust_name_method == "LLM" and llm_provider and llm_api_key:
-        with st.spinner("Generating cluster labels with LLM..."):
-            label_map = generate_cluster_labels_llm(
-                nodes_df, clusters_df, llm_provider, llm_api_key, llm_model,
-                llm_max_words, llm_prompt_mode,
-            )
+    # ----- Label post-processing -----
+    if clust_name_method == "exemplar":
+        # Use AP's exemplar name as-is (no post-processing)
+        pass
+
+    elif clust_name_method == "exemplar + LLM refinement":
+        if llm_provider and llm_api_key:
+            with st.spinner("Refining exemplar names with LLM..."):
+                label_map = refine_exemplars_with_llm(
+                    clusters_df, llm_provider, llm_api_key, llm_model, llm_max_words,
+                )
+                if label_map:
+                    nodes_df, clusters_df = apply_llm_labels(nodes_df, clusters_df, label_map)
+                    st.success(f"Exemplar refinement complete ({len(label_map)} labels)")
+        else:
+            st.warning("API key not set. Using exemplar names as-is.")
+
+    elif clust_name_method == "LLM":
+        if llm_provider and llm_api_key:
+            with st.spinner("Generating cluster labels with LLM..."):
+                label_map = generate_cluster_labels_llm(
+                    nodes_df, clusters_df, llm_provider, llm_api_key, llm_model,
+                    llm_max_words, llm_prompt_mode,
+                )
+                if label_map:
+                    nodes_df, clusters_df = apply_llm_labels(nodes_df, clusters_df, label_map)
+                    st.success(f"LLM labels generated ({len(label_map)} clusters)")
+        else:
+            st.warning("API key not set. Using the original labels.")
+
+    elif clust_name_method == "pagerank" and is_ap:
+        # Python-side pagerank relabeling only applies to AP
+        # (for non-AP methods, pagerank labels are already assigned on the R side)
+        with st.spinner("Recomputing cluster labels with pagerank..."):
+            label_map = relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df)
             if label_map:
                 nodes_df, clusters_df = apply_llm_labels(nodes_df, clusters_df, label_map)
-                st.success(f"LLM labels generated ({len(label_map)} clusters)")
-    elif clust_name_method == "LLM" and not llm_api_key:
-        st.warning("API key not set. Using PageRank labels instead.")
 
     # Generate network plot
-    fig = create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale, edge_uniform, node_scale, edge_opacity)
+    fig = create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale, edge_uniform, node_scale, edge_opacity, hide_unclustered, label_unclustered)
 
-    # Pre-generate image bytes (prevent re-rendering on download)
+    # Pre-generate image bytes (avoids re-rendering on download)
     png_bytes = None
     pdf_bytes = None
+    svg_bytes = None
     try:
         png_bytes = fig.to_image(format="png", width=1200, height=900, scale=2)
     except Exception:
@@ -940,12 +1233,19 @@ Supported formats:
         pdf_bytes = fig.to_image(format="pdf", width=1200, height=900)
     except Exception:
         pass
+    try:
+        # SVG: each label is rendered as a single <text> element (grouped per
+        # term), giving editable objects (convenient for Illustrator editing)
+        svg_bytes = fig.to_image(format="svg", width=1200, height=900)
+    except Exception:
+        pass
 
-    # Save results to session_state (prevent re-execution on download)
+    # Save results to session_state (avoids re-running on download)
     st.session_state["apear_results"] = {
         "fig": fig,
         "png_bytes": png_bytes,
         "pdf_bytes": pdf_bytes,
+        "svg_bytes": svg_bytes,
         "nodes_df": nodes_df,
         "edges_df": edges_df,
         "clusters_df": clusters_df,
@@ -968,7 +1268,7 @@ if "apear_results" in st.session_state:
     st.plotly_chart(fig, use_container_width=True)
 
     # Image download
-    dl_col1, dl_col2 = st.columns(2)
+    dl_col1, dl_col2, dl_col3 = st.columns(3)
     with dl_col1:
         if res["png_bytes"]:
             st.download_button(
@@ -989,6 +1289,23 @@ if "apear_results" in st.session_state:
             )
         else:
             st.caption("kaleido is required for PDF export: pip install kaleido")
+    with dl_col3:
+        if res.get("svg_bytes"):
+            st.download_button(
+                "Download Network Plot (SVG)",
+                res["svg_bytes"],
+                "aPEAR_network.svg",
+                "image/svg+xml",
+            )
+        else:
+            st.caption("kaleido is required for SVG export: pip install kaleido")
+
+    st.caption(
+        "💡 **SVG is recommended when editing in Illustrator etc.** "
+        "Each term label is exported as a single text element (grouped per term), "
+        "so each label is one selectable, movable, and editable object with its font. "
+        "PDFs may be broken up into individual characters when opened in a viewer/Illustrator."
+    )
 
     # Cluster list
     st.subheader("Cluster List")
@@ -1024,8 +1341,93 @@ elif uploaded_file is None:
 | Source | Required Columns |
 |--------|---------|
 | **GSEApy ORA** | `Term`, `Genes`, `Adjusted P-value` |
-| **GSEApy Prerank/fgsea** | `NAME` (index), `LEADING GENES`, `NES`, `FDR q-val` |
+| **GSEApy Prerank/fgsea** | `NAME`(index), `LEADING GENES`, `NES`, `FDR q-val` |
 | **PADOG** | `Name`, `Ppadog`, `Genes` |
 | **decoupleR ORA** | `Term`, `Features`, `FDR p-value` |
 | **decoupleR GSEA** | `Term`, `NES`, `FDR p-value` |
         """)
+
+
+# ===== Methods (always visible) =====
+with st.expander("Methods description for publications (English)"):
+    st.markdown("""
+### Default settings (Markov / Hierarchical / Spectral clustering)
+
+Enriched pathway terms were clustered and visualised with the
+**aPEAR** R package [Kerseviciute & Gordevicius, *Bioinformatics* 2023]
+using its default options unless stated otherwise: pairwise Jaccard
+similarity of leading-edge genes, Markov clustering on the similarity
+matrix, edge thresholds of `innerCutoff = 0.1` / `outerCutoff = 0.5`,
+PageRank-based cluster labelling, `igraph::layout_nicely()` for node
+placement, and minimum-area enclosing ellipses for cluster boundaries.
+
+---
+
+### Custom extensions (this work)
+
+The following components are not part of the original aPEAR package
+and are described here for full reproducibility.
+
+**1. Affinity Propagation clustering option.**
+As an alternative to Markov / hierarchical / spectral clustering,
+**Affinity Propagation (AP)** [Frey & Dueck, *Science* 2007] was
+implemented via the `apcluster` R package
+[Bodenhofer et al., *Bioinformatics* 2011] and applied to the same
+pairwise similarity matrix used by aPEAR. The algorithm was run with
+damping λ = 0.9, an input preference set to the median of the
+off-diagonal similarity values (alternative options: min, max, or a
+user-supplied scalar), and convergence declared after 15 stable
+iterations or a maximum of 200 iterations. AP simultaneously selects
+cluster *exemplars* — actual data points that best represent each
+cluster — and assigns every other pathway to the exemplar maximising
+its responsibility / availability message sum. Clusters with fewer
+than `minClusterSize` (default 2) members were discarded.
+
+**2. Layout correction for AP clusters.**
+Because AP may group pathways whose pairwise similarity falls below
+`innerCutoff` (the criterion for drawing within-cluster edges in the
+default aPEAR pipeline), such members would otherwise be spatially
+dispersed in the force-directed layout despite belonging to the same
+cluster. To enforce spatial coherence with the AP assignment,
+*auxiliary member-to-exemplar edges* — weighted by the actual
+computed pairwise similarity (no fabricated values) — were appended
+to the layout graph prior to coordinate computation. **The clustering
+assignment itself is not modified**; only the layout-driving edge
+set is augmented. This step is applied only when AP is selected.
+
+**3. LLM-based cluster labelling.**
+Two label-generation modes are provided in addition to the
+PageRank / HITS / "none" modes inherited from aPEAR. In all LLM
+modes, the call is made to either the Anthropic API
+(Claude Opus / Sonnet, version 4.x) or the OpenAI API (GPT-4o family) with
+temperature = 0 and a strict JSON output schema. The maximum label
+length (default 5 words) is user-configurable.
+
+- **Cluster summarisation mode** (available for any clustering
+  method). The pathway names belonging to each cluster are sent to
+  the LLM together with one of two prompts: a *strict* prompt
+  requiring the label to be composed only of terms appearing in the
+  input pathway names, or a *biological* prompt that additionally
+  permits standard biological terminology summarising the shared
+  theme. The strict mode minimises hallucination; the biological mode
+  trades verifiability for interpretability and is appropriate when
+  the input pathway names are heterogeneous.
+
+- **Exemplar refinement mode** (AP only, default). Each AP exemplar
+  pathway name is sent individually to the LLM with a prompt that
+  requests removal of database prefixes, identifiers, and verbose
+  modifiers while preserving the core biological term. This mode
+  uses the AP exemplar as ground truth and only re-formats it,
+  preventing semantic drift across cluster members.
+
+In all LLM modes, identical inputs produce deterministic outputs
+(temperature = 0) and are cached locally to avoid redundant API calls.
+
+---
+
+### Key references
+
+- Kerseviciute I & Gordevicius J. *aPEAR: an R package for autonomous visualisation of pathway enrichment networks.* **Bioinformatics** 39 (2023). doi:10.1093/bioinformatics/btad672
+- Frey BJ & Dueck D. *Clustering by passing messages between data points.* **Science** 315: 972–976 (2007).
+- Bodenhofer U, Kothmeier A & Hochreiter S. *APCluster: an R package for affinity propagation clustering.* **Bioinformatics** 27: 2463–2464 (2011).
+""")

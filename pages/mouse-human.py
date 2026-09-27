@@ -24,6 +24,52 @@ def load_h2m():
     return data
 
 
+@st.cache_data
+def load_mgi_ortholog_map(direction="human2mouse", mode="1:1"):
+    """Load MGI ortholog mapping.
+    direction: "human2mouse" or "mouse2human"
+    mode: "1:1" (same-name priority) or "1:all" (all orthologs)
+    """
+    mgi_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "HOM_MouseHumanSequence.rpt")
+    df = pd.read_csv(mgi_path, sep='\t')
+    human_rows = df[df['Common Organism Name'] == 'human'][['DB Class Key', 'Symbol']].rename(columns={'Symbol': 'human'})
+    mouse_rows = df[df['Common Organism Name'] == 'mouse, laboratory'][['DB Class Key', 'Symbol']].rename(columns={'Symbol': 'mouse'})
+    orthologs = human_rows.merge(mouse_rows, on='DB Class Key')
+
+    if direction == "human2mouse":
+        src_col, tgt_col = 'human', 'mouse'
+    else:
+        src_col, tgt_col = 'mouse', 'human'
+
+    if mode == "1:all":
+        result = {}
+        for _, row in orthologs.iterrows():
+            result.setdefault(row[src_col], set()).add(row[tgt_col])
+        return {k: v for k, v in result.items()}
+    else:
+        # 1:1 with same-name priority
+        groups = {}
+        for _, row in orthologs.iterrows():
+            groups.setdefault(row[src_col], set()).add(row[tgt_col])
+
+        result = {}
+        for src, targets in groups.items():
+            if len(targets) == 1:
+                result[src] = next(iter(targets))
+            else:
+                same_name = [t for t in targets if t.upper() == src.upper()]
+                if same_name:
+                    result[src] = same_name[0]
+                else:
+                    # Unambiguous reverse mapping
+                    for t in targets:
+                        reverse_srcs = [s for s, ts in groups.items() if t in ts]
+                        if len(reverse_srcs) == 1:
+                            result[src] = t
+                            break
+        return result
+
+
 def mouse_human_conversion(dic, x):
     try:
         y = dic[x]
@@ -119,17 +165,18 @@ species = st.radio(
 
 method = st.radio(
     "Conversion method",
-    ('in-house','Nicehnetr v1', 'Nichenetr v2', 'Nicehnetr v1 (corrected)', 'Nichenetr v2 (corrected)', 'Consensus', 'Consensus (corrected)'), index = 3)
+    ('MGI 1:1 (recommended)', 'MGI 1:all', 'in-house', 'Nicehnetr v1', 'Nichenetr v2',
+     'Nicehnetr v1 (corrected)', 'Nichenetr v2 (corrected)', 'Consensus', 'Consensus (corrected)'), index=0)
 
 st.markdown("##### Methods:")
-st.write("in-house: one to all orthologs mapping")
-st.write("Nichnet: one to one")
-st.write("v1: older symbols, v2: 2022 version. v1 may be better.")
-#st.write("The mouth ortholog of CCL2 is set to Ccl2 in v1. CCL13 is also mapped to Ccl2. CCL2 is often mapped to Ccl12.")
-st.write("Nicehnetr v1 (corrected): Ccl2→CCL2, Ccl3→CCL3, Cxcl1→CXCL1 corrected")
-st.write("Nicehnetr v2 (corrected): v2 with correction")
-st.write("Consensus: HomoloGene + Ensembl Compara consensus mapping")
-st.write("Consensus (corrected): with correction")
+st.markdown("""
+- **MGI 1:1 (recommended)**: MGI (Jackson Lab) curated ortholog table. For many-to-many cases, prioritizes the same-name gene (e.g. CXCL2→Cxcl2). 97.4% coverage
+- **MGI 1:all**: includes all MGI orthologs (e.g. CXCL2→Cxcl1, Cxcl2, Cxcl3)
+- **in-house**: one to all orthologs mapping (legacy)
+- **NicheNet v1/v2**: one to one (sequence-homology based). Some discrepancies in the CXCL family
+- **Consensus**: HomoloGene + Ensembl Compara consensus mapping
+- **(corrected)**: manually corrected version
+""")
 
 # Help for creating consensus database
 with st.expander("📚 How to create consensus database"):
@@ -224,7 +271,76 @@ if st.button('Run conversion'):
     else:
         to_species = 'Mouse'
 
-    if method == 'in-house':
+    if method.startswith('MGI'):
+        direction = "mouse2human" if species == "Mouse" else "human2mouse"
+        mgi_mode = "1:1" if "1:1" in method else "1:all"
+        mapping = load_mgi_ortholog_map(direction, mgi_mode)
+
+        if mgi_mode == "1:all":
+            # 1:all returns dict of sets
+            if file_type == 'Gene list':
+                df[to_species] = ''
+                converted_list = []
+                for gene in data:
+                    targets = mapping.get(gene, set())
+                    if targets:
+                        converted_list.append(targets)
+                        df.loc[gene, to_species] = ', '.join(sorted(targets))
+                flat_list = sorted(set().union(*converted_list)) if converted_list else []
+                d = "\n".join(flat_list)
+            else:
+                # Expression matrix: use first target for 1:all
+                converted_genes = []
+                for gene in data:
+                    targets = mapping.get(gene, set())
+                    # same-name priority for matrix
+                    same = [t for t in targets if t.upper() == gene.upper()]
+                    converted_genes.append(same[0] if same else (next(iter(targets)) if targets else np.nan))
+                # Fall through to expression matrix handling below
+        else:
+            # 1:1 returns dict of single values
+            converted_genes = [mapping.get(gene, np.nan) for gene in data]
+
+        # Handle output for MGI methods
+        if file_type == 'Gene list' and mgi_mode == "1:1":
+            df[to_species] = converted_genes
+            converted_genes_clean = [x for x in converted_genes if pd.notna(x)]
+            converted_genes_clean = sorted(set(converted_genes_clean), key=converted_genes_clean.index)
+            d = "\n".join(converted_genes_clean)
+        elif file_type == 'Expression matrix':
+            # Expression matrix: convert gene names in the 1st column
+            df_converted = df.copy()
+            df_converted.iloc[:, 0] = converted_genes
+            total_genes = len(converted_genes)
+            successful_conversions = sum(1 for x in converted_genes if pd.notna(x))
+            st.write(f"Conversion completed: {successful_conversions}/{total_genes} genes converted")
+            failed_genes = [data[i] for i, x in enumerate(converted_genes) if pd.isna(x)]
+            if len(failed_genes) > 0:
+                st.write(f"**Genes removed (no conversion found): {len(failed_genes)}**")
+                st.write(", ".join(failed_genes[:20]) + (f"... (and {len(failed_genes)-20} more)" if len(failed_genes) > 20 else ""))
+            mask = pd.notna(converted_genes)
+            df_converted = df_converted[mask].reset_index(drop=True)
+            converted_genes_clean = [x for x in converted_genes if pd.notna(x)]
+            if len(converted_genes_clean) > 0:
+                df_converted.iloc[:, 0] = converted_genes_clean
+                numeric_cols = df_converted.select_dtypes(include=[np.number]).columns
+                if len(numeric_cols) > 0:
+                    gene_col = df_converted.columns[0]
+                    agg_dict = {col: 'mean' for col in numeric_cols}
+                    non_numeric_cols = [col for col in df_converted.columns if col not in numeric_cols and col != gene_col]
+                    for col in non_numeric_cols:
+                        agg_dict[col] = 'first'
+                    duplicate_genes = df_converted[df_converted.duplicated(gene_col, keep=False)][gene_col].unique()
+                    df_converted = df_converted.groupby(gene_col, as_index=False).agg(agg_dict)
+                    duplicates_removed = len(converted_genes_clean) - len(df_converted)
+                    if duplicates_removed > 0:
+                        st.write(f"**Merged {duplicates_removed} duplicate genes by averaging expression values**")
+                final_genes = df_converted.iloc[:, 0].tolist()
+                d = "\n".join(final_genes)
+            else:
+                d = ""
+
+    elif method == 'in-house':
 
         if species == 'Mouse':
             m2h_dic = load_m2h()
