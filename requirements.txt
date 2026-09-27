@@ -1,6 +1,7 @@
 # Core web framework
 streamlit>=1.28.0
 streamlit-sortables>=0.2.0
+streamlit-tree-select>=0.0.5
 
 # Data manipulation and analysis
 pandas>=1.5.0
@@ -36,6 +37,9 @@ scanorama>=1.7.0
 magic-impute>=3.0.0
 phate>=1.0.0
 pertpy>=0.6.0
+palantir>=1.3.0
+scvi-tools>=1.0.0
+# pyVIA  # Runs in its own conda env (see the pyVIA page for setup instructions)
 
 # scRNA-seq metabolic analysis
 # compass  # Install separately: pip install compass-sc
@@ -75,6 +79,8 @@ tables>=3.7.0
 xlsxwriter>=3.0.0
 loompy>=3.0.0
 
+# Motif / TF inference: requires the MEME suite (tomtom) on PATH
+
 # Genomics file processing
 pysam>=0.19.0
 pybedtools>=0.9.0
@@ -108,12 +114,13 @@ trimap>=1.0.0
 
 # SSH/SFTP (for NGS pipeline)
 paramiko>=3.0.0
+python-dotenv>=1.0.0
 
-# LLM integration (optional, for aPEAR cluster naming)
-# anthropic>=0.18.0
+# LLM integration (home-page app assistant, aPEAR cluster naming)
+# Requires ANTHROPIC_API_KEY in the environment
+anthropic>=0.18.0
 # openai>=1.0.0
 
 # Optional: GPU acceleration
 # cupy-cuda11x>=11.0.0
 # rapids-cudf>=22.0.0
-# scvi-tools>=1.0.0
