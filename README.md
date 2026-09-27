@@ -45,7 +45,7 @@ Data locations are configurable via environment variables (each falls back to a 
 | `HOMER_ANN_DIR` | Homer annotation files used for X/Y gene filtering etc. |
 | `GTF_RESOURCES_DIR` | Standalone GTF files used where a full Cell Ranger reference isn't needed |
 
-## Available Applications (153 tools in 20 categories)
+## Available Applications (150 tools in 20 categories)
 
 ### NGS Pipeline (5 apps)
 | Tool | Description |

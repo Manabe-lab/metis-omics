@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 import json
+import sys
 import time
 import shutil
 import subprocess
@@ -24,6 +25,102 @@ import re
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
+from user_prefs import save_last_dir
+from helper_func import server_folder_tree_saver
+
+_PAGE_PARENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PAGE_PARENT_DIR not in sys.path:
+    sys.path.insert(0, _PAGE_PARENT_DIR)
+from geo_sra_utils import fetch_geo_metadata, sanitize_sample_name
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_geo_meta_cached(accession, schema_version=2):
+    # schema_version is part of the cache key: bump it whenever the metadata
+    # structure changes, to invalidate stale cached entries.
+    return fetch_geo_metadata(accession)
+
+
+_PROCESSED_DATA_EXT = (".h5ad", ".h5ad.gz", ".rds", ".rds.gz", ".rda", ".h5",
+                       ".loom", ".mtx.gz", ".qs", ".rdata")
+
+
+def _render_geo_supplementary(geo_meta, expanded=False):
+    """List and download UI for GEO processed / supplementary files"""
+    import requests as _requests
+
+    series_supp = list((geo_meta.get("series_info") or {}).get("supplementary") or [])
+    gsm_supp = []
+    for _gsm, _c in (geo_meta.get("characteristics") or {}).items():
+        for _u in _c.get("supplementary_urls", []):
+            gsm_supp.append({"name": _u.rstrip("/").rsplit("/", 1)[-1],
+                             "url": _u, "gsm": _gsm})
+    if not series_supp and not gsm_supp:
+        return
+
+    rows = ([{"scope": "series", "GSM": "", **s} for s in series_supp]
+            + [{"scope": "GSM", "GSM": s["gsm"], "name": s["name"], "url": s["url"]}
+               for s in gsm_supp])
+    for r in rows:
+        r["processed?"] = "✓" if r["name"].lower().endswith(_PROCESSED_DATA_EXT) else ""
+
+    with st.expander(
+            f"Processed / supplementary files (series: {len(series_supp)} / GSM: {len(gsm_supp)})",
+            expanded=expanded):
+        st.dataframe(
+            pd.DataFrame([{k: r[k] for k in ("scope", "GSM", "name", "processed?")}
+                          for r in rows]),
+            height=min(300, 60 + 35 * len(rows)), use_container_width=True,
+        )
+        _name2url = {r["name"]: r["url"] for r in rows}
+        _default = [r["name"] for r in rows
+                    if r["processed?"] and r["scope"] == "series"]
+        _sel = st.multiselect(
+            "Files to download", list(_name2url),
+            default=_default[:5], key="scrna_geo_supp_sel",
+        )
+        _dest = st.text_input(
+            "Destination directory",
+            value=os.path.join(SCALA_BASE, ""),
+            key="scrna_geo_supp_dest",
+        )
+        if st.button("Download selected", key="scrna_geo_supp_dl") and _sel:
+            os.makedirs(_dest, exist_ok=True)
+            for _name in _sel:
+                _out = os.path.join(_dest, _name)
+                _bar = st.progress(0.0, text=f"Downloading {_name}...")
+                try:
+                    with _requests.get(_name2url[_name], stream=True, timeout=300) as _r:
+                        _r.raise_for_status()
+                        _total = int(_r.headers.get("content-length") or 0)
+                        _done = 0
+                        with open(_out + ".part", "wb") as _f:
+                            for _chunk in _r.iter_content(chunk_size=4 * 1024 * 1024):
+                                _f.write(_chunk)
+                                _done += len(_chunk)
+                                if _total:
+                                    _bar.progress(min(_done / _total, 1.0),
+                                                  text=f"{_name}: {_done/1e6:.0f}/{_total/1e6:.0f} MB")
+                    os.replace(_out + ".part", _out)
+                    _bar.progress(1.0, text=f"{_name} complete ({_done/1e6:.0f} MB)")
+                except Exception as _e:
+                    _bar.empty()
+                    st.error(f"Failed to download {_name}: {_e}")
+            st.success(f"Destination: `{_dest}`")
+
+
+@st.cache_resource
+def _cellranger_major_cached():
+    """cellranger major version (used to switch create-bam/no-bam in multi.csv)"""
+    try:
+        _r = subprocess.run(
+            [CELLRANGER_PATH, "--version"],
+            capture_output=True, text=True, timeout=60,
+        )
+        _m = re.search(r"(\d+)\.\d+", _r.stdout or "")
+        return int(_m.group(1)) if _m else 8
+    except Exception:
+        return 8
 
 # =============================================================================
 #  Constants
@@ -52,6 +149,20 @@ _ALL_REFERENCES = {
 }
 # Show only references that exist on disk
 REFERENCES = {k: v for k, v in _ALL_REFERENCES.items() if os.path.isdir(v)}
+
+
+def default_reference_for_taxon(taxon):
+    """Pick an available reference for a given organism (None if none available)"""
+    if taxon.startswith("Mus"):
+        prefer = ("GRCm39-2024-A", "mm10-2020A")
+    elif taxon.startswith("Homo"):
+        prefer = ("GRCh38-2024-A", "GRCh38-2020-A")
+    else:
+        return None
+    for k in prefer:
+        if k in REFERENCES:
+            return k
+    return None
 
 SCALA_BASE = os.environ.get(
     "SCALA_DATA_DIR",
@@ -212,29 +323,6 @@ def format_size(size_bytes):
     return f"{size_bytes:.1f} PB"
 
 
-def _build_dir_tree(path, prefix="", max_depth=3, depth=0):
-    """Generate a tree string showing directories only"""
-    if depth >= max_depth:
-        return []
-    try:
-        entries = sorted([
-            d for d in os.listdir(path)
-            if os.path.isdir(os.path.join(path, d)) and not d.startswith(".")
-        ])
-    except Exception:
-        return []
-    lines = []
-    for i, name in enumerate(entries):
-        is_last = (i == len(entries) - 1)
-        connector = "└── " if is_last else "├── "
-        lines.append(f"{prefix}{connector}{name}/")
-        child_prefix = prefix + ("    " if is_last else "│   ")
-        lines.extend(_build_dir_tree(
-            os.path.join(path, name), child_prefix, max_depth, depth + 1,
-        ))
-    return lines
-
-
 # =============================================================================
 #  SCALA output directory browser
 # =============================================================================
@@ -253,76 +341,16 @@ def scala_dir_browser(key_prefix):
         )
         return scala_dest
 
-    browse_key = f"{key_prefix}_scala_path"
-    if browse_key not in st.session_state:
-        st.session_state[browse_key] = SCALA_BASE
-
-    current_path = st.session_state[browse_key]
-
-    rel = os.path.relpath(current_path, SCALA_BASE)
-    if rel == ".":
-        st.markdown("📁 **Personal_folders/**")
-    else:
-        st.markdown(f"📁 **Personal_folders/{rel}/**")
-
-    # Folder tree display
-    if current_path != SCALA_BASE:
-        tree_lines = _build_dir_tree(current_path)
-        if tree_lines:
-            rel_name = os.path.basename(current_path)
-            tree_text = f"{rel_name}/\n" + "\n".join(tree_lines)
-            with st.expander("Folder structure", expanded=True):
-                st.code(tree_text, language="text")
-        else:
-            st.caption("(no subdirectories)")
-
-    try:
-        subdirs = sorted([
-            d for d in os.listdir(current_path)
-            if os.path.isdir(os.path.join(current_path, d)) and not d.startswith(".")
-        ])
-    except Exception:
-        subdirs = []
-
-    col_nav1, col_nav2, col_nav3 = st.columns([4, 1, 1])
-    with col_nav1:
-        if subdirs:
-            selected_sub = st.selectbox(
-                "Folder", subdirs,
-                key=f"{key_prefix}_scala_subdir_sel",
-            )
-        else:
-            selected_sub = None
-            st.caption("(empty)")
-    with col_nav2:
-        if selected_sub and st.button("Open", key=f"{key_prefix}_scala_open_dir"):
-            st.session_state[browse_key] = os.path.join(current_path, selected_sub)
-            st.rerun()
-    with col_nav3:
-        if current_path != SCALA_BASE:
-            if st.button("Back", key=f"{key_prefix}_scala_up_dir"):
-                st.session_state[browse_key] = os.path.dirname(current_path)
-                st.rerun()
-
-    # Create new folder
-    col_new1, col_new2 = st.columns([4, 1])
-    with col_new1:
-        new_folder_name = st.text_input(
-            "New folder",
-            key=f"{key_prefix}_scala_new_folder",
-            placeholder="e.g. project_scRNA",
-            label_visibility="collapsed",
-        )
-    with col_new2:
-        if st.button("+ Create", key=f"{key_prefix}_scala_create_folder"):
-            if new_folder_name:
-                new_path = os.path.join(current_path, new_folder_name)
-                os.makedirs(new_path, exist_ok=True)
-                st.session_state[browse_key] = new_path
-                st.rerun()
-
-    st.success(f"SCALA output: `{current_path}`")
-    return current_path
+    # --- Pick a destination via a folder tree (new subfolders are created when the job runs) ---
+    dest = server_folder_tree_saver(
+        label="Personal_folders",
+        root_dir=SCALA_BASE,
+        key_prefix=f"{key_prefix}_scala",
+        last_dir_key="last_scala_personal",
+    ) or ""
+    if dest and os.path.isdir(dest):
+        save_last_dir("last_dir", dest)  # also reflected in SCALA's own picker's "My Folder"
+    return dest
 
 
 # =============================================================================
@@ -544,6 +572,58 @@ Notes:
 - library_classification: library type for each FASTQ prefix (see patterns above)
 - Return JSON only. No explanatory text.
 """
+    elif extraction_type == "geo_plan":
+        prompt = f"""The following is metadata for a GEO (Gene Expression Omnibus) series (series summary,
+experimental design, GSM sample list, and SRA run information). Draw up a plan for reanalyzing
+this public dataset with 10x Genomics Cell Ranger.
+
+Metadata:
+```
+{file_content}
+```
+
+Return in the following JSON format:
+
+```json
+{{
+  "plan": "Description of the analysis plan (3-6 sentences. Which samples were chosen, why, and how they will be configured)",
+  "mode": "count or multi",
+  "species": "mouse or human or null",
+  "selected_gsms": ["GSM..."],
+  "sample_names": {{"GSM...": "readable sample name"}},
+  "excluded": {{"GSM...": "reason for exclusion (short)"}},
+  "warnings": ["any caveats for the analysis"],
+  "processed_data": {{
+    "available": true or false,
+    "files": ["names of processed files that look usable"],
+    "recommendation": "processed_only or remap or both",
+    "reason": "reasoning behind the judgment (1-3 sentences)"
+  }}
+}}
+```
+
+Rules:
+- **selected_gsms**: Select only scRNA-seq (10x) Gene Expression samples.
+  Put bulk RNA-seq, ATAC-seq, and ADT/HTO-only libraries in excluded with a short reason.
+  If type is unknown, judge from title / characteristics / supplementary filenames.
+- **sample_names**: Concise names that distinguish condition/tissue/individual (alphanumeric, _, - only, max 40 chars).
+  Example: "sc_PBMC_Y5" -> "PBMC_Young_5". Must be unique across all samples.
+- **mode**: "multi" if there is evidence of hashtag / HTO / CMO / CellPlex / CITE-seq / TotalSeq,
+  "count" for a normal already-demultiplexed GEX dataset
+- **species**: Infer from organism (Mus musculus -> mouse, Homo sapiens -> human)
+- **warnings**: e.g. single-nucleus (snRNA-seq) data, suspected chemistry mismatch,
+  very large total size for selected samples, etc.
+- **processed_data**: Determine whether the series/GSM supplementary files include usable processed data
+  (count matrices or annotated objects such as h5ad / RDS / h5 / loom / MTX). If available=true:
+  - recommendation="processed_only" if it looks directly usable for the research goal
+  - recommendation="remap" if raw-data reanalysis is preferred to avoid depending on the authors' processing choices
+  - recommendation="both" if comparing/validating against both is worthwhile
+  - Note: processed data may not suit the goal due to the authors' filtering choices, an outdated
+    reference, or incomplete layers. State this in reason as far as can be judged from filenames/summary.
+  Set available=false if supplementary files are only raw barcodes/features/matrix fragments or plain
+  TXT files that are not directly usable for analysis.
+- Return JSON only. No explanatory text.
+"""
     else:
         # Add FASTQ filename information
         _fq_info = ""
@@ -703,13 +783,19 @@ Notes:
 
     try:
         client = anthropic.Anthropic(api_key=api_key)
-        max_tok = 4000 if extraction_type in ("local", "multi") else 2000
+        # claude-sonnet-5 has adaptive thinking on by default when thinking is
+        # not explicitly disabled, so content[0] can be a ThinkingBlock. Only
+        # extract text blocks. max_tokens is generous since it caps thinking
+        # + the response combined.
         response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=max_tok,
+            model="claude-sonnet-5",
+            max_tokens=16000,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = response.content[0].text
+        text = "".join(b.text for b in response.content if b.type == "text")
+        if not text:
+            st.error(f"No text content returned by the LLM (stop_reason: {response.stop_reason})")
+            return None
 
         # Extract JSON portion
         json_match = re.search(r'```json\s*(.*?)\s*```', text, re.DOTALL)
@@ -1078,14 +1164,15 @@ Notes:
 
     try:
         client = anthropic.Anthropic(api_key=api_key)
+        # Thinking blocks can come first, so only extract text blocks (same as above)
         response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=2000,
+            model="claude-sonnet-5",
+            max_tokens=16000,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = response.content[0].text
+        text = "".join(b.text for b in response.content if b.type == "text")
         if not text:
-            st.error("Empty response from LLM. Please try again.")
+            st.error(f"No text content returned by the LLM (stop_reason: {response.stop_reason}). Please try again.")
             return None
 
         json_match = re.search(r'```json\s*(.*?)\s*```', text, re.DOTALL)
@@ -1127,8 +1214,12 @@ def build_multi_csv(config):
     lines.append(f"reference,{config['reference']}")
     if config.get("hashtags"):
         lines.append(f"cmo-set,{config['feature_ref_path']}")
-    if config.get("create_bam"):
-        lines.append("create-bam,true")
+    # cellranger 8+ uses the create-bam key; 7.x doesn't support it (BAM is
+    # generated by default there, and suppressed via no-bam instead)
+    if _cellranger_major_cached() >= 8:
+        lines.append(f"create-bam,{'true' if config.get('create_bam') else 'false'}")
+    elif not config.get("create_bam"):
+        lines.append("no-bam,true")
     lines.append("")
 
     # [libraries]
@@ -1191,11 +1282,94 @@ def get_all_jobs():
     return jobs
 
 
-def submit_job(config):
+def _job_fingerprint(config):
+    """Stable hash identifying an equivalent analysis (excludes volatile fields/passwords)."""
+    import hashlib
+    ignore = {"job_id", "created_at", "fingerprint", "pid"}
+    relevant = {k: v for k, v in config.items()
+                if k not in ignore and "password" not in k.lower()}
+    blob = json.dumps(relevant, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _job_is_active(job_dir, cfg):
+    """True if the job is non-terminal and its worker process is alive."""
+    status = ""
+    sp = os.path.join(job_dir, "status.json")
+    if os.path.exists(sp):
+        try:
+            with open(sp) as f:
+                status = (json.load(f).get("status") or "").lower()
+        except Exception:
+            pass
+    if status in {"done", "completed", "error", "cancelled", "canceled"}:
+        return False
+    pid = cfg.get("pid")
+    if pid:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except Exception:
+            return False
+    return True
+
+
+def _find_active_duplicate(fingerprint):
+    """Return the job ID of a currently-running job with the same fingerprint, if any."""
+    if not os.path.isdir(JOBS_DIR):
+        return None
+    for jid in sorted(os.listdir(JOBS_DIR), reverse=True):
+        jd = os.path.join(JOBS_DIR, jid)
+        cp = os.path.join(jd, "config.json")
+        if not os.path.isfile(cp):
+            continue
+        try:
+            with open(cp) as f:
+                cfg = json.load(f)
+        except Exception:
+            continue
+        fp = cfg.get("fingerprint") or _job_fingerprint(cfg)
+        if fp == fingerprint and _job_is_active(jd, cfg):
+            return jid
+    return None
+
+
+def submit_job(config, force=False):
+    fingerprint = _job_fingerprint(config)
+    if not force:
+        dup = _find_active_duplicate(fingerprint)
+        if dup:
+            st.error(
+                f"⚠️ A job with the same configuration (`{dup}`) is already running, so this "
+                "duplicate run was blocked. Please retry once that job finishes or is stopped."
+            )
+            return None
+
+    # Prevent saving directly under SCALA Personal_folders / to an invalid path
+    # (the UI sets scala_dest="" in that case)
+    if "scala_dest" in config:
+        _sd = (config.get("scala_dest") or "").rstrip("/")
+        if (not _sd or not os.path.isabs(_sd)
+                or os.path.realpath(_sd) == os.path.realpath(SCALA_BASE)):
+            st.error("SCALA destination is not set. Select or create a personal folder "
+                      "rather than saving directly under Personal_folders.")
+            return None
+
     job_id = str(int(time.time()))
+
+    # If work_dir is still left at a mount-root value (e.g. "/mnt/data/"), the
+    # 7-day auto-cleanup below would end up wiping the entire disk. Rehome it
+    # to a job-specific subdirectory automatically.
+    _wd = (config.get("work_dir") or "").rstrip("/")
+    if _wd:
+        _wd_real = os.path.realpath(_wd)
+        if os.path.ismount(_wd_real) or _wd_real.count(os.sep) < 3:
+            config["work_dir"] = os.path.join(_wd, f"scrna_{job_id}")
+            st.info(f"work_dir changed to a job-specific directory: {config['work_dir']}")
     job_dir = os.path.join(JOBS_DIR, job_id)
     os.makedirs(job_dir, exist_ok=True)
 
+    config["fingerprint"] = fingerprint
     config["job_id"] = job_id
     config["created_at"] = datetime.now().isoformat(timespec='seconds')
     with open(os.path.join(job_dir, "config.json"), "w") as f:
@@ -1209,12 +1383,117 @@ def submit_job(config):
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     env = os.environ.copy()
-    subprocess.Popen(
+    extra_paths = [
+        os.path.join(_HOME, "bin"),
+        os.path.join(_HOME, "Programs", "Chromium"),
+        os.path.join(_HOME, "Programs", "NGStools"),
+        os.path.join(_HOME, "Programs", "scripts"),
+    ]
+    env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
+    proc = subprocess.Popen(
         [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )
+    # Record the worker PID in config.json (used by abort to check liveness/stop it)
+    try:
+        config["pid"] = proc.pid
+        with open(os.path.join(job_dir, "config.json"), "w") as f:
+            json.dump(config, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
     return job_id
+
+
+def abort_job(job_dir, delete_files=True):
+    """Stop an scRNA job: kill the worker process group and set status=cancelled.
+    With delete_files=True, also remove the work directory (job-specific) and job_dir."""
+    import signal
+    import shutil
+    from datetime import datetime as _dt
+
+    config = {}
+    pid = None
+    try:
+        with open(os.path.join(job_dir, "config.json")) as f:
+            config = json.load(f)
+            pid = config.get("pid")
+    except Exception:
+        pass
+
+    killed = False
+    msg = ""
+    if pid:
+        try:
+            os.killpg(int(pid), signal.SIGTERM)
+            os.killpg(int(pid), signal.SIGKILL)
+            killed = True
+            msg = f"Stopped worker (pgid {pid})."
+            # Reap the zombie (the worker is a child of streamlit). Wait up to ~0.5s.
+            import time as _time
+            for _ in range(5):
+                try:
+                    reaped = os.waitpid(int(pid), os.WNOHANG)[0]
+                except Exception:
+                    break
+                if reaped:
+                    break
+                _time.sleep(0.1)
+        except ProcessLookupError:
+            msg = "Worker had already exited."
+        except Exception as e:
+            msg = f"kill failed: {e}"
+    else:
+        msg = "Worker PID was not recorded (older job)."
+
+    if not delete_files:
+        sp = os.path.join(job_dir, "status.json")
+        try:
+            with open(sp) as f:
+                stt = json.load(f)
+        except Exception:
+            stt = {}
+        stt.update({"status": "cancelled", "step": "Aborted by user",
+                    "finished_at": _dt.now().isoformat(timespec="seconds")})
+        try:
+            with open(sp, "w") as f:
+                json.dump(stt, f, indent=2)
+        except Exception:
+            pass
+        return killed, msg
+
+    # work_dir is user-specified (may be shared/pre-existing), so don't delete it
+    # wholesale -- only remove what the pipeline itself generated.
+    import glob as _glob
+    removed = 0
+
+    def _rm(path):
+        nonlocal removed
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            removed += 1
+        except Exception:
+            pass
+
+    wd = config.get("work_dir")
+    if wd and os.path.isdir(wd):
+        # Known intermediate artifacts
+        for name in ("bcl_run", "fastq", "dropbox_download.zip",
+                     "gex_sample_sheet.csv", "cmo_sample_sheet.csv"):
+            p = os.path.join(wd, name)
+            if os.path.exists(p):
+                _rm(p)
+        # Cell Ranger output dirs: remove direct subdirectories that carry a _cmdline signature
+        for d in _glob.glob(os.path.join(wd, "*")):
+            if os.path.isdir(d) and os.path.exists(os.path.join(d, "_cmdline")):
+                _rm(d)
+
+    _rm(job_dir)
+    msg += f" Removed {removed} generated item(s)."
+    return killed, msg
 
 
 # =============================================================================
@@ -1231,7 +1510,16 @@ def common_cellranger_settings(key_prefix):
             key=f"{key_prefix}_reference",
         )
     with col2:
-        create_bam = st.checkbox("Create BAM (--create-bam)", value=True, key=f"{key_prefix}_create_bam")
+        create_bam = st.checkbox(
+            "Create BAM (--create-bam)", value=True, key=f"{key_prefix}_create_bam",
+            help="When ON, possorted_genome_bam.bam (+.bai) is generated and copied to the "
+                 "SCALA folder along with the rest of the results, for RNA velocity use. "
+                 "On a full-size run this is tens of GB per sample, so turn it OFF unless "
+                 "you plan to run velocity analysis (matrix/h5 alone is only a few hundred MB "
+                 "per sample). Pay particular attention to destination disk space for "
+                 "large-scale GEO reanalyses.",
+        )
+        st.caption("BAM is tens of GB per sample. Turn OFF unless you need velocity analysis.")
         also_run_count = st.checkbox(
             "Also run cellranger count for GEX (combined BAM)",
             value=False,
@@ -1331,6 +1619,27 @@ def count_mode_ui(key_prefix, fastq_dir_default="", sample_default="",
                     st.rerun()
             except Exception as e:
                 st.error(f"File read error: {e}")
+
+    # LLM extraction from the sample sheet (characteristics) fetched via GEO / SRA
+    _geo_sheet = (
+        st.session_state.get("scrna_geo_samplesheet_csv")
+        if key_prefix == "azenta"
+        and st.session_state.get("azenta_source") == "GEO / SRA"
+        else None
+    )
+    if count_uploaded is None and _geo_sheet:
+        st.caption("The sample sheet (characteristics) fetched from GEO can be used for LLM extraction.")
+        if st.button("Extract with LLM (GEO sample sheet)", key=f"{key_prefix}_count_llm_geo"):
+            with st.spinner("Extracting sample info with LLM..."):
+                result = extract_sample_info_with_llm(
+                    _geo_sheet, "geo_sample_sheet.csv",
+                    extraction_type="count",
+                    fastq_filenames=fastq_filenames,
+                )
+            if result:
+                st.session_state[llm_key] = result
+                st.success("LLM extraction complete")
+                st.rerun()
 
     # Apply LLM results
     llm_count_data = st.session_state.get(llm_key, {})
