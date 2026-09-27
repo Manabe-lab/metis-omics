@@ -153,10 +153,10 @@ st.title("Motif → TF Inference Pipeline")
 st.markdown(
     "Runs **HOMER → Tomtom re-annotation → ChIP-Atlas occupancy → "
     "(optional) TOBIAS → TF×evidence integrated table** in one shot.\n\n"
-    "Sequence evidence (motif) alone can only resolve a TF to the family "
-    "level. Cross-referencing public ChIP-seq binding (occupancy), "
-    "footprints, and expression narrows down the candidate TFs. Each stage "
-    "can also be run individually on its own page "
+    "Sequence evidence (motif) alone can only resolve a TF to the family level. "
+    "Cross-referencing public ChIP-seq binding (occupancy), footprints, and "
+    "expression narrows down the candidate TFs. Each stage can also be run "
+    "individually on its own page "
     "(Homer Motif / Motif Re-annotation / ChIP-Atlas Enrichment / "
     "TOBIAS Footprinting)."
 )
@@ -204,8 +204,7 @@ with tab_run:
         st.caption("If given, the ChIP-Atlas / TOBIAS stages also run. "
                    "Otherwise only Tomtom + known + integration are run")
     else:
-        st.caption("e.g. differentially opened peaks "
-                   "(output of a differential peaks analysis)")
+        st.caption("e.g. differentially opened peaks (output of a differential peaks analysis)")
     fg_uploaded = st.file_uploader(
         "Upload foreground BED",
         type=["bed", "narrowPeak", "broadPeak", "txt"], key="mp_fg_up")
@@ -251,14 +250,14 @@ with tab_run:
                                         key="mp_size")
                 nomotif = st.checkbox(
                     "Skip de novo (-nomotif)", key="mp_nomotif",
-                    help="Skipping de novo also skips the Tomtom stage")
+                    help="Skipping de novo also skips the "
+                         "Tomtom stage")
     else:
         motif_len, processors, size_opt, nomotif = "8,10,12", 8, "given", False
 
-    with st.expander("TOBIAS footprinting (optional — if an ATAC BAM is "
-                     "available)", expanded=False):
-        st.caption("BAM files are supported from the server only "
-                   "(due to size)")
+    with st.expander("TOBIAS footprinting (optional — if an ATAC BAM is available)",
+                     expanded=False):
+        st.caption("BAM files are supported from the server only (due to size)")
         tob_bam = server_file_tree_browser(
             label="ATAC BAM (condition 1)", file_extensions=('.bam',),
             key_prefix="mp_tob_bam", multiple=False)
@@ -274,10 +273,8 @@ with tab_run:
             cond2 = st.text_input("Condition 2 name", value="cond2",
                                   key="mp_cond2")
 
-    with st.expander("TF expression (optional — RNA-seq results table)",
-                     expanded=False):
-        st.caption("DESeq2 results or a normalized count table (TSV/CSV, "
-                   "first column = gene names recommended)")
+    with st.expander("TF expression (optional — RNA-seq results table)", expanded=False):
+        st.caption("DESeq2 results or a normalized count table (TSV/CSV, first column = gene names recommended)")
         rna_uploaded = st.file_uploader("Upload RNA table",
                                         type=["tsv", "csv", "txt"],
                                         key="mp_rna_up")
@@ -287,9 +284,8 @@ with tab_run:
                 label="Or select RNA table from server",
                 file_extensions=('.tsv', '.csv', '.txt'),
                 key_prefix="mp_rna", multiple=False)
-        rna_gene_col = st.text_input(
-            "Gene column name (default: first column)",
-            value="", key="mp_rna_col")
+        rna_gene_col = st.text_input("Gene column name (default: first column)",
+                                     value="", key="mp_rna_col")
 
     save_dir = None
     _server_anchor = fg_server or (homer_dir_input

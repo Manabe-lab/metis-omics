@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import io
 import tempfile
 import time
+from helper_func import server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT, server_save_file
 
 st.set_page_config(page_title="CellTypist", page_icon="🔬")
 
@@ -142,6 +143,14 @@ uploaded_file = st.file_uploader(
     help="Upload a preprocessed single-cell RNA-seq dataset in h5ad format"
 )
 
+if uploaded_file is None:
+    _server_h5ad = server_file_tree_browser(
+        label="Or select an h5ad from the server (SCALA Personal Folders)",
+        root_dir=SCALA_PF_ROOT, file_extensions=(".h5ad",),
+        key_prefix="ct_h5ad", multiple=False)
+    if _server_h5ad:
+        uploaded_file = ServerUploadedFile(_server_h5ad)
+
 if uploaded_file is not None:
     with st.spinner("Loading data..."):
         # Read h5ad with caching based on file content hash
@@ -201,11 +210,11 @@ if uploaded_file is not None:
             help="Convert human gene names to mouse orthologs. Recommended when analyzing mouse data with human-trained models."
         )
         if convert_to_mouse:
-            st.warning("Cross-species results should be interpreted with caution.")
+            st.warning("⚠️ Cross-species results should be interpreted with caution.")
     else:
         convert_to_mouse = False
         if detected_species == 'Mouse':
-            st.success("Mouse model selected for mouse data")
+            st.success("✓ Mouse model selected for mouse data")
 
     # PCA selection for majority voting
     pca_keys = [k for k in adata.obsm.keys() if 'pca' in k.lower()]
@@ -287,7 +296,7 @@ if uploaded_file is not None:
         majority_voting = st.session_state.get('celltypist_majority', True)
 
         if convert_to_mouse:
-            st.success(f"Annotation completed in {elapsed:.1f} seconds (Human to Mouse converted)")
+            st.success(f"Annotation completed in {elapsed:.1f} seconds (Human→Mouse converted)")
         else:
             st.success(f"Annotation completed in {elapsed:.1f} seconds")
 
@@ -416,6 +425,13 @@ if uploaded_file is not None:
                 mime="application/octet-stream"
             )
 
+            server_save_file(
+                default_name="celltypist_annotated.h5ad",
+                key_prefix="ct_save",
+                write_fn=lambda p: open(p, "wb").write(h5ad_data),
+                last_dir_key="last_scrna_save",
+            )
+
 else:
     st.info("Please upload an h5ad file to begin annotation.")
 
@@ -434,6 +450,6 @@ else:
 # Footer
 st.markdown("---")
 st.markdown("""
-**Reference:** Dominguez Conde, C., et al. (2022). Cross-tissue immune cell analysis reveals tissue-specific
+**Reference:** Domínguez Conde, C., et al. (2022). Cross-tissue immune cell analysis reveals tissue-specific
 features in humans. Science, 376(6594), eabl5197.
 """)
