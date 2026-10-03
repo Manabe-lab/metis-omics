@@ -2,3 +2,10 @@ __pycache__/
 *.pyc
 process_files_for_upload.py
 pages_sections.toml
+
+# 作業中・バックアップファイル（公開リポジトリに含めない）
+.~lock.*#
+*.py.org
+*.py.bak*
+*.py.save
+*~
