@@ -671,7 +671,7 @@ def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
 
 # Widget keys of the figure-editing section (reset when a new analysis is run)
 _EDIT_WIDGET_KEYS = ["apear_label_case", "apear_avoid_overlap", "apear_label_bg",
-                     "apear_label_font", "apear_label_editor"]
+                     "apear_label_font", "apear_label_wrap", "apear_label_editor"]
 
 
 def _render_fig_bytes(fig):
@@ -911,54 +911,92 @@ def effective_label_map(auto_labels, overrides, label_case):
 
 
 # ---- Label overlap avoidance (deterministic) ----
+FIG_FONT = "Arial"  # font for all figure text (labels, colour bar, legend)
+
+
+def _arial_font(size):
+    """Open the Arial TrueType font with PIL (None if unavailable -> fall back to an estimate)"""
+    try:
+        from matplotlib import font_manager as _fm
+        from PIL import ImageFont
+        return ImageFont.truetype(_fm.findfont(FIG_FONT, fallback_to_default=False), int(round(size)))
+    except Exception:
+        return None
+
+
 def _text_px_size(lines, font_size):
-    """Approximate character widths of plotly's default font (Open Sans family); return text (width, height) in px"""
-    def w(ch):
-        if ch == " ":
-            return 0.28
-        if ch.isupper():
-            return 0.68
-        if ch.isdigit():
-            return 0.57
-        if ch in "il.,;:'|!":
-            return 0.28
-        return 0.53
-    # estimate slightly larger than measured in kaleido PDFs (errs on the safe side for overlap avoidance)
-    width = max((sum(w(c) for c in ln) for ln in lines), default=0) * font_size * 1.08
-    height = len(lines) * font_size * 1.35
+    """Return text (width, height) in px, measured with Arial or estimated from character classes"""
+    f = _arial_font(font_size)
+    if f is not None:
+        width = max((f.getlength(ln) for ln in lines), default=0)
+    else:
+        def w(ch):
+            if ch == " ":
+                return 0.28
+            if ch.isupper():
+                return 0.68
+            if ch.isdigit():
+                return 0.56
+            if ch in "il.,;:'|!":
+                return 0.25
+            return 0.52
+        width = max((sum(w(c) for c in ln) for ln in lines), default=0) * font_size
+    height = len(lines) * font_size * 1.3
     return width, height
 
 
-def resolve_label_overlaps(anchors, sizes_data, max_iter=2000, spring=0.05):
-    """Resolve overlaps of label rectangles (centres `anchors`, sizes `sizes_data`, data units) by
-    pushing them apart. No randomness (same input -> same placement). Returns adjusted centres."""
-    pos = np.array(anchors, dtype=float).copy()
-    anc = np.array(anchors, dtype=float)
-    half = np.array(sizes_data, dtype=float) / 2
-    n = len(pos)
-    for it in range(max_iter):
-        moved = False
-        for i in range(n):
-            for j in range(i + 1, n):
-                dx = pos[j, 0] - pos[i, 0]
-                dy = pos[j, 1] - pos[i, 1]
-                ox = half[i, 0] + half[j, 0] - abs(dx)
-                oy = half[i, 1] + half[j, 1] - abs(dy)
-                if ox > 0 and oy > 0:
-                    moved = True
-                    if oy <= ox:  # a vertical shift is smaller (labels are wide)
-                        sgn = 1.0 if (dy > 0 or (dy == 0 and anc[j, 1] >= anc[i, 1])) else -1.0
-                        pos[i, 1] -= sgn * oy / 2 * 1.02
-                        pos[j, 1] += sgn * oy / 2 * 1.02
-                    else:
-                        sgn = 1.0 if (dx > 0 or (dx == 0 and j > i)) else -1.0
-                        pos[i, 0] -= sgn * ox / 2 * 1.02
-                        pos[j, 0] += sgn * ox / 2 * 1.02
-        if not moved:
-            break
-        # weak pull back toward the anchor (prevents drifting); stop pulling in the second half to prioritise separation
-        if it < max_iter // 2:
-            pos += spring * (anc - pos)
+def place_labels_greedy(anchors, sizes, order, obstacles=(), bounds=None):
+    """Place labels one at a time (in `order`, largest cluster first). Each label takes the nearest
+    candidate position around its anchor (vertical moves preferred, then horizontal) that does not
+    overlap already placed labels or obstacles. No randomness and only local moves, so changing the
+    font size does not reshuffle the layout.
+    anchors, sizes: (n,2) data coordinates (centre, width/height). obstacles: [(x0,y0,x1,y1)].
+    bounds: (xmin,ymin,xmax,ymax) label boxes are kept inside. Returns (n,2) centres."""
+    anchors = np.asarray(anchors, float)
+    sizes = np.asarray(sizes, float)
+    n = len(anchors)
+    pos = anchors.copy()
+    placed = [tuple(o) for o in obstacles]
+    # candidate offsets (in units of label height h / width w); vertical moves preferred
+    cands = []
+    for dy in np.arange(-6, 6.01, 0.5):
+        for dx in np.arange(-1.0, 1.01, 0.25):
+            cands.append((dx, dy, (dy ** 2) + 4 * (dx ** 2) * 2.5))
+    cands.sort(key=lambda t: (t[2], abs(t[1]), t[1], abs(t[0]), t[0]))
+
+    def box(cx, cy, w, h):
+        return (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+    def hit(b):
+        for o in placed:
+            if b[0] < o[2] and b[2] > o[0] and b[1] < o[3] and b[3] > o[1]:
+                return True
+        return False
+
+    def inside(b):
+        if bounds is None:
+            return True
+        return b[0] >= bounds[0] and b[2] <= bounds[2] and b[1] >= bounds[1] and b[3] <= bounds[3]
+
+    for i in order:
+        w, h = sizes[i]
+        ax, ay = anchors[i]
+        chosen = None
+        for dx, dy, _ in cands:
+            b = box(ax + dx * w, ay + dy * h, w, h)
+            if not hit(b) and inside(b):
+                chosen = (ax + dx * w, ay + dy * h)
+                break
+        if chosen is None:  # no free spot: retry without bounds, else keep the anchor
+            for dx, dy, _ in cands:
+                b = box(ax + dx * w, ay + dy * h, w, h)
+                if not hit(b):
+                    chosen = (ax + dx * w, ay + dy * h)
+                    break
+        if chosen is None:
+            chosen = (ax, ay)
+        pos[i] = chosen
+        placed.append(box(chosen[0], chosen[1], w, h))
     return pos
 
 
@@ -973,7 +1011,7 @@ def _wrap_br(s, width):
 
 
 def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False, avoid_overlap=False, export_size=(1200, 900),
-                        label_bg=False):
+                        label_bg=False, label_wrap=False):
     """Create an interactive network plot with plotly"""
     fig = go.Figure()
 
@@ -1106,7 +1144,9 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             y_mean=("y", "mean"),
         ).reset_index()
 
-        label_texts = [_wrap_br(c, width=30) for c in cluster_labels["cluster"]]
+        # one line by default (no wrapping) so each label is one text object in Illustrator
+        label_texts = [(_wrap_br(c, width=30) if label_wrap else str(c))
+                       for c in cluster_labels["cluster"]]
         lab_x = cluster_labels["x_mean"].values.astype(float)
         lab_y = cluster_labels["y_mean"].values.astype(float) + 0.25
 
@@ -1115,25 +1155,43 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             # (margins l/r=20, t=40, b=20, minus ~110 px for the colour bar; scaleanchor keeps x/y scales equal)
             W = export_size[0] - 40 - 110
             H = export_size[1] - 60
-            xs = np.concatenate([plot_df["x"].values, lab_x])
-            ys = np.concatenate([plot_df["y"].values, lab_y])
-            rx = max(xs.max() - xs.min(), 1e-6) * 1.1
-            ry = max(ys.max() - ys.min(), 1e-6) * 1.1
+            xr_all = max(nodes_df["x"].max() - nodes_df["x"].min(), 1e-6)
+            yr_all = max(nodes_df["y"].max() - nodes_df["y"].min(), 1e-6)
+            legend_x = nodes_df["x"].max() + xr_all * 0.05  # size-legend position (same formula as the legend drawing below)
+            legend_y0 = nodes_df["y"].min() + yr_all * 0.15
+            xs = np.concatenate([plot_df["x"].values, [legend_x]])
+            ys = plot_df["y"].values
+            rx = max(xs.max() - xs.min(), 1e-6) * 1.08
+            ry = max(ys.max() - ys.min(), 1e-6) * 1.08
             ppu = min(W / rx, H / ry)
-            pad = 6  # px
+            pad = 4  # px
             sizes_data = np.array([
                 [(wpx + pad) / ppu, (hpx + pad) / ppu]
                 for wpx, hpx in (_text_px_size(t.split("<br>"), font_size) for t in label_texts)
             ])
             anchors = np.column_stack([lab_x, lab_y])
-            new_pos = resolve_label_overlaps(anchors, sizes_data)
-            # add a leader line to the cluster centroid for labels moved far
-            for (ax, ay), (nx_, ny_), (sw, sh), cy in zip(anchors, new_pos, sizes_data,
-                                                          cluster_labels["y_mean"].values):
-                if np.hypot(nx_ - ax, ny_ - ay) > sh * 0.9:
-                    ey = ny_ - sh / 2 if ny_ > cy else ny_ + sh / 2
+            # place labels of larger clusters first (ties broken by label name, deterministic)
+            n_members = clustered_disp.groupby("cluster").size()
+            order = sorted(range(len(cluster_labels)),
+                           key=lambda k: (-int(n_members.get(cluster_labels["cluster"].iloc[k], 0)),
+                                          str(cluster_labels["cluster"].iloc[k])))
+            # size legend is an obstacle; labels stay within the plot extent (with a small margin)
+            obstacles = [(legend_x - xr_all * 0.02, legend_y0 - yr_all * 0.16,
+                          legend_x + xr_all * 0.12, legend_y0 + yr_all * 0.12)]
+            bx0, bx1 = plot_df["x"].min(), plot_df["x"].max()
+            by0, by1 = plot_df["y"].min(), plot_df["y"].max()
+            sx, sy = (bx1 - bx0) * 0.04, (by1 - by0) * 0.04
+            bounds = (bx0 - sx, by0 - sy, max(bx1, legend_x) + sx, by1 + sy)
+            new_pos = place_labels_greedy(anchors, sizes_data, order, obstacles, bounds)
+            # leader line (centroid -> nearest point of the label box) only when the label is away from its cluster
+            for (nx_, ny_), (sw, sh), cx, cy in zip(new_pos, sizes_data,
+                                                     cluster_labels["x_mean"].values,
+                                                     cluster_labels["y_mean"].values):
+                px = min(max(cx, nx_ - sw / 2), nx_ + sw / 2)
+                py = min(max(cy, ny_ - sh / 2), ny_ + sh / 2)
+                if np.hypot(px - cx, py - cy) > sh * 1.2:
                     fig.add_trace(go.Scatter(
-                        x=[ax, nx_], y=[cy, ey], mode="lines",
+                        x=[cx, px], y=[cy, py], mode="lines",
                         line=dict(width=0.6, color="rgba(80,80,80,0.6)"),
                         hoverinfo="skip", showlegend=False,
                     ))
@@ -1144,7 +1202,7 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             for tx, ty, tt in zip(lab_x, lab_y, label_texts):
                 fig.add_annotation(
                     x=tx, y=ty, text=tt, showarrow=False,
-                    font=dict(size=font_size, color="black"),
+                    font=dict(size=font_size, color="black", family=FIG_FONT),
                     bgcolor="rgba(255,255,255,0.8)", borderpad=1,
                     xanchor="center", yanchor="middle", align="center",
                 )
@@ -1154,7 +1212,8 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
                 y=lab_y,
                 mode="text",
                 text=label_texts,
-                textfont=dict(size=font_size, color="black"),
+                textfont=dict(size=font_size, color="black", family=FIG_FONT),
+                cliponaxis=False,  # do not clip labels at the plot edge
                 hoverinfo="skip",
                 showlegend=False,
             ))
@@ -1240,9 +1299,10 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
         xaxis=dict(showgrid=False, zeroline=False, showticklabels=False, visible=False),
         yaxis=dict(showgrid=False, zeroline=False, showticklabels=False, visible=False, scaleanchor="x"),
         plot_bgcolor="white",
+        font=dict(family=FIG_FONT),  # all figure text (incl. legend and colour bar) in Arial
         margin=dict(l=20, r=20, t=40, b=20),
         height=750,
-        hoverlabel=dict(bgcolor="white", font_size=12),
+        hoverlabel=dict(bgcolor="white", font_size=12, font_family=FIG_FONT),
         showlegend=False,
     )
 
@@ -1750,7 +1810,8 @@ def _apear_results_fragment():
         "💡 **SVG is recommended when editing in Illustrator etc.** "
         "Each term label is exported as a single text element (grouped per term), "
         "so each label is one selectable, movable, and editable object with its font. "
-        "PDFs may be broken up into individual characters when opened in a viewer/Illustrator. "
+        "PDFs with Arial one-line labels also export each label as one text block "
+        "(occasionally split in two by kerning). "
         "Images are created when you press a button (takes a few seconds)."
     )
 
@@ -1770,6 +1831,7 @@ def _apear_results_fragment():
         cur_avoid = bool(pk.get("avoid_overlap", False))
         cur_bg = bool(pk.get("label_bg", False))
         cur_font = int(pk.get("font_size", 11))
+        cur_wrap = bool(pk.get("label_wrap", False))
         # Group in a form: the figure is re-rendered only when "Update figure" is pressed
         fig_form = st.form("apear_fig_edit_form", border=True)
         e1, e2 = fig_form.columns(2)
@@ -1794,10 +1856,17 @@ def _apear_results_fragment():
             "White background behind labels", value=cur_bg, key="apear_label_bg",
             help="Places a semi-transparent white box behind each label so it stays readable over nodes and edges.",
         )
+        new_wrap = fig_form.checkbox(
+            "Wrap long labels", value=cur_wrap, key="apear_label_wrap",
+            help="Off by default (one line). One-line labels open in Illustrator as one text object "
+                 "per label in PDF/SVG, which makes editing easier.",
+        )
         fig_submitted = fig_form.form_submit_button("Update figure", type="primary")
-        if fig_submitted and (new_case, new_avoid, new_bg, new_font) != (cur_case, cur_avoid, cur_bg, cur_font):
+        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap) != (
+                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap):
             res["label_case"] = new_case
-            pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font))
+            pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font),
+                      label_wrap=new_wrap)
             with st.spinner("Updating figure..."):
                 _update_figure(res)
             st.session_state.pop("apear_label_editor", None)
