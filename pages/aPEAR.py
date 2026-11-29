@@ -671,7 +671,7 @@ def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
 
 # Widget keys of the figure-editing section (reset when a new analysis is run)
 _EDIT_WIDGET_KEYS = ["apear_label_case", "apear_avoid_overlap", "apear_label_bg",
-                     "apear_label_font", "apear_label_wrap", "apear_label_amp",
+                     "apear_label_font", "apear_label_wrap", "apear_label_amp", "apear_label_ls",
                      "apear_label_editor"]
 
 
@@ -933,7 +933,12 @@ def _arial_font(size):
         return None
 
 
-def _text_px_size(lines, font_size):
+# Line spacing of wrapped labels (multiple of the font size). Plotly's <br> spacing is fixed at 1.3,
+# so multi-line labels are drawn one line per annotation with a yshift (px)
+LABEL_LINE_SPACING = 1.1
+
+
+def _text_px_size(lines, font_size, line_spacing=LABEL_LINE_SPACING):
     """Return text (width, height) in px, measured with Arial or estimated from character classes"""
     f = _arial_font(font_size)
     if f is not None:
@@ -950,7 +955,7 @@ def _text_px_size(lines, font_size):
                 return 0.25
             return 0.52
         width = max((sum(w(c) for c in ln) for ln in lines), default=0) * font_size
-    height = len(lines) * font_size * 1.3
+    height = font_size * 1.3 + max(len(lines) - 1, 0) * font_size * line_spacing
     return width, height
 
 
@@ -1020,7 +1025,7 @@ def _wrap_br(s, width):
 
 
 def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False, avoid_overlap=False, export_size=(1200, 900),
-                        label_bg=False, label_wrap=False):
+                        label_bg=False, label_wrap=False, label_line_spacing=LABEL_LINE_SPACING):
     """Create an interactive network plot with plotly"""
     fig = go.Figure()
 
@@ -1176,7 +1181,8 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             pad = 4  # px
             sizes_data = np.array([
                 [(wpx + pad) / ppu, (hpx + pad) / ppu]
-                for wpx, hpx in (_text_px_size(t.split("<br>"), font_size) for t in label_texts)
+                for wpx, hpx in (_text_px_size(t.split("<br>"), font_size, label_line_spacing)
+                                 for t in label_texts)
             ])
             anchors = np.column_stack([lab_x, lab_y])
             # place labels of larger clusters first (ties broken by label name, deterministic)
@@ -1206,21 +1212,27 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
                     ))
             lab_x, lab_y = new_pos[:, 0], new_pos[:, 1]
 
-        if label_bg:
-            # with white background: draw as annotations (background box and text exported as one object)
-            for tx, ty, tt in zip(lab_x, lab_y, label_texts):
-                fig.add_annotation(
-                    x=tx, y=ty, text=tt, showarrow=False,
-                    font=dict(size=font_size, color="black", family=FIG_FONT),
-                    bgcolor="rgba(255,255,255,0.8)", borderpad=1,
-                    xanchor="center", yanchor="middle", align="center",
-                )
-        else:
+        # Multi-line labels: one annotation per line with a yshift (px) to tighten the spacing
+        # (plotly's <br> spacing is fixed at 1.3). Given in px, so it is independent of the figure size
+        pitch = font_size * float(label_line_spacing)
+        single = [i for i, t in enumerate(label_texts) if "<br>" not in t]
+        for i, t in enumerate(label_texts):
+            if label_bg or "<br>" in t:
+                lines = t.split("<br>")
+                for k, ln in enumerate(lines):
+                    fig.add_annotation(
+                        x=lab_x[i], y=lab_y[i], text=ln, showarrow=False,
+                        yshift=((len(lines) - 1) / 2 - k) * pitch,
+                        font=dict(size=font_size, color="black", family=FIG_FONT),
+                        bgcolor="rgba(255,255,255,0.8)" if label_bg else None, borderpad=1,
+                        xanchor="center", yanchor="middle", align="center",
+                    )
+        if not label_bg and single:
             fig.add_trace(go.Scatter(
-                x=lab_x,
-                y=lab_y,
+                x=lab_x[single],
+                y=lab_y[single],
                 mode="text",
-                text=label_texts,
+                text=[label_texts[i] for i in single],
                 textfont=dict(size=font_size, color="black", family=FIG_FONT),
                 cliponaxis=False,  # do not clip labels at the plot edge
                 hoverinfo="skip",
@@ -1841,6 +1853,7 @@ def _apear_results_fragment():
         cur_bg = bool(pk.get("label_bg", False))
         cur_font = int(pk.get("font_size", 11))
         cur_wrap = bool(pk.get("label_wrap", False))
+        cur_ls = float(pk.get("label_line_spacing", LABEL_LINE_SPACING))
         cur_amp = bool(res.get("label_amp", False))
         # Group in a form: the figure is re-rendered only when "Update figure" is pressed
         fig_form = st.form("apear_fig_edit_form", border=True)
@@ -1877,13 +1890,19 @@ def _apear_results_fragment():
             help="Off by default (one line). One-line labels open in Illustrator as one text object "
                  "per label in PDF/SVG, which makes editing easier.",
         )
+        new_ls = fig_form.slider(
+            "Line spacing of wrapped labels (× font size)", 0.9, 1.5, cur_ls, step=0.05,
+            key="apear_label_ls",
+            help="Spacing between lines of labels with two or more lines. Default 1.1 "
+                 "(tighter than plotly's standard 1.3). Does not affect one-line labels.",
+        )
         fig_submitted = fig_form.form_submit_button("Update figure", type="primary")
-        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap, new_amp) != (
-                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap, cur_amp):
+        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap, new_amp, new_ls) != (
+                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap, cur_amp, cur_ls):
             res["label_case"] = new_case
             res["label_amp"] = new_amp
             pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font),
-                      label_wrap=new_wrap)
+                      label_wrap=new_wrap, label_line_spacing=float(new_ls))
             with st.spinner("Updating figure..."):
                 _update_figure(res)
             st.session_state.pop("apear_label_editor", None)
