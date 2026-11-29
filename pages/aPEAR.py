@@ -935,7 +935,7 @@ def _arial_font(size):
 
 # Line spacing of wrapped labels (multiple of the font size). Plotly's <br> spacing is fixed at 1.3,
 # so multi-line labels are drawn one line per annotation with a yshift (px)
-LABEL_LINE_SPACING = 1.1
+LABEL_LINE_SPACING = 1.0
 
 
 def _text_px_size(lines, font_size, line_spacing=LABEL_LINE_SPACING):
@@ -1286,13 +1286,18 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
         legend_y_start = nodes_df["y"].min() + y_range * 0.15
 
         # Title
-        fig.add_annotation(
-            x=legend_x, y=legend_y_start + y_range * 0.08,
-            text="Leading edge<br>genes",
-            showarrow=False,
-            font=dict(size=10, color="black"),
-            xanchor="left",
-        )
+        # Draw the two lines separately with the same spacing as labels (<br> is fixed at 1.3)
+        for k, ln in enumerate(["Leading edge", "genes"]):
+            fig.add_annotation(
+                x=legend_x, y=legend_y_start + y_range * 0.08,
+                text=ln,
+                showarrow=False,
+                yshift=(0.5 - k) * 10 * float(label_line_spacing),
+                # Center the second line under the first, as the <br> version did
+                xshift=(_text_px_size(["Leading edge"], 10)[0] - _text_px_size([ln], 10)[0]) / 2,
+                font=dict(size=10, color="black"),
+                xanchor="left",
+            )
 
         # Place markers and labels for each size
         for i, val in enumerate(legend_values):
@@ -1893,12 +1898,13 @@ def _apear_results_fragment():
         new_ls = fig_form.slider(
             "Line spacing of wrapped labels (× font size)", 0.9, 1.5, cur_ls, step=0.05,
             key="apear_label_ls",
-            help="Spacing between lines of labels with two or more lines. Default 1.1 "
-                 "(tighter than plotly's standard 1.3). Does not affect one-line labels.",
+            help="Spacing between lines of labels with two or more lines. Default 1.0 "
+                 "(tighter than plotly's standard 1.3); also used for the legend title. "
+                 "Does not affect one-line labels.",
         )
         fig_submitted = fig_form.form_submit_button("Update figure", type="primary")
-        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap, new_amp, new_ls) != (
-                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap, cur_amp, cur_ls):
+        # Always redraw on submit, even if nothing changed (so no stale figure remains after an app update)
+        if fig_submitted:
             res["label_case"] = new_case
             res["label_amp"] = new_amp
             pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font),
