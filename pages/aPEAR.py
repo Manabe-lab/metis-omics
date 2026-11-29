@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import rpy2.robjects as ro
+import io
 import os
 import textwrap
 import json
@@ -656,20 +657,125 @@ def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_
             "Base_label": "; ".join(base),
             "Base_label_method": run_params.get("r_label_method")
                 if run_params.get("clustering") != "affinity_propagation" else "exemplar",
+            "Words_not_in_members": ", ".join(label_words_not_in_members(display, members)),
             "N_terms": len(members),
             "Member_terms": "; ".join(members),
         })
     df = pd.DataFrame(rows).sort_values("N_terms", ascending=False).reset_index(drop=True)
     df.insert(0, "Cluster_ID", [f"C{i + 1}" for i in range(len(df))])
+    if len(df):
+        df.insert(df.columns.get_loc("Words_not_in_members") + 1, "All_words_in_members",
+                  df["Words_not_in_members"] == "")
     return df
 
 
-def build_methods_text(run_params, n_clusters, n_edited):
+# ---- Label word check (deterministic, string matching only) ----
+_LABEL_STOPWORDS = {"and", "of", "the", "in", "to", "by", "via", "for", "with", "or",
+                    "a", "an", "on", "from", "at", "as", "into"}
+
+
+def _tokenize_words(text):
+    """Lowercase and split on non-alphanumeric characters (spaces, hyphens, brackets, &, etc.)"""
+    return [t for t in _re.split(r"[^a-z0-9]+", str(text).lower()) if t]
+
+
+def _word_forms(t):
+    """Simple plural handling: t, t without trailing s, t without trailing es"""
+    forms = {t}
+    if len(t) > 3 and t.endswith("s"):
+        forms.add(t[:-1])
+    if len(t) > 4 and t.endswith("es"):
+        forms.add(t[:-2])
+    return forms
+
+
+def label_words_not_in_members(label, members):
+    """Return label words (excluding function words) that appear in none of the member term names"""
+    member_forms = set()
+    for m in members:
+        for t in _tokenize_words(m):
+            member_forms |= _word_forms(t)
+    missing = []
+    for t in _tokenize_words(label):
+        if t in _LABEL_STOPWORDS:
+            continue
+        if not (_word_forms(t) & member_forms) and t not in missing:
+            missing.append(t)
+    return missing
+
+
+def cluster_members_by_auto_label(clusters_auto):
+    valid = clusters_auto[_valid_cluster_mask(clusters_auto, "Cluster")]
+    return {str(c): sorted(g["Description"].astype(str).tolist())
+            for c, g in valid.groupby("Cluster")}
+
+
+# ---- Label table import ----
+def match_imported_labels(clusters_auto, imported_df):
+    """Assign labels from an imported table to the current clusters.
+    Matching order: 1) exact match of the Member_terms set, 2) Auto_label match.
+    Returns: (overrides dict, match result DataFrame)"""
+    members_by_auto = cluster_members_by_auto_label(clusters_auto)
+    imp = imported_df.copy()
+    imp.columns = [str(c).strip() for c in imp.columns]
+    by_members, by_auto = {}, {}
+    for _, r in imp.iterrows():
+        lab = r.get("Display_label")
+        if pd.isna(lab) or not str(lab).strip():
+            continue
+        lab = str(lab).strip()
+        if "Member_terms" in imp.columns and pd.notna(r.get("Member_terms")):
+            key = frozenset(x.strip() for x in str(r["Member_terms"]).split(";") if x.strip())
+            by_members[key] = lab
+        if "Auto_label" in imp.columns and pd.notna(r.get("Auto_label")):
+            by_auto[str(r["Auto_label"]).strip()] = lab
+    overrides, rows = {}, []
+    for auto, members in members_by_auto.items():
+        key = frozenset(members)
+        if key in by_members:
+            lab, how = by_members[key], "member_terms"
+        elif auto in by_auto:
+            lab, how = by_auto[auto], "auto_label"
+        else:
+            lab, how = None, "unmatched"
+        if lab is not None and lab != auto:
+            overrides[auto] = lab
+        rows.append({"Auto_label": auto, "N_terms": len(members),
+                     "Matched_by": how, "Imported_label": lab if lab is not None else ""})
+    return overrides, pd.DataFrame(rows).sort_values("N_terms", ascending=False)
+
+
+def apply_label_overrides(res, new_over, label_source):
+    """Apply auto label -> display label replacements, re-render figure/images and update res"""
+    n_auto = res["nodes_auto"].copy()
+    c_auto = res["clusters_auto"].copy()
+    if new_over:
+        n_auto["cluster"] = n_auto["cluster"].map(
+            lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
+        c_auto["Cluster"] = c_auto["Cluster"].map(
+            lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
+    new_fig = create_network_plot(n_auto, res["edges_df"], res["enrichment_df"],
+                                  **res["plot_kwargs"])
+    png_b, pdf_b, svg_b = _render_fig_bytes(new_fig)
+    res.update(fig=new_fig, png_bytes=png_b, pdf_bytes=pdf_b, svg_bytes=svg_b,
+               nodes_df=n_auto, clusters_df=c_auto, label_overrides=new_over,
+               label_source=label_source)
+    return res
+
+
+def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_word_flagged=None):
     lines = ["aPEAR enrichment network - run parameters", ""]
     for k, v in run_params.items():
         if v is not None:
             lines.append(f"{k}\t{v}")
     lines += ["", f"n_clusters\t{n_clusters}", f"n_labels_manually_edited\t{n_edited}"]
+    if label_source:
+        lines.append(f"display_label_source\t{label_source}")
+    if n_word_flagged is not None:
+        lines.append(f"n_labels_with_words_not_in_member_terms\t{n_word_flagged}")
+        lines.append("word_check_rule\tlowercase; split on non-alphanumeric; ignore "
+                     + ",".join(sorted(_LABEL_STOPWORDS))
+                     + "; plural forms matched by stripping trailing s/es")
     return "\n".join(lines) + "\n"
 
 
@@ -1438,14 +1544,28 @@ if "apear_results" in st.session_state:
         valid_auto = auto_c[_valid_cluster_mask(auto_c, "Cluster")]
         sizes = valid_auto.groupby("Cluster").size().sort_values(ascending=False)
         overrides = res.get("label_overrides", {})
+        members_by_auto = cluster_members_by_auto_label(auto_c)
+
+        def _check_txt(auto):
+            miss = label_words_not_in_members(overrides.get(auto, auto),
+                                              members_by_auto.get(auto, []))
+            return "✅" if not miss else "⚠ " + ", ".join(miss)
+
         edit_df = pd.DataFrame({
             "Auto label": [str(c) for c in sizes.index],
             "Display label": [overrides.get(str(c), str(c)) for c in sizes.index],
             "N terms": sizes.values,
+            "Word check": [_check_txt(str(c)) for c in sizes.index],
         })
+        st.caption(
+            "Word check: tests by string matching whether each word of the display label (excluding "
+            "function words such as and/of) occurs in the member term names (case-insensitive; simple "
+            "s/es plurals treated as equal). Words marked ⚠ are absent from the member names (including "
+            "abbreviations or author rewording). The check uses the applied labels."
+        )
         edited = st.data_editor(
             edit_df, hide_index=True, use_container_width=True,
-            disabled=["Auto label", "N terms"], key="apear_label_editor",
+            disabled=["Auto label", "N terms", "Word check"], key="apear_label_editor",
         )
         b1, b2 = st.columns(2)
         apply_clicked = b1.button("Apply edited labels to figure", type="primary")
@@ -1457,21 +1577,54 @@ if "apear_results" in st.session_state:
                     d = "" if pd.isna(d) else str(d).strip()
                     if d and d != a:
                         new_over[a] = d
-            n_auto = res["nodes_auto"].copy()
-            c_auto = res["clusters_auto"].copy()
-            if new_over:
-                n_auto["cluster"] = n_auto["cluster"].map(
-                    lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
-                c_auto["Cluster"] = c_auto["Cluster"].map(
-                    lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
-            new_fig = create_network_plot(n_auto, res["edges_df"], res["enrichment_df"],
-                                          **res["plot_kwargs"])
-            png_b, pdf_b, svg_b = _render_fig_bytes(new_fig)
-            res.update(fig=new_fig, png_bytes=png_b, pdf_bytes=pdf_b, svg_bytes=svg_b,
-                       nodes_df=n_auto, clusters_df=c_auto, label_overrides=new_over)
-            st.session_state["apear_results"] = res
+            src = "manual edit" if new_over else "automatic"
+            st.session_state["apear_results"] = apply_label_overrides(res, new_over, src)
             st.session_state.pop("apear_label_editor", None)
             st.rerun()
+
+        # ----- Label table import -----
+        with st.expander("📥 Import label table (reproduce the figure with saved labels)"):
+            st.caption(
+                "Load a previously downloaded Supplementary Table (aPEAR_supplementary_clusters.tsv) "
+                "and assign its Display_label to the current clusters. Matching order: 1) exact match of "
+                "the Member_terms set, 2) Auto_label match. No LLM is called."
+            )
+            up = st.file_uploader("Label table (TSV/CSV)", type=["tsv", "txt", "csv"],
+                                  key="apear_label_table")
+            if up is not None:
+                try:
+                    raw = up.getvalue().decode("utf-8-sig")
+                    sep = "\t" if "\t" in raw.split("\n")[0] else ","
+                    imp_df = pd.read_csv(io.StringIO(raw), sep=sep)
+                except Exception as e:
+                    imp_df = None
+                    st.error(f"Read error: {e}")
+                if imp_df is not None:
+                    if "Display_label" not in imp_df.columns or not (
+                            {"Member_terms", "Auto_label"} & set(imp_df.columns)):
+                        st.error("A Display_label column and a Member_terms or Auto_label column are required.")
+                    else:
+                        imp_over, match_df = match_imported_labels(auto_c, imp_df)
+                        n_all = len(match_df)
+                        n_mem = int((match_df["Matched_by"] == "member_terms").sum())
+                        n_aut = int((match_df["Matched_by"] == "auto_label").sum())
+                        n_un = n_all - n_mem - n_aut
+                        st.dataframe(match_df, use_container_width=True, hide_index=True)
+                        msg = (f"Of {n_all} clusters: member match {n_mem}, Auto_label match {n_aut}, "
+                               f"unmatched {n_un}")
+                        if n_un or n_aut:
+                            st.warning(msg + ". Clusters without a member match may come from a different input or "
+                                       "parameters than the original analysis (unmatched clusters keep their automatic labels).")
+                        else:
+                            st.success(msg + " (all clusters match by membership)")
+                        if st.button("Apply imported labels to figure", type="primary",
+                                     key="apear_apply_import"):
+                            src = (f"imported table '{up.name}' (member-set match {n_mem}/{n_all}, "
+                                   f"auto-label match {n_aut}, unmatched {n_un})")
+                            st.session_state["apear_results"] = apply_label_overrides(
+                                res, imp_over, src)
+                            st.session_state.pop("apear_label_editor", None)
+                            st.rerun()
 
         # ----- Supplementary export -----
         st.subheader("📄 Supplementary export for publication")
@@ -1487,7 +1640,10 @@ if "apear_results" in st.session_state:
         s2.download_button(
             "Run parameters (for Methods, TXT)",
             build_methods_text(res["run_params"], len(supp),
-                               int(supp["Manually_edited"].sum()) if len(supp) else 0),
+                               int(supp["Manually_edited"].sum()) if len(supp) else 0,
+                               label_source=res.get("label_source"),
+                               n_word_flagged=int((~supp["All_words_in_members"]).sum())
+                               if len(supp) else 0),
             "aPEAR_run_parameters.txt", "text/plain",
         )
 
