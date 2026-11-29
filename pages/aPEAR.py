@@ -686,7 +686,8 @@ def _valid_cluster_mask(df, col):
     return df[col].notna() & (df[col].astype(str) != "NA") & (df[col].astype(str) != "nan")
 
 
-def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_params):
+def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_params,
+                              label_case="original"):
     """Build a per-cluster Supplementary Table (all member terms and labels at each stage)"""
     valid = clusters_auto[_valid_cluster_mask(clusters_auto, "Cluster")].copy()
     rows = []
@@ -694,7 +695,7 @@ def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_
         members = sorted(g["Description"].astype(str).tolist())
         base = sorted({str(base_label_by_term.get(m)) for m in members
                        if base_label_by_term.get(m) is not None})
-        display = overrides.get(str(auto_label), str(auto_label))
+        display = overrides.get(str(auto_label), default_display_label(auto_label, label_case))
         rows.append({
             "Display_label": display,
             "Manually_edited": str(auto_label) in overrides,
@@ -792,14 +793,16 @@ def match_imported_labels(clusters_auto, imported_df):
 
 
 def apply_label_overrides(res, new_over, label_source):
-    """Apply auto label -> display label replacements, re-render figure/images and update res"""
+    """Apply auto label -> display label replacements (manual edits/import + case formatting),
+    re-render figure/images and update res"""
     n_auto = res["nodes_auto"].copy()
     c_auto = res["clusters_auto"].copy()
-    if new_over:
-        n_auto["cluster"] = n_auto["cluster"].map(
-            lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
-        c_auto["Cluster"] = c_auto["Cluster"].map(
-            lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
+    autos = cluster_members_by_auto_label(c_auto).keys()
+    lmap = effective_label_map(autos, new_over, res.get("label_case", "original"))
+    n_auto["cluster"] = n_auto["cluster"].map(
+        lambda x: lmap.get(str(x), x) if pd.notna(x) else x)
+    c_auto["Cluster"] = c_auto["Cluster"].map(
+        lambda x: lmap.get(str(x), x) if pd.notna(x) else x)
     new_fig = create_network_plot(n_auto, res["edges_df"], res["enrichment_df"],
                                   **res["plot_kwargs"])
     png_b, pdf_b, svg_b = _render_fig_bytes(new_fig)
@@ -809,7 +812,8 @@ def apply_label_overrides(res, new_over, label_source):
     return res
 
 
-def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_word_flagged=None):
+def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_word_flagged=None,
+                       label_case=None, avoid_overlap=None):
     lines = ["aPEAR enrichment network - run parameters", ""]
     for k, v in run_params.items():
         if v is not None:
@@ -817,6 +821,15 @@ def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_wo
     lines += ["", f"n_clusters\t{n_clusters}", f"n_labels_manually_edited\t{n_edited}"]
     if label_source:
         lines.append(f"display_label_source\t{label_source}")
+    if label_case:
+        lines.append(f"label_case\t{label_case}"
+                     + (" (all-uppercase labels converted to sentence case; abbreviations, gene "
+                        "symbols and tokens with digits kept by a fixed dictionary/rule)"
+                        if label_case == "sentence" else ""))
+    if avoid_overlap is not None:
+        lines.append(f"label_overlap_avoidance\t{bool(avoid_overlap)}"
+                     + (" (deterministic rectangle repulsion at 1200x900 px export size; leader "
+                        "lines for displaced labels)" if avoid_overlap else ""))
     if n_word_flagged is not None:
         lines.append(f"n_labels_with_words_not_in_member_terms\t{n_word_flagged}")
         lines.append("word_check_rule\tlowercase; split on non-alphanumeric; ignore "
@@ -825,17 +838,136 @@ def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_wo
     return "\n".join(lines) + "\n"
 
 
+# ---- Label case: sentence case (technical terms kept) ----
+# Words whose spelling is fixed when converting all-uppercase term names to sentence case (matched case-insensitively)
+_KEEP_TERMS = {t.upper(): t for t in [
+    "DNA", "RNA", "mRNA", "tRNA", "rRNA", "snRNA", "snoRNA", "miRNA", "ncRNA", "lncRNA", "siRNA", "piRNA",
+    "cDNA", "mtDNA", "ATP", "ADP", "AMP", "GTP", "GDP", "cAMP", "cGMP", "NAD", "NADH", "NADP", "NADPH",
+    "FAD", "CoA", "ER", "ERAD", "UPR", "ROS", "NMD", "MHC", "TCR", "BCR", "TNF", "TGF", "NF", "IFN",
+    "IL", "TLR", "NLR", "RIG", "MDA5", "STING", "cGAS", "JAK", "STAT", "MAPK", "ERK", "JNK", "AKT",
+    "mTOR", "mTORC1", "mTORC2", "AMPK", "PKA", "PKC", "GPCR", "Wnt", "Notch", "Hedgehog", "Hippo",
+    "Rho", "Ras", "Rab", "Arf", "Ran", "Rac", "SUMO", "NEDD8", "ESCRT", "COPI", "COPII", "SNARE",
+    "AURKA", "AURKB", "TPX2", "CDC", "CDK", "APC", "APC/C", "PLK1", "ATR", "ATM", "BRCA1", "BRCA2",
+    "PERK", "IRE1", "ATF4", "ATF6", "EGFR", "VEGF", "PDGF", "FGF", "IGF", "HIV", "HCV", "SARS",
+    "NK", "NKT", "ILC", "Th1", "Th2", "Th17", "p53", "p38", "Golgi", "Toll", "Hallmark", "Reactome",
+    "GOBP", "GOCC", "GOMF", "KEGG", "WP", "MYC", "E2F", "G1", "G2", "S", "M", "T", "B",
+]}
+# Phrase-level fixes (applied to the lowercased sentence-case text)
+_PHRASE_FIXES = [
+    (r"\bg1 s\b", "G1/S"), (r"\bg2 m\b", "G2/M"),
+    (r"\balpha beta t cell", "alpha-beta T cell"), (r"\bgamma delta t cell", "gamma-delta T cell"),
+    (r"\btoll like receptor", "Toll-like receptor"), (r"\bnod like receptor", "NOD-like receptor"),
+    (r"\brig i like", "RIG-I-like"), (r"\bnf kappa ?b\b", "NF-κB"), (r"\bnfkb\b", "NF-κB"),
+    (r"\bt cell", "T cell"), (r"\bb cell", "B cell"), (r"\bnk cell", "NK cell"),
+    (r"\bmhc class i\b", "MHC class I"), (r"\bmhc class ii\b", "MHC class II"),
+    (r"\breceptor (\d+) (TLR|IL|FGF|TNF)(\d+)\b", r"receptor \1 (\2\3)"),
+    (r"\bpeptidyl (serine|threonine|tyrosine|lysine|arginine|proline|cysteine)\b", r"peptidyl-\1"),
+]
+
+
+def sentence_case_label(label):
+    """Convert an all-uppercase label to sentence case, keeping technical terms (abbreviations,
+    gene symbols, tokens with digits). Labels containing lowercase letters (manual edits, LLM, etc.)
+    are returned unchanged. Deterministic."""
+    s = str(label)
+    if any(c.islower() for c in s):
+        return s
+    out = []
+    for tok in s.split(" "):
+        m = _re.match(r"^([^A-Za-z0-9κ]*)(.*?)([^A-Za-z0-9κ]*)$", tok)
+        pre, core, post = m.groups() if m else ("", tok, "")
+        if not core:
+            out.append(tok)
+            continue
+        if core.upper() in _KEEP_TERMS:
+            word = _KEEP_TERMS[core.upper()]
+        elif _re.search(r"\d", core) and _re.search(r"[A-Za-z]", core):
+            word = core  # tokens with digits (TLR4, CD4, IL6, ...) stay uppercase
+        else:
+            word = core.lower()
+        out.append(pre + word + post)
+    s2 = " ".join(out)
+    for pat, rep in _PHRASE_FIXES:
+        s2 = _re.sub(pat, rep, s2, flags=_re.IGNORECASE)
+    # capitalize only the first character (unless the first word is a kept term)
+    first = s2.split(" ")[0]
+    if first and first[0].islower() and first.upper() not in _KEEP_TERMS:
+        s2 = s2[0].upper() + s2[1:]
+    return s2
+
+
+def default_display_label(auto_label, label_case):
+    return sentence_case_label(auto_label) if label_case == "sentence" else str(auto_label)
+
+
+def effective_label_map(auto_labels, overrides, label_case):
+    """Auto label -> display label. Manual edits/imports (overrides) take precedence; case formatting applies to the rest"""
+    return {a: overrides.get(a, default_display_label(a, label_case)) for a in auto_labels}
+
+
+# ---- Label overlap avoidance (deterministic) ----
+def _text_px_size(lines, font_size):
+    """Approximate character widths of plotly's default font (Open Sans family); return text (width, height) in px"""
+    def w(ch):
+        if ch == " ":
+            return 0.28
+        if ch.isupper():
+            return 0.68
+        if ch.isdigit():
+            return 0.57
+        if ch in "il.,;:'|!":
+            return 0.28
+        return 0.53
+    # estimate slightly larger than measured in kaleido PDFs (errs on the safe side for overlap avoidance)
+    width = max((sum(w(c) for c in ln) for ln in lines), default=0) * font_size * 1.08
+    height = len(lines) * font_size * 1.35
+    return width, height
+
+
+def resolve_label_overlaps(anchors, sizes_data, max_iter=2000, spring=0.05):
+    """Resolve overlaps of label rectangles (centres `anchors`, sizes `sizes_data`, data units) by
+    pushing them apart. No randomness (same input -> same placement). Returns adjusted centres."""
+    pos = np.array(anchors, dtype=float).copy()
+    anc = np.array(anchors, dtype=float)
+    half = np.array(sizes_data, dtype=float) / 2
+    n = len(pos)
+    for it in range(max_iter):
+        moved = False
+        for i in range(n):
+            for j in range(i + 1, n):
+                dx = pos[j, 0] - pos[i, 0]
+                dy = pos[j, 1] - pos[i, 1]
+                ox = half[i, 0] + half[j, 0] - abs(dx)
+                oy = half[i, 1] + half[j, 1] - abs(dy)
+                if ox > 0 and oy > 0:
+                    moved = True
+                    if oy <= ox:  # a vertical shift is smaller (labels are wide)
+                        sgn = 1.0 if (dy > 0 or (dy == 0 and anc[j, 1] >= anc[i, 1])) else -1.0
+                        pos[i, 1] -= sgn * oy / 2 * 1.02
+                        pos[j, 1] += sgn * oy / 2 * 1.02
+                    else:
+                        sgn = 1.0 if (dx > 0 or (dx == 0 and j > i)) else -1.0
+                        pos[i, 0] -= sgn * ox / 2 * 1.02
+                        pos[j, 0] += sgn * ox / 2 * 1.02
+        if not moved:
+            break
+        # weak pull back toward the anchor (prevents drifting); stop pulling in the second half to prioritise separation
+        if it < max_iter // 2:
+            pos += spring * (anc - pos)
+    return pos
+
+
 def _wrap_br(s, width):
     """Wrap a label with <br> line breaks.
     textwrap's \\n does not produce a line break in plotly/kaleido's vector
     output (SVG/PDF) and collapses to a single line, so use plotly's native
     <br> instead. With <br>, the SVG renders as a <tspan> inside a single
     <text> element, keeping the whole label "one editable object"
-    (convenient for Illustrator editing)."""
-    return "<br>".join(textwrap.wrap(str(s), width=width)) or str(s)
+    (convenient for Illustrator editing). Lines are not broken at hyphens."""
+    return "<br>".join(textwrap.wrap(str(s), width=width, break_on_hyphens=False)) or str(s)
 
 
-def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False):
+def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False, avoid_overlap=False, export_size=(1200, 900)):
     """Create an interactive network plot with plotly"""
     fig = go.Figure()
 
@@ -964,10 +1096,41 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
         ).reset_index()
 
         label_texts = [_wrap_br(c, width=30) for c in cluster_labels["cluster"]]
+        lab_x = cluster_labels["x_mean"].values.astype(float)
+        lab_y = cluster_labels["y_mean"].values.astype(float) + 0.25
+
+        if avoid_overlap and len(cluster_labels) > 1:
+            # approximate px per data unit at the export size (default 1200x900 px)
+            # (margins l/r=20, t=40, b=20, minus ~110 px for the colour bar; scaleanchor keeps x/y scales equal)
+            W = export_size[0] - 40 - 110
+            H = export_size[1] - 60
+            xs = np.concatenate([plot_df["x"].values, lab_x])
+            ys = np.concatenate([plot_df["y"].values, lab_y])
+            rx = max(xs.max() - xs.min(), 1e-6) * 1.1
+            ry = max(ys.max() - ys.min(), 1e-6) * 1.1
+            ppu = min(W / rx, H / ry)
+            pad = 6  # px
+            sizes_data = np.array([
+                [(wpx + pad) / ppu, (hpx + pad) / ppu]
+                for wpx, hpx in (_text_px_size(t.split("<br>"), font_size) for t in label_texts)
+            ])
+            anchors = np.column_stack([lab_x, lab_y])
+            new_pos = resolve_label_overlaps(anchors, sizes_data)
+            # add a leader line to the cluster centroid for labels moved far
+            for (ax, ay), (nx_, ny_), (sw, sh), cy in zip(anchors, new_pos, sizes_data,
+                                                          cluster_labels["y_mean"].values):
+                if np.hypot(nx_ - ax, ny_ - ay) > sh * 0.9:
+                    ey = ny_ - sh / 2 if ny_ > cy else ny_ + sh / 2
+                    fig.add_trace(go.Scatter(
+                        x=[ax, nx_], y=[cy, ey], mode="lines",
+                        line=dict(width=0.6, color="rgba(80,80,80,0.6)"),
+                        hoverinfo="skip", showlegend=False,
+                    ))
+            lab_x, lab_y = new_pos[:, 0], new_pos[:, 1]
 
         fig.add_trace(go.Scatter(
-            x=cluster_labels["x_mean"],
-            y=cluster_labels["y_mean"] + 0.25,
+            x=lab_x,
+            y=lab_y,
             mode="text",
             text=label_texts,
             textfont=dict(size=font_size, color="black"),
@@ -1592,14 +1755,43 @@ if "apear_results" in st.session_state:
         overrides = res.get("label_overrides", {})
         members_by_auto = cluster_members_by_auto_label(auto_c)
 
+        # Label case and placement (changing them re-renders the figure)
+        cur_case = res.get("label_case", "original")
+        cur_avoid = bool(res["plot_kwargs"].get("avoid_overlap", False))
+        lc1, lc2 = st.columns(2)
+        new_case = lc1.radio(
+            "Label case", ["original", "sentence"],
+            index=0 if cur_case == "original" else 1, horizontal=True,
+            format_func=lambda x: "As is (uppercase)" if x == "original"
+                else "Sentence case (technical terms kept)",
+            help="Only all-uppercase labels are converted. Abbreviations, gene symbols and tokens with digits "
+                 "(DNA, TNF, MHC, TLR4, G1/S, T cell, NF-κB, ...) are kept by a dictionary and rules. "
+                 "Manually edited labels are not converted.",
+            key="apear_label_case",
+        )
+        new_avoid = lc2.checkbox(
+            "Automatically avoid label overlaps", value=cur_avoid, key="apear_avoid_overlap",
+            help="Estimates text widths at the export size (1200×900 px) and pushes overlapping labels apart "
+                 "(no randomness). Labels moved far get a leader line to their cluster.",
+        )
+        if new_case != cur_case or new_avoid != cur_avoid:
+            res["label_case"] = new_case
+            res["plot_kwargs"]["avoid_overlap"] = new_avoid
+            st.session_state["apear_results"] = apply_label_overrides(
+                res, overrides, res.get("label_source") or "automatic")
+            st.session_state.pop("apear_label_editor", None)
+            st.rerun()
+
+        def _disp(auto):
+            return overrides.get(auto, default_display_label(auto, cur_case))
+
         def _check_txt(auto):
-            miss = label_words_not_in_members(overrides.get(auto, auto),
-                                              members_by_auto.get(auto, []))
+            miss = label_words_not_in_members(_disp(auto), members_by_auto.get(auto, []))
             return "✅" if not miss else "⚠ " + ", ".join(miss)
 
         edit_df = pd.DataFrame({
             "Auto label": [str(c) for c in sizes.index],
-            "Display label": [overrides.get(str(c), str(c)) for c in sizes.index],
+            "Display label": [_disp(str(c)) for c in sizes.index],
             "N terms": sizes.values,
             "Word check": [_check_txt(str(c)) for c in sizes.index],
         })
@@ -1621,7 +1813,7 @@ if "apear_results" in st.session_state:
             if apply_clicked:
                 for a, d in zip(edited["Auto label"], edited["Display label"]):
                     d = "" if pd.isna(d) else str(d).strip()
-                    if d and d != a:
+                    if d and d != default_display_label(a, cur_case):
                         new_over[a] = d
             src = "manual edit" if new_over else "automatic"
             st.session_state["apear_results"] = apply_label_overrides(res, new_over, src)
@@ -1675,7 +1867,8 @@ if "apear_results" in st.session_state:
         # ----- Supplementary export -----
         st.subheader("📄 Supplementary export for publication")
         supp = build_supplementary_table(res["clusters_auto"], res["base_label_by_term"],
-                                         res.get("label_overrides", {}), res["run_params"])
+                                         res.get("label_overrides", {}), res["run_params"],
+                                         label_case=res.get("label_case", "original"))
         st.dataframe(supp, use_container_width=True, hide_index=True)
         s1, s2 = st.columns(2)
         s1.download_button(
@@ -1689,7 +1882,9 @@ if "apear_results" in st.session_state:
                                int(supp["Manually_edited"].sum()) if len(supp) else 0,
                                label_source=res.get("label_source"),
                                n_word_flagged=int((~supp["All_words_in_members"]).sum())
-                               if len(supp) else 0),
+                               if len(supp) else 0,
+                               label_case=res.get("label_case", "original"),
+                               avoid_overlap=res["plot_kwargs"].get("avoid_overlap", False)),
             "aPEAR_run_parameters.txt", "text/plain",
         )
 
