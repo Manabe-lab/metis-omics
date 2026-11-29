@@ -1143,7 +1143,8 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
             colorscale=colorscale,
             cmin=cmin,
             cmax=cmax,
-            colorbar=dict(title=colorbar_title, thickness=15, len=0.6),
+            colorbar=dict(title=dict(text=colorbar_title, font=dict(family=FIG_FONT, color="black")),
+                          tickfont=dict(family=FIG_FONT, color="black"), thickness=15, len=0.6),
             line=dict(width=0.5, color="white"),
         ),
         text=hover_texts,
@@ -1295,7 +1296,7 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
                 yshift=(0.5 - k) * 10 * float(label_line_spacing),
                 # Center the second line under the first, as the <br> version did
                 xshift=(_text_px_size(["Leading edge"], 10)[0] - _text_px_size([ln], 10)[0]) / 2,
-                font=dict(size=10, color="black"),
+                font=dict(size=10, color="black", family=FIG_FONT),
                 xanchor="left",
             )
 
@@ -1316,7 +1317,7 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
                 x=legend_x + x_range * 0.06, y=marker_y,
                 text=str(val),
                 showarrow=False,
-                font=dict(size=10, color="black"),
+                font=dict(size=10, color="black", family=FIG_FONT),
                 xanchor="left",
                 yanchor="middle",
             )
