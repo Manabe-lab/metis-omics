@@ -1770,7 +1770,9 @@ def _apear_results_fragment():
         cur_avoid = bool(pk.get("avoid_overlap", False))
         cur_bg = bool(pk.get("label_bg", False))
         cur_font = int(pk.get("font_size", 11))
-        e1, e2 = st.columns(2)
+        # Group in a form: the figure is re-rendered only when "Update figure" is pressed
+        fig_form = st.form("apear_fig_edit_form", border=True)
+        e1, e2 = fig_form.columns(2)
         new_case = e1.radio(
             "Label case", ["original", "sentence"],
             index=0 if cur_case == "original" else 1, horizontal=True,
@@ -1782,7 +1784,7 @@ def _apear_results_fragment():
             key="apear_label_case",
         )
         new_font = e2.slider("Label Font Size", 6, 20, cur_font, key="apear_label_font")
-        e3, e4 = st.columns(2)
+        e3, e4 = fig_form.columns(2)
         new_avoid = e3.checkbox(
             "Automatically avoid label overlaps", value=cur_avoid, key="apear_avoid_overlap",
             help="Estimates text widths at the export size (1200×900 px) and pushes overlapping labels apart "
@@ -1792,7 +1794,8 @@ def _apear_results_fragment():
             "White background behind labels", value=cur_bg, key="apear_label_bg",
             help="Places a semi-transparent white box behind each label so it stays readable over nodes and edges.",
         )
-        if (new_case, new_avoid, new_bg, new_font) != (cur_case, cur_avoid, cur_bg, cur_font):
+        fig_submitted = fig_form.form_submit_button("Update figure", type="primary")
+        if fig_submitted and (new_case, new_avoid, new_bg, new_font) != (cur_case, cur_avoid, cur_bg, cur_font):
             res["label_case"] = new_case
             pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font))
             with st.spinner("Updating figure..."):
@@ -1826,13 +1829,15 @@ def _apear_results_fragment():
             "s/es plurals treated as equal). Words marked ⚠ are absent from the member names (including "
             "abbreviations or author rewording). The check uses the applied labels."
         )
-        edited = st.data_editor(
-            edit_df, hide_index=True, use_container_width=True,
-            disabled=["Auto label", "N terms", "Word check"], key="apear_label_editor",
-        )
-        b1, b2 = st.columns(2)
-        apply_clicked = b1.button("Apply edited labels to figure", type="primary")
-        reset_clicked = b2.button("Reset to automatic labels")
+        # No reruns while editing the table (form); changes apply only when a button is pressed
+        with st.form("apear_label_edit_form", border=False):
+            edited = st.data_editor(
+                edit_df, hide_index=True, use_container_width=True,
+                disabled=["Auto label", "N terms", "Word check"], key="apear_label_editor",
+            )
+            b1, b2 = st.columns(2)
+            apply_clicked = b1.form_submit_button("Apply edited labels to figure", type="primary")
+            reset_clicked = b2.form_submit_button("Reset to automatic labels")
         if apply_clicked or reset_clicked:
             new_over = {}
             if apply_clicked:
