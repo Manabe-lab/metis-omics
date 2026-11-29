@@ -19,7 +19,11 @@ run_apear <- function(enrichment_df,
                       color_by = NULL,
                       node_size = NULL,
                       repulsion = 1.0,
+                      seed = 1234,
                       verbose = FALSE) {
+
+  # Random seed: makes layout_nicely (Fruchterman-Reingold) and spectral k-means reproducible
+  if (!is.null(seed) && !is.na(seed)) set.seed(as.integer(seed))
 
   # Validate input
   enrichment_df <- as.data.frame(enrichment_df)

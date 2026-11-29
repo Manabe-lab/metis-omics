@@ -311,7 +311,7 @@ def standardize_enrichment(df, fmt):
 def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
                 inner_cutoff, outer_cutoff, min_cluster_size, repulsion=1.0,
                 ap_damping=0.9, ap_preference="median",
-                ap_max_iter=200, ap_conv_iter=15):
+                ap_max_iter=200, ap_conv_iter=15, seed=1234):
     """Run aPEAR's R functions via rpy2 (data passed through a temp CSV)"""
     import tempfile
 
@@ -351,7 +351,8 @@ def run_apear_r(enrichment_df, sim_method, clust_method, clust_name_method,
             ap_conv_iter = as.integer({int(ap_conv_iter)}),
             color_by = "score",
             node_size = "setSize",
-            repulsion = {repulsion}
+            repulsion = {repulsion},
+            seed = as.integer({int(seed)})
         )
 
         write.csv(result$nodes, "{tmp_nodes.name}", row.names = FALSE)
@@ -619,6 +620,57 @@ def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
         top = max(scores, key=scores.get)
         label_map[str(cluster_name)] = top
     return label_map
+
+
+def _render_fig_bytes(fig):
+    """Render PNG/PDF/SVG bytes (None if kaleido is not installed)"""
+    out = []
+    for fmt_, kw in (("png", dict(width=1200, height=900, scale=2)),
+                     ("pdf", dict(width=1200, height=900)),
+                     ("svg", dict(width=1200, height=900))):
+        try:
+            out.append(fig.to_image(format=fmt_, **kw))
+        except Exception:
+            out.append(None)
+    return tuple(out)
+
+
+def _valid_cluster_mask(df, col):
+    return df[col].notna() & (df[col].astype(str) != "NA") & (df[col].astype(str) != "nan")
+
+
+def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_params):
+    """Build a per-cluster Supplementary Table (all member terms and labels at each stage)"""
+    valid = clusters_auto[_valid_cluster_mask(clusters_auto, "Cluster")].copy()
+    rows = []
+    for auto_label, g in valid.groupby("Cluster", sort=True):
+        members = sorted(g["Description"].astype(str).tolist())
+        base = sorted({str(base_label_by_term.get(m)) for m in members
+                       if base_label_by_term.get(m) is not None})
+        display = overrides.get(str(auto_label), str(auto_label))
+        rows.append({
+            "Display_label": display,
+            "Manually_edited": str(auto_label) in overrides,
+            "Auto_label": str(auto_label),
+            "Auto_label_method": run_params.get("label_method"),
+            "Base_label": "; ".join(base),
+            "Base_label_method": run_params.get("r_label_method")
+                if run_params.get("clustering") != "affinity_propagation" else "exemplar",
+            "N_terms": len(members),
+            "Member_terms": "; ".join(members),
+        })
+    df = pd.DataFrame(rows).sort_values("N_terms", ascending=False).reset_index(drop=True)
+    df.insert(0, "Cluster_ID", [f"C{i + 1}" for i in range(len(df))])
+    return df
+
+
+def build_methods_text(run_params, n_clusters, n_edited):
+    lines = ["aPEAR enrichment network - run parameters", ""]
+    for k, v in run_params.items():
+        if v is not None:
+            lines.append(f"{k}\t{v}")
+    lines += ["", f"n_clusters\t{n_clusters}", f"n_labels_manually_edited\t{n_edited}"]
+    return "\n".join(lines) + "\n"
 
 
 def _wrap_br(s, width):
@@ -916,9 +968,9 @@ opt_col1, opt_col2 = st.columns(2)
 with opt_col1:
     if is_ap:
         # AP: the exemplar is already a natural label, so put it first
-        AP_LABEL_OPTIONS = ["exemplar + LLM refinement", "exemplar", "LLM", "pagerank"]
-        AP_LABEL_HELP = ("exemplar + LLM refinement: simplify the exemplar name with an LLM (recommended); "
-                         "exemplar: use the representative pathway name chosen by AP as-is; "
+        AP_LABEL_OPTIONS = ["exemplar", "pagerank", "exemplar + LLM refinement", "LLM"]
+        AP_LABEL_HELP = ("exemplar: use the representative pathway name chosen by AP as-is (deterministic; recommended for publication); "
+                         "exemplar + LLM refinement: simplify the exemplar name with an LLM; "
                          "LLM: summarize the full cluster membership with an LLM; "
                          "pagerank: the member with the highest pagerank within the cluster")
         clust_name_method = st.selectbox(
@@ -930,9 +982,10 @@ with opt_col1:
     else:
         clust_name_method = st.selectbox(
             "Cluster Label Method",
-            ["LLM", "pagerank", "hits", "none"],
+            ["pagerank", "LLM", "hits", "none"],
             index=0,
-            help="LLM: AI summary (recommended), PageRank: network centrality, HITS: authority score, None: cluster ID",
+            help="PageRank: the most central term in each cluster (aPEAR default; deterministic; recommended for publication), "
+                 "LLM: AI summary, HITS: authority score, None: cluster ID",
         )
 
 with opt_col2:
@@ -940,6 +993,13 @@ with opt_col2:
 
 # Whether an LLM is required
 needs_llm = clust_name_method in ("LLM", "exemplar + LLM refinement")
+
+if needs_llm:
+    st.warning(
+        "⚠️ LLM labels may not be reproducible because models change and outputs are non-deterministic. "
+        "For publication figures, use deterministic labels (pagerank / exemplar) and, if needed, "
+        "refine them manually in \"Edit cluster labels\" on the results screen."
+    )
 
 # LLM settings
 llm_provider = None
@@ -1072,6 +1132,11 @@ with st.form("apear_params"):
             "Cluster Spacing (Repulsion)", 0.2, 5.0, 1.0, 0.1,
             help="Higher values spread clusters apart (1.0 = default, >1 = spread, <1 = compact)",
         )
+        seed = st.number_input(
+            "Random seed", min_value=0, max_value=2**31 - 1, value=1234, step=1,
+            help="Fixes the random state of the layout (layout_nicely) and spectral clustering. "
+                 "The same input, parameters and seed reproduce the same figure.",
+        )
 
     with form_col3:
         color_type = st.selectbox(
@@ -1174,11 +1239,15 @@ Supported formats:
                 enrichment_df, sim_method, clust_method, r_name_method,
                 inner_cutoff, outer_cutoff, min_cluster_size, repulsion,
                 ap_damping=ap_damping, ap_preference=ap_preference,
-                ap_max_iter=ap_max_iter,
+                ap_max_iter=ap_max_iter, seed=seed,
             )
         except Exception as e:
             st.error(f"aPEAR execution error: {e}")
             st.stop()
+
+    # Keep the labels as output by R (pagerank/hits/exemplar, etc.) per term
+    base_label_by_term = dict(zip(clusters_df["Description"].astype(str),
+                                  clusters_df["Cluster"]))
 
     # ----- Label post-processing -----
     if clust_name_method == "exemplar":
@@ -1218,27 +1287,45 @@ Supported formats:
             if label_map:
                 nodes_df, clusters_df = apply_llm_labels(nodes_df, clusters_df, label_map)
 
-    # Generate network plot
-    fig = create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale, edge_uniform, node_scale, edge_opacity, hide_unclustered, label_unclustered)
+    plot_kwargs = dict(
+        color_type=color_type, draw_ellipses=draw_ellipses, font_size=font_size,
+        edge_width_scale=edge_width_scale, edge_uniform=edge_uniform,
+        node_scale=node_scale, edge_opacity=edge_opacity,
+        hide_unclustered=hide_unclustered, label_unclustered=label_unclustered,
+    )
+    fig = create_network_plot(nodes_df, edges_df, enrichment_df, **plot_kwargs)
+    png_bytes, pdf_bytes, svg_bytes = _render_fig_bytes(fig)
 
-    # Pre-generate image bytes (avoids re-rendering on download)
-    png_bytes = None
-    pdf_bytes = None
-    svg_bytes = None
     try:
-        png_bytes = fig.to_image(format="png", width=1200, height=900, scale=2)
+        apear_version = str(ro.r('as.character(packageVersion("aPEAR"))')[0])
     except Exception:
-        pass
-    try:
-        pdf_bytes = fig.to_image(format="pdf", width=1200, height=900)
-    except Exception:
-        pass
-    try:
-        # SVG: each label is rendered as a single <text> element (grouped per
-        # term), giving editable objects (convenient for Illustrator editing)
-        svg_bytes = fig.to_image(format="svg", width=1200, height=900)
-    except Exception:
-        pass
+        apear_version = "unknown"
+
+    run_params = {
+        "input_file": getattr(uploaded_file, "name", ""),
+        "input_format": fmt["source"],
+        "n_terms_after_filter": len(enrichment_df),
+        "fdr_threshold": fdr_threshold,
+        "nes_filter": nes_threshold if use_nes_filter else None,
+        "similarity": sim_method,
+        "clustering": clust_method,
+        "inner_cutoff": inner_cutoff,
+        "outer_cutoff": outer_cutoff,
+        "min_cluster_size": int(min_cluster_size),
+        "ap_damping": ap_damping if is_ap else None,
+        "ap_preference": ap_preference if is_ap else None,
+        "ap_max_iter": int(ap_max_iter) if is_ap else None,
+        "repulsion": repulsion,
+        "seed": int(seed),
+        "label_method": clust_name_method,
+        "r_label_method": r_name_method,
+        "llm_provider": llm_provider if needs_llm else None,
+        "llm_model": llm_model if needs_llm else None,
+        "llm_prompt_mode": llm_prompt_mode if clust_name_method == "LLM" else None,
+        "llm_max_words": llm_max_words if needs_llm else None,
+        "aPEAR_version": apear_version,
+        "run_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
 
     # Save results to session_state (avoids re-running on download)
     st.session_state["apear_results"] = {
@@ -1250,6 +1337,13 @@ Supported formats:
         "edges_df": edges_df,
         "clusters_df": clusters_df,
         "enrichment_df": enrichment_df,
+        # For manual label editing and Supplementary export
+        "nodes_auto": nodes_df.copy(),
+        "clusters_auto": clusters_df.copy(),
+        "base_label_by_term": base_label_by_term,
+        "plot_kwargs": plot_kwargs,
+        "run_params": run_params,
+        "label_overrides": {},
     }
 
 # ----- Display Results (from session_state) -----
@@ -1331,6 +1425,70 @@ if "apear_results" in st.session_state:
             csv_full,
             "aPEAR_nodes.tsv",
             "text/tab-separated-values",
+        )
+
+    # ----- Manual label editing (author curation) -----
+    if "clusters_auto" in res:
+        st.subheader("✏️ Edit cluster labels")
+        st.caption(
+            "If automatic labels (pagerank / exemplar, etc.) are long, you can edit the displayed names. "
+            "Edits are recorded next to the automatic labels in the Supplementary Table (for reproducibility)."
+        )
+        auto_c = res["clusters_auto"]
+        valid_auto = auto_c[_valid_cluster_mask(auto_c, "Cluster")]
+        sizes = valid_auto.groupby("Cluster").size().sort_values(ascending=False)
+        overrides = res.get("label_overrides", {})
+        edit_df = pd.DataFrame({
+            "Auto label": [str(c) for c in sizes.index],
+            "Display label": [overrides.get(str(c), str(c)) for c in sizes.index],
+            "N terms": sizes.values,
+        })
+        edited = st.data_editor(
+            edit_df, hide_index=True, use_container_width=True,
+            disabled=["Auto label", "N terms"], key="apear_label_editor",
+        )
+        b1, b2 = st.columns(2)
+        apply_clicked = b1.button("Apply edited labels to figure", type="primary")
+        reset_clicked = b2.button("Reset to automatic labels")
+        if apply_clicked or reset_clicked:
+            new_over = {}
+            if apply_clicked:
+                for a, d in zip(edited["Auto label"], edited["Display label"]):
+                    d = "" if pd.isna(d) else str(d).strip()
+                    if d and d != a:
+                        new_over[a] = d
+            n_auto = res["nodes_auto"].copy()
+            c_auto = res["clusters_auto"].copy()
+            if new_over:
+                n_auto["cluster"] = n_auto["cluster"].map(
+                    lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
+                c_auto["Cluster"] = c_auto["Cluster"].map(
+                    lambda x: new_over.get(str(x), x) if pd.notna(x) else x)
+            new_fig = create_network_plot(n_auto, res["edges_df"], res["enrichment_df"],
+                                          **res["plot_kwargs"])
+            png_b, pdf_b, svg_b = _render_fig_bytes(new_fig)
+            res.update(fig=new_fig, png_bytes=png_b, pdf_bytes=pdf_b, svg_bytes=svg_b,
+                       nodes_df=n_auto, clusters_df=c_auto, label_overrides=new_over)
+            st.session_state["apear_results"] = res
+            st.session_state.pop("apear_label_editor", None)
+            st.rerun()
+
+        # ----- Supplementary export -----
+        st.subheader("📄 Supplementary export for publication")
+        supp = build_supplementary_table(res["clusters_auto"], res["base_label_by_term"],
+                                         res.get("label_overrides", {}), res["run_params"])
+        st.dataframe(supp, use_container_width=True, hide_index=True)
+        s1, s2 = st.columns(2)
+        s1.download_button(
+            "Supplementary Table (clusters × member terms × labels, TSV)",
+            supp.to_csv(index=False, sep="\t"),
+            "aPEAR_supplementary_clusters.tsv", "text/tab-separated-values",
+        )
+        s2.download_button(
+            "Run parameters (for Methods, TXT)",
+            build_methods_text(res["run_params"], len(supp),
+                               int(supp["Manually_edited"].sum()) if len(supp) else 0),
+            "aPEAR_run_parameters.txt", "text/plain",
         )
 
 elif uploaded_file is None:
