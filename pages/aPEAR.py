@@ -671,7 +671,8 @@ def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
 
 # Widget keys of the figure-editing section (reset when a new analysis is run)
 _EDIT_WIDGET_KEYS = ["apear_label_case", "apear_avoid_overlap", "apear_label_bg",
-                     "apear_label_font", "apear_label_wrap", "apear_label_editor"]
+                     "apear_label_font", "apear_label_wrap", "apear_label_amp",
+                     "apear_label_editor"]
 
 
 def _render_fig_bytes(fig):
@@ -692,7 +693,7 @@ def _valid_cluster_mask(df, col):
 
 
 def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_params,
-                              label_case="original"):
+                              label_case="original", label_amp=False):
     """Build a per-cluster Supplementary Table (all member terms and labels at each stage)"""
     valid = clusters_auto[_valid_cluster_mask(clusters_auto, "Cluster")].copy()
     rows = []
@@ -700,7 +701,8 @@ def build_supplementary_table(clusters_auto, base_label_by_term, overrides, run_
         members = sorted(g["Description"].astype(str).tolist())
         base = sorted({str(base_label_by_term.get(m)) for m in members
                        if base_label_by_term.get(m) is not None})
-        display = overrides.get(str(auto_label), default_display_label(auto_label, label_case))
+        display = overrides.get(str(auto_label),
+                                default_display_label(auto_label, label_case, label_amp))
         rows.append({
             "Display_label": display,
             "Manually_edited": str(auto_label) in overrides,
@@ -803,7 +805,8 @@ def apply_label_overrides(res, new_over, label_source):
     n_auto = res["nodes_auto"].copy()
     c_auto = res["clusters_auto"].copy()
     autos = cluster_members_by_auto_label(c_auto).keys()
-    lmap = effective_label_map(autos, new_over, res.get("label_case", "original"))
+    lmap = effective_label_map(autos, new_over, res.get("label_case", "original"),
+                               bool(res.get("label_amp", False)))
     n_auto["cluster"] = n_auto["cluster"].map(
         lambda x: lmap.get(str(x), x) if pd.notna(x) else x)
     c_auto["Cluster"] = c_auto["Cluster"].map(
@@ -818,7 +821,7 @@ def apply_label_overrides(res, new_over, label_source):
 
 
 def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_word_flagged=None,
-                       label_case=None, avoid_overlap=None):
+                       label_case=None, avoid_overlap=None, label_amp=None):
     lines = ["aPEAR enrichment network - run parameters", ""]
     for k, v in run_params.items():
         if v is not None:
@@ -831,6 +834,8 @@ def build_methods_text(run_params, n_clusters, n_edited, label_source=None, n_wo
                      + (" (all-uppercase labels converted to sentence case; abbreviations, gene "
                         "symbols and tokens with digits kept by a fixed dictionary/rule)"
                         if label_case == "sentence" else ""))
+    if label_amp:
+        lines.append("label_and_to_ampersand\tTrue (the word 'and' in labels shown as '&')")
     if avoid_overlap is not None:
         lines.append(f"label_overlap_avoidance\t{bool(avoid_overlap)}"
                      + (" (deterministic rectangle repulsion at 1200x900 px export size; leader "
@@ -901,13 +906,17 @@ def sentence_case_label(label):
     return s2
 
 
-def default_display_label(auto_label, label_case):
-    return sentence_case_label(auto_label) if label_case == "sentence" else str(auto_label)
+def default_display_label(auto_label, label_case, amp=False):
+    """Display form of an automatic label: sentence case if label_case="sentence"; the word 'and' -> '&' if amp=True"""
+    lab = sentence_case_label(auto_label) if label_case == "sentence" else str(auto_label)
+    if amp:
+        lab = _re.sub(r"\band\b", "&", lab, flags=_re.IGNORECASE)
+    return lab
 
 
-def effective_label_map(auto_labels, overrides, label_case):
+def effective_label_map(auto_labels, overrides, label_case, amp=False):
     """Auto label -> display label. Manual edits/imports (overrides) take precedence; case formatting applies to the rest"""
-    return {a: overrides.get(a, default_display_label(a, label_case)) for a in auto_labels}
+    return {a: overrides.get(a, default_display_label(a, label_case, amp)) for a in auto_labels}
 
 
 # ---- Label overlap avoidance (deterministic) ----
@@ -1832,6 +1841,7 @@ def _apear_results_fragment():
         cur_bg = bool(pk.get("label_bg", False))
         cur_font = int(pk.get("font_size", 11))
         cur_wrap = bool(pk.get("label_wrap", False))
+        cur_amp = bool(res.get("label_amp", False))
         # Group in a form: the figure is re-rendered only when "Update figure" is pressed
         fig_form = st.form("apear_fig_edit_form", border=True)
         e1, e2 = fig_form.columns(2)
@@ -1856,15 +1866,22 @@ def _apear_results_fragment():
             "White background behind labels", value=cur_bg, key="apear_label_bg",
             help="Places a semi-transparent white box behind each label so it stays readable over nodes and edges.",
         )
-        new_wrap = fig_form.checkbox(
+        e5, e6 = fig_form.columns(2)
+        new_amp = e6.checkbox(
+            "Show 'and' as '&' in labels", value=cur_amp, key="apear_label_amp",
+            help="Replaces the word 'and' with '&' in displayed labels to shorten them (manually edited labels "
+                 "are not changed). Auto_label and Member_terms in the Supplementary Table keep the original names.",
+        )
+        new_wrap = e5.checkbox(
             "Wrap long labels", value=cur_wrap, key="apear_label_wrap",
             help="Off by default (one line). One-line labels open in Illustrator as one text object "
                  "per label in PDF/SVG, which makes editing easier.",
         )
         fig_submitted = fig_form.form_submit_button("Update figure", type="primary")
-        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap) != (
-                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap):
+        if fig_submitted and (new_case, new_avoid, new_bg, new_font, new_wrap, new_amp) != (
+                cur_case, cur_avoid, cur_bg, cur_font, cur_wrap, cur_amp):
             res["label_case"] = new_case
+            res["label_amp"] = new_amp
             pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font),
                       label_wrap=new_wrap)
             with st.spinner("Updating figure..."):
@@ -1880,7 +1897,7 @@ def _apear_results_fragment():
         )
 
         def _disp(auto):
-            return overrides.get(auto, default_display_label(auto, cur_case))
+            return overrides.get(auto, default_display_label(auto, cur_case, cur_amp))
 
         def _check_txt(auto):
             miss = label_words_not_in_members(_disp(auto), members_by_auto.get(auto, []))
@@ -1912,7 +1929,7 @@ def _apear_results_fragment():
             if apply_clicked:
                 for a, d in zip(edited["Auto label"], edited["Display label"]):
                     d = "" if pd.isna(d) else str(d).strip()
-                    if d and d != default_display_label(a, cur_case):
+                    if d and d != default_display_label(a, cur_case, cur_amp):
                         new_over[a] = d
             res["label_overrides"] = new_over
             with st.spinner("Updating figure..."):
@@ -1987,7 +2004,8 @@ def _apear_results_fragment():
         st.subheader("📄 Supplementary export for publication")
         supp = build_supplementary_table(res["clusters_auto"], res["base_label_by_term"],
                                          res.get("label_overrides", {}), res["run_params"],
-                                         label_case=res.get("label_case", "original"))
+                                         label_case=res.get("label_case", "original"),
+                                         label_amp=bool(res.get("label_amp", False)))
         st.dataframe(supp, use_container_width=True, hide_index=True)
         s1, s2 = st.columns(2)
         s1.download_button(
@@ -2003,7 +2021,8 @@ def _apear_results_fragment():
                                n_word_flagged=int((~supp["All_words_in_members"]).sum())
                                if len(supp) else 0,
                                label_case=res.get("label_case", "original"),
-                               avoid_overlap=res["plot_kwargs"].get("avoid_overlap", False)),
+                               avoid_overlap=res["plot_kwargs"].get("avoid_overlap", False),
+                               label_amp=bool(res.get("label_amp", False))),
             "aPEAR_run_parameters.txt", "text/plain", on_click="ignore",
         )
 
