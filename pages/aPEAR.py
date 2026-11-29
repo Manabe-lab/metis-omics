@@ -669,6 +669,11 @@ def relabel_clusters_by_pagerank(nodes_df, edges_df, clusters_df):
     return label_map
 
 
+# Widget keys of the figure-editing section (reset when a new analysis is run)
+_EDIT_WIDGET_KEYS = ["apear_label_case", "apear_avoid_overlap", "apear_label_bg",
+                     "apear_label_font", "apear_label_editor"]
+
+
 def _render_fig_bytes(fig):
     """Render PNG/PDF/SVG bytes (None if kaleido is not installed)"""
     out = []
@@ -805,8 +810,8 @@ def apply_label_overrides(res, new_over, label_source):
         lambda x: lmap.get(str(x), x) if pd.notna(x) else x)
     new_fig = create_network_plot(n_auto, res["edges_df"], res["enrichment_df"],
                                   **res["plot_kwargs"])
-    png_b, pdf_b, svg_b = _render_fig_bytes(new_fig)
-    res.update(fig=new_fig, png_bytes=png_b, pdf_bytes=pdf_b, svg_bytes=svg_b,
+    # Images (PNG/PDF/SVG) are generated on download, not here
+    res.update(fig=new_fig, png_bytes=None, pdf_bytes=None, svg_bytes=None,
                nodes_df=n_auto, clusters_df=c_auto, label_overrides=new_over,
                label_source=label_source)
     return res
@@ -967,7 +972,8 @@ def _wrap_br(s, width):
     return "<br>".join(textwrap.wrap(str(s), width=width, break_on_hyphens=False)) or str(s)
 
 
-def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False, avoid_overlap=False, export_size=(1200, 900)):
+def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_ellipses, font_size, edge_width_scale=2.0, edge_uniform=False, node_scale=1.0, edge_opacity=0.2, hide_unclustered=False, label_unclustered=False, avoid_overlap=False, export_size=(1200, 900),
+                        label_bg=False):
     """Create an interactive network plot with plotly"""
     fig = go.Figure()
 
@@ -1024,21 +1030,26 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
     # Drawn before the nodes so edges sit behind them.
     # Referencing plot_df avoids "edges dangling into empty space" toward hidden nodes.
     if len(edges_df) > 0:
-        for _, edge in edges_df.iterrows():
-            from_node = plot_df[plot_df["Description"] == edge["from"]]
-            to_node = plot_df[plot_df["Description"] == edge["to"]]
-            if len(from_node) == 0 or len(to_node) == 0:
+        # look up coordinates in a dict (no full scan of plot_df per edge); first row wins for duplicate names (as before)
+        pos = {}
+        for d_, x_, y_ in zip(plot_df["Description"], plot_df["x"], plot_df["y"]):
+            pos.setdefault(d_, (x_, y_))
+        edge_color = f"rgba(150,150,150,{edge_opacity})"
+        edge_traces = []
+        for f_, t_, s_ in zip(edges_df["from"], edges_df["to"], edges_df["similarity"]):
+            if f_ not in pos or t_ not in pos:
                 continue
-            x0, y0 = from_node.iloc[0]["x"], from_node.iloc[0]["y"]
-            x1, y1 = to_node.iloc[0]["x"], to_node.iloc[0]["y"]
-            fig.add_trace(go.Scatter(
+            (x0, y0), (x1, y1) = pos[f_], pos[t_]
+            edge_traces.append(go.Scatter(
                 x=[x0, x1, None],
                 y=[y0, y1, None],
                 mode="lines",
-                line=dict(width=edge_width_scale if edge_uniform else max(0.3, edge["similarity"] * edge_width_scale), color=f"rgba(150,150,150,{edge_opacity})"),
+                line=dict(width=edge_width_scale if edge_uniform else max(0.3, s_ * edge_width_scale), color=edge_color),
                 hoverinfo="skip",
                 showlegend=False,
             ))
+        if edge_traces:
+            fig.add_traces(edge_traces)  # much faster than add_trace one by one (identical output)
 
     # Node size (area-proportional = sqrt scale, equivalent to ggplot2's scale_size)
     if "node_size" in plot_df.columns:
@@ -1128,15 +1139,25 @@ def create_network_plot(nodes_df, edges_df, enrichment_df, color_type, draw_elli
                     ))
             lab_x, lab_y = new_pos[:, 0], new_pos[:, 1]
 
-        fig.add_trace(go.Scatter(
-            x=lab_x,
-            y=lab_y,
-            mode="text",
-            text=label_texts,
-            textfont=dict(size=font_size, color="black"),
-            hoverinfo="skip",
-            showlegend=False,
-        ))
+        if label_bg:
+            # with white background: draw as annotations (background box and text exported as one object)
+            for tx, ty, tt in zip(lab_x, lab_y, label_texts):
+                fig.add_annotation(
+                    x=tx, y=ty, text=tt, showarrow=False,
+                    font=dict(size=font_size, color="black"),
+                    bgcolor="rgba(255,255,255,0.8)", borderpad=1,
+                    xanchor="center", yanchor="middle", align="center",
+                )
+        else:
+            fig.add_trace(go.Scatter(
+                x=lab_x,
+                y=lab_y,
+                mode="text",
+                text=label_texts,
+                textfont=dict(size=font_size, color="black"),
+                hoverinfo="skip",
+                showlegend=False,
+            ))
 
     # Draw labels for unclustered nodes
     if label_unclustered and not hide_unclustered and len(unclustered) > 0:
@@ -1473,7 +1494,7 @@ with st.form("apear_params"):
                 help="Edge width = similarity x this value")
         edge_opacity = st.slider("Edge Opacity", 0.0, 1.0, 0.2, 0.05,
             help="0 = fully transparent, 1 = opaque")
-        font_size = st.slider("Label Font Size", 6, 20, 11)
+        font_size = 11  # label font size is set in "🎨 Figure editing" on the results screen
 
     st.divider()
     run_button = st.form_submit_button("Run", type="primary")
@@ -1609,7 +1630,7 @@ Supported formats:
         hide_unclustered=hide_unclustered, label_unclustered=label_unclustered,
     )
     fig = create_network_plot(nodes_df, edges_df, enrichment_df, **plot_kwargs)
-    png_bytes, pdf_bytes, svg_bytes = _render_fig_bytes(fig)
+    png_bytes = pdf_bytes = svg_bytes = None  # images are generated on download
 
     try:
         apear_version = str(ro.r('as.character(packageVersion("aPEAR"))')[0])
@@ -1642,6 +1663,10 @@ Supported formats:
         "run_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
+    # reset the figure-editing widgets for a new analysis (do not carry over previous choices)
+    for _k in _EDIT_WIDGET_KEYS:
+        st.session_state.pop(_k, None)
+
     # Save results to session_state (avoids re-running on download)
     st.session_state["apear_results"] = {
         "fig": fig,
@@ -1661,105 +1686,92 @@ Supported formats:
         "label_overrides": {},
     }
 
-# ----- Display Results (from session_state) -----
-if "apear_results" in st.session_state:
+# ----- Results display (from session_state) -----
+# The whole results area is one st.fragment so figure edits rerun only this part
+# (no full-page rerun / scroll to top). Images are generated on download.
+def _kaleido_available():
+    try:
+        import kaleido  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+
+def _rerun_fragment():
+    """Rerun only the figure-editing fragment; fall back to a full rerun outside a fragment run"""
+    from streamlit.errors import StreamlitAPIException
+    try:
+        st.rerun(scope="fragment")
+    except StreamlitAPIException:
+        st.rerun()
+
+
+def _update_figure(res, label_source=None):
+    """Re-render the figure with the settings in res (labels, case, placement, font, background) and store it"""
+    st.session_state["apear_results"] = apply_label_overrides(
+        res, res.get("label_overrides", {}),
+        label_source or res.get("label_source") or "automatic")
+
+
+@st.fragment
+def _apear_results_fragment():
     res = st.session_state["apear_results"]
     fig = res["fig"]
     nodes_df = res["nodes_df"]
     clusters_df = res["clusters_df"]
     enrichment_df = res["enrichment_df"]
 
-    # Results summary
-    n_clustered = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")].shape[0]
-    n_clusters = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")]["Cluster"].nunique()
-    st.info(f"{n_clustered} of {len(enrichment_df)} pathways assigned to {n_clusters} clusters")
+    # Result summary
+    valid_c = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")]
+    st.info(f"{valid_c.shape[0]} of {len(enrichment_df)} pathways assigned to "
+            f"{valid_c['Cluster'].nunique()} clusters")
 
     st.plotly_chart(fig, use_container_width=True)
 
-    # Image download
-    dl_col1, dl_col2, dl_col3 = st.columns(3)
-    with dl_col1:
-        if res["png_bytes"]:
-            st.download_button(
-                "Download Network Plot (PNG)",
-                res["png_bytes"],
-                "aPEAR_network.png",
-                "image/png",
-            )
-        else:
-            st.caption("kaleido is required for PNG export: pip install kaleido")
-    with dl_col2:
-        if res["pdf_bytes"]:
-            st.download_button(
-                "Download Network Plot (PDF)",
-                res["pdf_bytes"],
-                "aPEAR_network.pdf",
-                "application/pdf",
-            )
-        else:
-            st.caption("kaleido is required for PDF export: pip install kaleido")
-    with dl_col3:
-        if res.get("svg_bytes"):
-            st.download_button(
-                "Download Network Plot (SVG)",
-                res["svg_bytes"],
-                "aPEAR_network.svg",
-                "image/svg+xml",
-            )
-        else:
-            st.caption("kaleido is required for SVG export: pip install kaleido")
-
+    # Image downloads (generated on click; a few seconds per format)
+    if _kaleido_available():
+        dl1, dl2, dl3 = st.columns(3)
+        dl1.download_button(
+            "Download Network Plot (PNG)",
+            lambda: fig.to_image(format="png", width=1200, height=900, scale=2),
+            "aPEAR_network.png", "image/png", on_click="ignore")
+        dl2.download_button(
+            "Download Network Plot (PDF)",
+            lambda: fig.to_image(format="pdf", width=1200, height=900),
+            "aPEAR_network.pdf", "application/pdf", on_click="ignore")
+        dl3.download_button(
+            "Download Network Plot (SVG)",
+            lambda: fig.to_image(format="svg", width=1200, height=900),
+            "aPEAR_network.svg", "image/svg+xml", on_click="ignore")
+    else:
+        st.caption("kaleido is required for PNG/PDF/SVG export: pip install kaleido")
     st.caption(
         "💡 **SVG is recommended when editing in Illustrator etc.** "
         "Each term label is exported as a single text element (grouped per term), "
         "so each label is one selectable, movable, and editable object with its font. "
-        "PDFs may be broken up into individual characters when opened in a viewer/Illustrator."
+        "PDFs may be broken up into individual characters when opened in a viewer/Illustrator. "
+        "Images are created when you press a button (takes a few seconds)."
     )
 
-    # Cluster list
-    st.subheader("Cluster List")
-    display_clusters = clusters_df[clusters_df["Cluster"].notna() & (clusters_df["Cluster"] != "NA")].copy()
-    display_clusters = display_clusters.sort_values("Cluster")
-    st.dataframe(display_clusters, use_container_width=True, hide_index=True)
-
-    # Download
-    col1, col2 = st.columns(2)
-    with col1:
-        csv_data = display_clusters.to_csv(index=False, sep="\t")
-        st.download_button(
-            "Download Cluster List (TSV)",
-            csv_data,
-            "aPEAR_clusters.tsv",
-            "text/tab-separated-values",
-        )
-    with col2:
-        full_data = nodes_df.merge(enrichment_df[["Description", "pathwayGenes", "pvalue"]], on="Description", how="left")
-        csv_full = full_data.to_csv(index=False, sep="\t")
-        st.download_button(
-            "Download All Node Info (TSV)",
-            csv_full,
-            "aPEAR_nodes.tsv",
-            "text/tab-separated-values",
-        )
-
-    # ----- Manual label editing (author curation) -----
     if "clusters_auto" in res:
-        st.subheader("✏️ Edit cluster labels")
-        st.caption(
-            "If automatic labels (pagerank / exemplar, etc.) are long, you can edit the displayed names. "
-            "Edits are recorded next to the automatic labels in the Supplementary Table (for reproducibility)."
-        )
+        # ===== 🎨 Figure editing =====
+        st.divider()
+        st.subheader("🎨 Figure editing (labels)")
+        st.caption("Changes here update only this section and the figure (the analysis is not re-run).")
         auto_c = res["clusters_auto"]
         valid_auto = auto_c[_valid_cluster_mask(auto_c, "Cluster")]
         sizes = valid_auto.groupby("Cluster").size().sort_values(ascending=False)
         overrides = res.get("label_overrides", {})
         members_by_auto = cluster_members_by_auto_label(auto_c)
+        pk = res["plot_kwargs"]
 
-        # Label case and placement (changing them re-renders the figure)
         cur_case = res.get("label_case", "original")
-        cur_avoid = bool(res["plot_kwargs"].get("avoid_overlap", False))
-        lc1, lc2 = st.columns(2)
-        new_case = lc1.radio(
+        cur_avoid = bool(pk.get("avoid_overlap", False))
+        cur_bg = bool(pk.get("label_bg", False))
+        cur_font = int(pk.get("font_size", 11))
+        e1, e2 = st.columns(2)
+        new_case = e1.radio(
             "Label case", ["original", "sentence"],
             index=0 if cur_case == "original" else 1, horizontal=True,
             format_func=lambda x: "As is (uppercase)" if x == "original"
@@ -1769,18 +1781,31 @@ if "apear_results" in st.session_state:
                  "Manually edited labels are not converted.",
             key="apear_label_case",
         )
-        new_avoid = lc2.checkbox(
+        new_font = e2.slider("Label Font Size", 6, 20, cur_font, key="apear_label_font")
+        e3, e4 = st.columns(2)
+        new_avoid = e3.checkbox(
             "Automatically avoid label overlaps", value=cur_avoid, key="apear_avoid_overlap",
             help="Estimates text widths at the export size (1200×900 px) and pushes overlapping labels apart "
                  "(no randomness). Labels moved far get a leader line to their cluster.",
         )
-        if new_case != cur_case or new_avoid != cur_avoid:
+        new_bg = e4.checkbox(
+            "White background behind labels", value=cur_bg, key="apear_label_bg",
+            help="Places a semi-transparent white box behind each label so it stays readable over nodes and edges.",
+        )
+        if (new_case, new_avoid, new_bg, new_font) != (cur_case, cur_avoid, cur_bg, cur_font):
             res["label_case"] = new_case
-            res["plot_kwargs"]["avoid_overlap"] = new_avoid
-            st.session_state["apear_results"] = apply_label_overrides(
-                res, overrides, res.get("label_source") or "automatic")
+            pk.update(avoid_overlap=new_avoid, label_bg=new_bg, font_size=int(new_font))
+            with st.spinner("Updating figure..."):
+                _update_figure(res)
             st.session_state.pop("apear_label_editor", None)
-            st.rerun()
+            _rerun_fragment()
+
+        # ----- Manual label editing (author curation) -----
+        st.markdown("**✏️ Edit cluster labels**")
+        st.caption(
+            "If automatic labels (pagerank / exemplar, etc.) are long, you can edit the displayed names. "
+            "Edits are recorded next to the automatic labels in the Supplementary Table (for reproducibility)."
+        )
 
         def _disp(auto):
             return overrides.get(auto, default_display_label(auto, cur_case))
@@ -1815,10 +1840,11 @@ if "apear_results" in st.session_state:
                     d = "" if pd.isna(d) else str(d).strip()
                     if d and d != default_display_label(a, cur_case):
                         new_over[a] = d
-            src = "manual edit" if new_over else "automatic"
-            st.session_state["apear_results"] = apply_label_overrides(res, new_over, src)
+            res["label_overrides"] = new_over
+            with st.spinner("Updating figure..."):
+                _update_figure(res, "manual edit" if new_over else "automatic")
             st.session_state.pop("apear_label_editor", None)
-            st.rerun()
+            _rerun_fragment()
 
         # ----- Label table import -----
         with st.expander("📥 Import label table (reproduce the figure with saved labels)"):
@@ -1859,12 +1885,31 @@ if "apear_results" in st.session_state:
                                      key="apear_apply_import"):
                             src = (f"imported table '{up.name}' (member-set match {n_mem}/{n_all}, "
                                    f"auto-label match {n_aut}, unmatched {n_un})")
-                            st.session_state["apear_results"] = apply_label_overrides(
-                                res, imp_over, src)
+                            res["label_overrides"] = imp_over
+                            with st.spinner("Updating figure..."):
+                                _update_figure(res, src)
                             st.session_state.pop("apear_label_editor", None)
-                            st.rerun()
+                            _rerun_fragment()
 
-        # ----- Supplementary export -----
+    # ===== Cluster list =====
+    st.divider()
+    st.subheader("Cluster List")
+    display_clusters = valid_c.copy().sort_values("Cluster")
+    st.dataframe(display_clusters, use_container_width=True, hide_index=True)
+    col1, col2 = st.columns(2)
+    col1.download_button(
+        "Download Cluster List (TSV)",
+        display_clusters.to_csv(index=False, sep="\t"),
+        "aPEAR_clusters.tsv", "text/tab-separated-values", on_click="ignore")
+    full_data = nodes_df.merge(enrichment_df[["Description", "pathwayGenes", "pvalue"]],
+                               on="Description", how="left")
+    col2.download_button(
+        "Download All Node Info (TSV)",
+        full_data.to_csv(index=False, sep="\t"),
+        "aPEAR_nodes.tsv", "text/tab-separated-values", on_click="ignore")
+
+    if "clusters_auto" in res:
+        # ===== Supplementary export =====
         st.subheader("📄 Supplementary export for publication")
         supp = build_supplementary_table(res["clusters_auto"], res["base_label_by_term"],
                                          res.get("label_overrides", {}), res["run_params"],
@@ -1874,7 +1919,7 @@ if "apear_results" in st.session_state:
         s1.download_button(
             "Supplementary Table (clusters × member terms × labels, TSV)",
             supp.to_csv(index=False, sep="\t"),
-            "aPEAR_supplementary_clusters.tsv", "text/tab-separated-values",
+            "aPEAR_supplementary_clusters.tsv", "text/tab-separated-values", on_click="ignore",
         )
         s2.download_button(
             "Run parameters (for Methods, TXT)",
@@ -1885,8 +1930,12 @@ if "apear_results" in st.session_state:
                                if len(supp) else 0,
                                label_case=res.get("label_case", "original"),
                                avoid_overlap=res["plot_kwargs"].get("avoid_overlap", False)),
-            "aPEAR_run_parameters.txt", "text/plain",
+            "aPEAR_run_parameters.txt", "text/plain", on_click="ignore",
         )
+
+
+if "apear_results" in st.session_state:
+    _apear_results_fragment()
 
 elif uploaded_file is None:
     st.info("Upload an enrichment result file, configure parameters, and click 'Run'.")
