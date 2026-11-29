@@ -255,6 +255,42 @@ def _clean_pathway_name(name):
     return name.strip()
 
 
+def _db_tag(raw_name):
+    """Return the source-DB tag of the original pathway name (e.g. 'GOBP', 'REACTOME', 'R-HSA-164843')"""
+    m = _DB_PREFIXES.match(raw_name)
+    if m:
+        return re.sub(r'[_ ]', '', m.group(1)).upper()
+    s = _ENRICHR_SUFFIXES.search(raw_name)
+    if s:
+        return s.group(0).strip(" -")
+    return None
+
+
+def _disambiguate_names(raw_names, clean_names):
+    """Disambiguate different terms whose names become identical after cleaning by appending the source DB.
+    e.g. 'GOBP DNA REPLICATION' and 'REACTOME DNA REPLICATION' -> 'DNA REPLICATION (GOBP)' / '(REACTOME)'.
+    If the tag still does not separate them, ' #2', ' #3' are appended. Returns: (new names, number renamed)"""
+    counts = pd.Series(clean_names).value_counts()
+    out = []
+    for raw, clean in zip(raw_names, clean_names):
+        if counts[clean] > 1:
+            tag = _db_tag(raw)
+            out.append(f"{clean} ({tag})" if tag else raw.strip())
+        else:
+            out.append(clean)
+    seen = {}
+    final = []
+    for name in out:
+        if name in seen:
+            seen[name] += 1
+            final.append(f"{name} #{seen[name]}")
+        else:
+            seen[name] = 1
+            final.append(name)
+    n_renamed = int(sum(counts[c] > 1 for c in clean_names))
+    return final, n_renamed
+
+
 def standardize_enrichment(df, fmt):
     """Convert to an aPEAR-compatible DataFrame based on the detected format"""
     # Build each column separately, then assemble the DataFrame (avoids index alignment issues)
@@ -265,6 +301,7 @@ def standardize_enrichment(df, fmt):
         raw_names = df.index.astype(str).values
     else:
         raw_names = df[fmt["description_col"]].astype(str).values
+    data["_raw_name"] = raw_names
     data["Description"] = np.array([_clean_pathway_name(n) for n in raw_names])
 
     # Gene column: aPEAR expects slash-separated genes
@@ -297,8 +334,17 @@ def standardize_enrichment(df, fmt):
 
     result = pd.DataFrame(data)
 
-    # Remove duplicate Descriptions
-    result = result.drop_duplicates(subset="Description").reset_index(drop=True)
+    # Remove only rows whose original name is identical (true duplicate input rows).
+    # Different terms that share a name after prefix removal (e.g. GOBP and REACTOME
+    # DNA REPLICATION) are kept and disambiguated by their source DB.
+    result = result.drop_duplicates(subset="_raw_name").reset_index(drop=True)
+    names, n_renamed = _disambiguate_names(result["_raw_name"].tolist(),
+                                           result["Description"].tolist())
+    result["Description"] = names
+    if n_renamed:
+        st.info(f"{n_renamed} terms shared a name after prefix removal and were disambiguated "
+                "by their source DB (e.g. DNA REPLICATION (GOBP) / (REACTOME)).")
+    result = result.drop(columns=["_raw_name"])
 
     # Remove NAs
     result = result.dropna(subset=["Description", "pathwayGenes"]).reset_index(drop=True)
