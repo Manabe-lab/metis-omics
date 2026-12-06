@@ -985,6 +985,7 @@ _ALL_PAGES = {
     "File operation 🗄": [
         st.Page("pages/data_file_browser.py", title="Data file browser"),
         st.Page("pages/download.py", title="Download public data for SCALA and cellxgene"),
+        st.Page("pages/notebook_viewer.py", title="Jupyter notebook viewer"),
     ],
     "Data Normalization/Manipulation 📝": [
         st.Page("pages/normalization.py", title="Count Data Normalization"),

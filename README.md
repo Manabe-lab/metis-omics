@@ -95,11 +95,12 @@ are a good starting point if you are not sure which tool you need.
 | Rhapsody FASTQ → scRNA (BD pipeline) | Analyze BD Rhapsody FASTQ with the official CWL pipeline (cwltool + docker) |
 | Bulk RNA-seq QC (STAR/featureCounts/fastp, gene-category, outlier) | Aggregates STAR/featureCounts/fastp QC logs and runs gene-category QC + PCA-Mahalanobis outlier detection |
 
-### File operation (2 apps)
+### File operation (3 apps)
 | Tool | Description |
 |------|-------------|
 | Data file browser | Tree-based folder browser for uploading, downloading, renaming and organizing analysis data files |
 | Download public data for SCALA and cellxgene | Download public datasets (e.g. GEO/ArrayExpress) for analysis in SCALA/cellxgene |
+| Jupyter notebook viewer | View a .ipynb with its saved outputs (plots, tables, plotly) without running it; table of contents, light/dark theme, HTML/script export |
 
 ### Data Normalization / Manipulation (9 apps)
 | Tool | Description |
