@@ -17,7 +17,8 @@ def add_significance_dots(ax, data_matrix, pval_matrix, max_log_p=5,
                          p_thresholds=[0.001, 0.01, 0.05],
                          dot_color='white', dot_alpha=1.0, max_dot_size_percent=100,
                          dot_edge_color='black', dot_edge_width=0.1,
-                         p_threshold_visualization=1.0, scale_method='log10'):
+                         p_threshold_visualization=1.0, scale_method='log10',
+                         legend_title='P-value', legend_prefix='p'):
     """
     Add P-value-scaled dots to each cell of a heatmap.
 
@@ -46,6 +47,8 @@ def add_significance_dots(ax, data_matrix, pval_matrix, max_log_p=5,
     p_threshold_visualization : float
         Maximum P-value threshold for dot display (default: 1.0)
         P-values larger than this are not drawn
+    legend_title, legend_prefix : str
+        Title of the size legend and prefix of its entries (e.g. 'FDR' / 'FDR' when passing FDR values)
     """
     from matplotlib.lines import Line2D
 
@@ -147,14 +150,14 @@ def add_significance_dots(ax, data_matrix, pval_matrix, max_log_p=5,
                    markeredgewidth=dot_edge_width,
                    alpha=dot_alpha,
                    markersize=legend_size,
-                   label=f'p={p}')
+                   label=f'{legend_prefix}={p}')
         )
 
     # Place the legend (outside the upper right of the figure)
     fig = ax.get_figure()
     p_legend = fig.legend(
         handles=legend_elements,
-        title="P-value",
+        title=legend_title,
         loc='upper left',
         bbox_to_anchor=(1.02, 1.0),
         fontsize=9,
@@ -327,7 +330,9 @@ def draw_bubble_plot(ax, data_matrix, pval_matrix,
                       yticklabels=None,
                       x_font_size=10,
                       y_font_size=10,
-                      cbar_label='value'):
+                      cbar_label='value',
+                      legend_title='P-value (size)',
+                      legend_prefix='p'):
     """Alternative to sns.heatmap: display each cell as a bubble (size=significance, color=value).
 
     Parameters
@@ -337,6 +342,8 @@ def draw_bubble_plot(ax, data_matrix, pval_matrix,
         Value matrix (index=row labels, columns=col labels)
     pval_matrix : pd.DataFrame
         P-value matrix (same shape and labels as data_matrix)
+    legend_title, legend_prefix : str
+        Title of the size legend and prefix of its entries (e.g. 'FDR (size)' / 'FDR' when passing FDR values)
     """
     import matplotlib.colors as mcolors
     import matplotlib.cm as cm
@@ -444,9 +451,9 @@ def draw_bubble_plot(ax, data_matrix, pval_matrix,
         legend_handles.append(
             Line2D([0], [0], marker='o', color='w',
                     markerfacecolor='gray', markeredgecolor='black',
-                    markersize=sz, label=f'p={lp}')
+                    markersize=sz, label=f'{legend_prefix}={lp}')
         )
-    fig.legend(handles=legend_handles, title='P-value (size)',
+    fig.legend(handles=legend_handles, title=legend_title,
                 loc='upper left', bbox_to_anchor=(1.02, 0.46),
                 fontsize=9, title_fontsize=10, frameon=True,
                 bbox_transform=fig.transFigure)

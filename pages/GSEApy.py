@@ -1246,19 +1246,42 @@ elif Analysis_mode == "Prerank":
                 rank_source = 'P values (DEA results)'
 
             if rank_source == 'P values (DEA results)':
+                # Detect stat/t columns. Restricted to conventional names, because a partial
+                # match on 't' would also pick up e.g. 'X24h_BMDM_LPA1' or 'ctrl_vs_LPA.log2FC':
+                #   - DE_count / Calc_DESeq2 output: `<comp>.stat`
+                #   - limma app output: `<comp>.t`
+                #   - direct DESeq2 results() / limma topTable: bare `stat` or `t`
+                #   - snake_case `<comp>_stat`
+                def _is_stat_col(c):
+                    cl = str(c).lower()
+                    return ((cl.endswith(('.stat', '_stat', '.t')) or cl in ('stat', 't'))
+                            and pd.api.types.is_numeric_dtype(df[c]))
+
+                def _is_signed(c):
+                    # LRT / F statistics are non-negative and carry no direction,
+                    # so they are not suitable for GSEA ranking
+                    return bool((df[c] < 0).any())
+
+                stat_candidates = [c for c in content if _is_stat_col(c)]
+                # Put signed (Wald / t) columns first so they become the selectbox default
+                stat_candidates.sort(key=lambda c: not _is_signed(c))
+                has_signed_stat = bool(stat_candidates) and _is_signed(stat_candidates[0])
                 rank_metric = st.radio(
                     "Ranking metric:",
                     ('sign(LFC) x -log10(P)', 'LFC x -log10(p)', "DESeq2 stat/limma t",
                      "Effect size only (LFC/coef)"),
-                    index = 0,
+                    # Default to stat/t; fall back when the file has no signed stat/t column
+                    index = 2 if has_signed_stat else 0,
                     help=(
                         "sign(LFC)x-log10(P): traditional signed significance (used in most papers)\n"
                         "LFC x -log10(p): same as above, weighted by effect size\n"
-                        "DESeq2 stat/limma t: use the t-statistic as-is\n"
+                        "DESeq2 stat/limma t: use the test statistic (Wald stat / t) as-is (default)\n"
                         "Effect size only: rank directly by LFC or coef (e.g. memento's de_coef).\n"
                         "  -> recommended when the P-value is unreliable (n=1 vs n=1, memento n<=1/group, etc.)"
                     ))
-                    # calculate stat value
+                if not has_signed_stat:
+                    st.caption("No signed stat / t column was found, so the default is "
+                               "sign(LFC) x -log10(P).")
                 # Copy index to Gene column
                 df['Gene'] = df.index
                 # Remove index name
@@ -1272,25 +1295,17 @@ elif Analysis_mode == "Prerank":
                 gene = [i for i in content if (i not in pvalue) and (i not in fc)]
 
                 if rank_metric == "DESeq2 stat/limma t":
-                    # Bug fix: the previous code used the partial match `('stat' in i) or ('t' in i)`,
-                    # which also picked up any column containing 't' in its name (e.g.
-                    # 'X24h_BMDM_LPA1', 'ctrl_vs_LPA.log2FC') as a candidate.
-                    # Restrict to the conventional column names for DESeq2 stat / edgeR LR / limma t:
-                    #   - DE_count / Calc_DESeq2 output: `<comp>.stat`
-                    #   - direct DESeq2 results() / limma topTable: bare `stat` or `t`
-                    #   - snake_case `<comp>_stat`
-                    # If nothing matches, fall back to offering all columns for manual selection.
-                    def _is_stat_col(c):
-                        cl = c.lower()
-                        return (cl.endswith('.stat') or cl.endswith('_stat')
-                                or cl in ('stat', 't'))
-                    statvalue = [i for i in content if _is_stat_col(i)]
+                    # Candidates were detected above. If none, offer all columns for manual selection.
+                    statvalue = stat_candidates
                     if not statvalue:
                         st.info("Auto-detection found no stat-like column "
-                                "(expected `<comp>.stat`, `stat`, or `t`). "
+                                "(expected `<comp>.stat`, `<comp>.t`, `stat`, or `t`). "
                                 "Showing all columns — pick manually.")
                         statvalue = content
                     stat_column = st.selectbox('Select stat column', statvalue)
+                    if stat_column in stat_candidates and not _is_signed(stat_column):
+                        st.warning(f"'{stat_column}' has no negative values (possibly an LRT / F statistic). "
+                                   "It carries no direction, so it is not suitable for ranking genes for up/down GSEA.")
                     if "Gene" in content:
                         Gene_column = "Gene"
                     elif "Symbol" in content:

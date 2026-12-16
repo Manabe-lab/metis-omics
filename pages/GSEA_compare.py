@@ -45,6 +45,10 @@ Main features:
     - Bubble plot: color = NES (diverging cmap, center=0), size = -log10(FDR).
     - Heatmap: color = NES. Significance display can be chosen from "dot size
       (FDR, bubble centered in cell) / asterisks (*/**/***) / none".
+    - Bubble display thresholds (max FDR / min |NES|): cells that do not pass get no
+      bubble (both in the bubble plot and for the heatmap dots). Independent of Term
+      filtering, so rows are kept. Defaults: FDR 0.05 / |NES| 0 (disabled); FDR 1
+      draws every cell.
     - Grid lines (cell borders) toggle, default OFF.
     - Drawing only happens when the "Draw plot" button inside the st.form is
       pressed (the result is kept in session_state so it doesn't disappear when a
@@ -531,6 +535,18 @@ with st.form("plot_form"):
     with fc[3]:
         bubble_max = st.number_input("Bubble max size %", value=80, min_value=10, max_value=150)
 
+    bc = st.columns(2)
+    with bc[0]:
+        bubble_fdr_thr = st.number_input(
+            "FDR threshold for drawing bubbles (1=draw all)", value=0.05, min_value=0.0, max_value=1.0,
+            step=0.01, format="%.3f",
+            help="Bubbles are drawn only for cells with FDR < threshold. This is a per-cell display setting, "
+                 "independent of the Term filter (the FDR threshold above). Also applies to the heatmap dots.")
+    with bc[1]:
+        bubble_nes_thr = st.number_input(
+            "|NES| threshold for drawing bubbles (0=disabled)", value=0.0, min_value=0.0, step=0.1, format="%.2f",
+            help="Bubbles are drawn only for cells with |NES| ≥ threshold. Cells must pass both this and the FDR threshold.")
+
     show_grid = st.checkbox("Show grid lines (cell borders)", value=False,
                             help="Cell-border lines for bubble plots / cell borders for heatmaps. Default OFF.")
     show_class_labels = st.checkbox(
@@ -591,6 +607,24 @@ if submitted:
     floor = max(min(nz) / 10.0, 1e-6) if len(nz) else 1e-4
     fdr_disp = fdr_disp.clip(lower=floor, upper=0.9999)
 
+    # Bubble display thresholds: cells that do not pass are set to NaN so drawing is
+    # skipped. The check uses the FDR before clipping. Formatted Term names may contain
+    # duplicates, so work by position (values) rather than by label.
+    has_bubble = np.isfinite(fdr_plot.values) & np.isfinite(nes_plot.values)
+    show_bubble = has_bubble.copy()
+    if bubble_fdr_thr < 1.0:
+        show_bubble &= fdr_plot.values < bubble_fdr_thr
+    if bubble_nes_thr > 0:
+        show_bubble &= np.abs(nes_plot.values) >= bubble_nes_thr
+    fdr_disp = fdr_disp.where(show_bubble)
+    bubble_note = None
+    uses_bubble = plot_type == "Bubble plot" or hm_overlay == "Dot size (FDR)"
+    if uses_bubble and (bubble_fdr_thr < 1.0 or bubble_nes_thr > 0):
+        conds = ([f"FDR < {bubble_fdr_thr:g}"] if bubble_fdr_thr < 1.0 else []) + \
+                ([f"|NES| ≥ {bubble_nes_thr:g}"] if bubble_nes_thr > 0 else [])
+        bubble_note = (f"Bubbles drawn where {' and '.join(conds)}: "
+                       f"{int(show_bubble.sum())} of {int(has_bubble.sum())} cells")
+
     fig, ax = plt.subplots(figsize=(fig_w, fig_h))
     if plot_type == "Bubble plot":
         draw_bubble_plot(
@@ -602,6 +636,7 @@ if submitted:
             show_grid=show_grid,
             x_font_size=x_font, y_font_size=y_font,
             cbar_label='NES',
+            legend_title='FDR (size)', legend_prefix='FDR',
         )
     else:
         sns.heatmap(nes_plot, cmap=cmap, center=0.0, vmin=vmin, vmax=vmax,
@@ -618,7 +653,8 @@ if submitted:
                                       p_threshold_visualization=1.0,
                                       max_dot_size_percent=bubble_max,
                                       dot_color='white', dot_edge_color='black',
-                                      dot_edge_width=0.3)
+                                      dot_edge_width=0.3,
+                                      legend_title='FDR', legend_prefix='FDR')
             elif hm_overlay == "Asterisks (*/**/***)":
                 add_significance_asterisks(ax, nes_plot, fdr_plot.fillna(1.0),
                                            style='tiered', thresholds=(0.05, 0.01, 0.001),
@@ -694,7 +730,8 @@ if submitted:
     kind = "bubble" if plot_type == "Bubble plot" else "heatmap"
     st.session_state["gsea_cmp"] = dict(
         fig=fig, png=png_buf.getvalue(), pdf=pdf_buf.getvalue(),
-        nes=nes_f.copy(), fdr=fdr_f.copy(), combined=combined, kind=kind)
+        nes=nes_f.copy(), fdr=fdr_f.copy(), combined=combined, kind=kind,
+        bubble_note=bubble_note)
 
 # Render the stored result (persists across reruns triggered by downloads)
 state = st.session_state.get("gsea_cmp")
@@ -702,6 +739,8 @@ if state is None:
     st.info("⬆ Set the drawing options and press '🎨 Draw plot' to render.")
 else:
     st.pyplot(state["fig"], bbox_inches='tight')
+    if state.get("bubble_note"):
+        st.caption(state["bubble_note"])
 
     st.markdown("### 4. Download")
     kind = state.get("kind", "plot")
