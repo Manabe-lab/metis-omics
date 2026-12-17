@@ -23,6 +23,7 @@ from helper_func import clear_old_files
 from helper_func import check_species_index
 from helper_func import (list_latent_prefixes, filter_columns_by_latent)
 from helper_func import calc_rank
+from helper_func import list_gene_set_files
 from term_format import (format_term_label, COLLECTION_PREFIXES, CAPS_MODES,
                          DEFAULT_STRIP_PREFIXES)
 import time
@@ -960,8 +961,7 @@ if Analysis_mode == "Over-representation":
                 st.stop()
 
         if db != "Your own GMT file":
-            files_file = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
-            files_file.sort()
+            files_file = list_gene_set_files(dir_path)
             key_index = 0
             if db == 'mSigDB':
                 key_index=len(files_file) - 1
@@ -1500,8 +1500,7 @@ elif Analysis_mode == "Prerank":
 
 
         if db != "Your own GMT file":
-            files_file = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
-            files_file.sort()
+            files_file = list_gene_set_files(dir_path)
             key_index = 0
             if db == 'mSigDB':
                 key_index=len(files_file) - 1
@@ -2340,8 +2339,7 @@ elif Analysis_mode == "Gene set score":
                 GO[i[0]] = i[2:]
 
     if db != "Your own GMT file":
-        files_file = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
-        files_file.sort()
+        files_file = list_gene_set_files(dir_path)
         key_index = 0
         if db == 'mSigDB':
             key_index=len(files_file) - 1

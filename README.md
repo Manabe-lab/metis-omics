@@ -30,10 +30,14 @@ streamlit run metis.py
 
 Large or license-restricted gene set databases are **not bundled** with this repository:
 
-- **MSigDB** — redistribution requires accepting the Broad Institute license, so each user must fetch it for themselves (the Gene set DB Manager page can download/update a local copy).
-- **Enrichr (human library)** — fetched on demand from the Enrichr API rather than shipped in the repo.
+- **MSigDB** — some collections carry additional license conditions.
+- **Enrichr libraries (human and mouse)** — the collection includes resources with their own restrictions, such as KEGG.
 
-If a gene set directory is absent, the relevant pages show a clear message rather than failing silently (e.g. GSEApy reports that its gene-set directory does not exist).
+Download both on the **Gene set DB Manager** page. It fetches the human libraries and builds the mouse versions by ortholog conversion. The first Enrichr download covers more than 200 libraries and takes a while.
+
+Data that are bundled remain under the licenses of their original providers. See [DATA_LICENSES.md](DATA_LICENSES.md).
+
+If a gene set directory is missing or empty, the relevant pages show a message that points to the Gene set DB Manager page.
 
 Data locations are configurable via environment variables (each falls back to a sensible default under your home directory if unset):
 
@@ -376,7 +380,9 @@ you change it; the defaults follow `~/anaconda3/envs/<name>_env/bin/python`.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+The source code is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+
+This license covers the code only. The data files under `db/` and `data/` remain under the terms of their original providers, some of which limit commercial use. See [DATA_LICENSES.md](DATA_LICENSES.md).
 
 ## Acknowledgments
 

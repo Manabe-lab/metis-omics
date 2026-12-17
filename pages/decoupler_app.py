@@ -11,6 +11,7 @@ from helper_func import clear_old_directories
 from helper_func import clear_old_files
 from helper_func import check_species_index
 from helper_func import calc_rank
+from helper_func import list_gene_set_files
 from term_format import format_term_label
 import time
 import shutil
@@ -1577,8 +1578,7 @@ if 'df' in locals()  or 'gene_list' in locals() or 'df_res' in locals(): # when 
             else:
                 dir_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "custum_gmt")
 
-        files_file = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
-        files_file.sort()
+        files_file = list_gene_set_files(dir_path)
 
         # Filter the multiselect candidates for Enrichr (Unweighted)/(Weighted)
         if path.startswith('Enrichr'):

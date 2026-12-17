@@ -9,3 +9,12 @@ pages_sections.toml
 *.py.bak*
 *.py.save
 *~
+
+# License-restricted / user-downloaded gene set databases (see DATA_LICENSES.md)
+db/mSigDB/
+db/mSigDB_mouse/
+db/enrichr_database/
+db/enrichr_database_mouse/
+db/enrichr_gmt/
+db/enrichr_gmt_mouse/
+db/OmniPath_cache/

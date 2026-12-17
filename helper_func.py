@@ -1533,3 +1533,23 @@ def server_save_file(default_name, key_prefix, write_fn,
 
 if __name__ == '__main__':
 	print("original functions")
+
+
+def list_gene_set_files(dir_path):
+    """Sorted file names in a gene set directory; show a message and stop if there are none.
+
+    License-restricted collections (MSigDB, Enrichr) are not bundled with the repository,
+    so the directory may be missing or empty until the user downloads them.
+    """
+    import os
+    import streamlit as st
+    files = []
+    if os.path.isdir(dir_path):
+        files = sorted(f for f in os.listdir(dir_path)
+                       if os.path.isfile(os.path.join(dir_path, f)))
+    if not files:
+        st.warning(f"No gene set files found in `db/{os.path.basename(dir_path)}`. "
+                   "MSigDB and Enrichr are not bundled with metis because of their license terms. "
+                   "Download them on the **Gene set DB Manager** page, or use 'Your own GMT file'.")
+        st.stop()
+    return files
