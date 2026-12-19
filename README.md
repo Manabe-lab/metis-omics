@@ -380,7 +380,7 @@ you change it; the defaults follow `~/anaconda3/envs/<name>_env/bin/python`.
 
 ## About the name and logo
 
-In Greek mythology, Metis is the Titaness of wisdom and good counsel, and the mother of Athena. The owl in the logo is the bird of Athena and a long-standing symbol of wisdom; the coloured tiles and dots beside it stand for the data it watches over, such as heatmaps and single cells.
+In Greek mythology, Metis is the Titaness of wisdom and good counsel, and the mother of Athena. The owl in the logo is a symbol of wisdom.
 
 ## License
 
