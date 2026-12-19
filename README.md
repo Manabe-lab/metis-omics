@@ -12,8 +12,8 @@ METIS is a comprehensive bioinformatics web application suite built with [Stream
 
 1. Clone this repository:
 ```bash
-git clone https://github.com/Manabe-lab/metis.git
-cd metis
+git clone https://github.com/Manabe-lab/metis-omics.git
+cd metis-omics
 ```
 
 2. Install required packages:
