@@ -378,6 +378,10 @@ environment, because of dependency conflicts: pyVIA, UniTVelo, noSpliceVelo, Reg
 CellOracle, TFvelo and scFEA. Each page shows the interpreter path it will use and lets
 you change it; the defaults follow `~/anaconda3/envs/<name>_env/bin/python`.
 
+## About the name and logo
+
+In Greek mythology, Metis is the Titaness of wisdom and good counsel, and the mother of Athena. The owl in the logo is the bird of Athena and a long-standing symbol of wisdom; the coloured tiles and dots beside it stand for the data it watches over, such as heatmaps and single cells.
+
 ## License
 
 The source code is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
