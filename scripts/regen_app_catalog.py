@@ -2,7 +2,7 @@
 
 Extracted from:
   - _ALL_PAGES: each page's path / title / category (section name + icon)
-  - home() docstring: the purpose extracted from each app's
+  - _HOME_MD (the description of each app in metis.py): the purpose extracted from each app's
     `__app_name:__ description` entry
 
 Richer fields (use_cases, methods, limitations, related) are written as
@@ -82,15 +82,14 @@ def parse_all_pages(metis_py_text: str) -> list[dict]:
     return entries
 
 
-# ── 2. Extract descriptions from the home() docstring ────────────────────
+# ── 2. Extract descriptions from _HOME_MD ────────────────────
 def parse_home_descriptions(metis_py_text: str) -> dict[str, str]:
-    """Extract entries line-by-line from the first triple-quoted
-    st.markdown(...) block inside `home()`, in the form
+    """Extract entries line-by-line from _HOME_MD = \"\"\"...\"\"\" in metis.py, in the form
     `- __app_name:__\n    description` or `- __app_name__` (no description).
 
     Returns: {app_name (lowercased): description (str, "" if none)}
     """
-    m = re.search(r'def home\(\):.*?st\.markdown\(\s*"""(.*?)"""', metis_py_text, re.DOTALL)
+    m = re.search(r'^_HOME_MD = """(.*?)"""', metis_py_text, re.DOTALL | re.MULTILINE)
     if not m:
         return {}
     md = textwrap.dedent(m.group(1))
@@ -127,7 +126,7 @@ def parse_home_descriptions(metis_py_text: str) -> dict[str, str]:
 
 # ── 3. Match titles to descriptions ───────────────────────────────────────
 def match_description(title: str, descs: dict[str, str]) -> str:
-    """Match a title (e.g. 'DESeq2 etc') against the home() descriptions
+    """Match a title (e.g. 'DESeq2 etc') against the _HOME_MD descriptions
     (lowercased keys)."""
     t = title.lower().strip()
     if t in descs:
@@ -211,8 +210,8 @@ def main() -> int:
             "n_with_description": matched,
             "n_missing_description": unmatched,
             "note": (
-                "purpose is auto-extracted from the metis.py home() "
-                "docstring. use_cases / methods / inputs / outputs / "
+                "purpose is auto-extracted from _HOME_MD in metis.py. "
+                "use_cases / methods / inputs / outputs / "
                 "limitations / related are placeholders meant to be filled "
                 "in by hand over time. "
                 "Regenerate with: python scripts/regen_app_catalog.py "

@@ -1,4 +1,4 @@
-"""Regenerate the home() markdown in metis.py so it exactly matches
+"""Regenerate _HOME_MD (the description of each app) in metis.py so it exactly matches
 _ALL_PAGES (the sidebar)."""
 import importlib.util
 import re
@@ -77,10 +77,10 @@ if missing:
     print("Pages with no description found:", missing)
     sys.exit(1)
 
-# --- Replace the home() st.markdown block in metis.py ---
-pat = re.compile(r'(def home\(\):.*?st\.markdown\(\s*\n?\s*""")(.*?)(""")', re.DOTALL)
+# --- Replace _HOME_MD in metis.py ---
+pat = re.compile(r'(^_HOME_MD = """)(.*?)(""")', re.DOTALL | re.MULTILINE)
 m = pat.search(text)
-assert m, "home() markdown block not found"
+assert m, "_HOME_MD not found"
 new_text = text[:m.start(2)] + new_md + text[m.end(2):]
 open(METIS, "w").write(new_text)
 n_pages = sum(1 for p in pages if p["path"] != "home")

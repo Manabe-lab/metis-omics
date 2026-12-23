@@ -57,7 +57,7 @@ with tab_pipeline:
         // === DEA path (raw counts fed directly to DESeq2 etc.) ===
         rawprep -> DE  [label="① 2+ group comparison — raw counts"];
         rawprep -> LRT [label="② time-course / ANOVA-like — raw counts"];
-        DE   [label="💬 DEG detection\nDESeq2 etc / edgeR / limma\n(size-factor normalization,\n shrinkage / GLM etc. done internally)", fillcolor="#fce4ec", style="rounded,filled,bold"];
+        DE   [label="💬 DEG detection\nDESeq2 etc\n(DESeq2 / edgeR / limma-voom)\n(size-factor normalization,\n shrinkage / GLM etc. done internally)", fillcolor="#fce4ec", style="rounded,filled,bold"];
         LRT  [label="🌀 Time-course / multi-factor\nDESeq2-LRT / impulseDE2 /\nMfuzz clustering", fillcolor="#f3e5f5"];
 
         // === QC / Visualization path (uses normalized data such as rlog / vst) ===
@@ -79,7 +79,7 @@ with tab_pipeline:
         rnk [label="DEG list / ranking", fillcolor="#fff", shape=note];
         DE  -> Path [label="pass DEGs directly\n(METIS GSEApy / decoupleR)"];
         rnk -> Path;
-        Path [label="🔀 Pathway analysis\nGSEApy / decoupleR / aPEAR /\nPADOG / Spectra / StringDB /\nNetwork Topology Analysis", fillcolor="#e8f5e9"];
+        Path [label="🔀 Pathway analysis\nGSEApy / GSEA comparison /\ndecoupleR / aPEAR /\nPADOG / Spectra / StringDB /\nNetwork Topology Analysis", fillcolor="#e8f5e9"];
 
         Path -> PathOut;
         Vis  -> VisOut;
@@ -88,7 +88,7 @@ with tab_pipeline:
 
         // === KS test (distribution comparison) ===
         rawprep -> KS [label="⑤ distribution comparison"];
-        KS [label="KS Test / AD Test\n(2-group distribution comparison)", fillcolor="#fce4ec"];
+        KS [label="Distribution comparison\n(KS / AD, 2-group distribution comparison)", fillcolor="#fce4ec"];
     }
     """
     st.graphviz_chart(_dot, use_container_width=True)
@@ -141,8 +141,11 @@ with tab_byquestion:
          "Batch removal by Combat-seq",
          ["pages/combat-seq.py"]),
         ("Which genes change between groups?",
-         "DESeq2 etc / edgeR / limma (+ DE method comparison to compare multiple tools)",
-         ["pages/6_Calc_DESeq2.py", "pages/edgeR.py", "pages/limma.py", "pages/DE_rpy2.py"]),
+         "DESeq2 etc (choose DESeq2 / edgeR / limma-voom on one page) + DE method comparison to run all three together",
+         ["pages/DE_count.py", "pages/DE_rpy2.py"]),
+        ("Compare groups on non-count data (proportions, continuous values, log-TPM, qPCR, etc.)",
+         "DE (proportion / non-count) (limma eBayes / Beta regression / GLM)",
+         ["pages/DE_proportion.py"]),
         ("Run a permutation test that includes batch",
          "Permutation test (Freedman-Lane)",
          ["pages/permutation_test.py"]),
@@ -150,23 +153,29 @@ with tab_byquestion:
          "DESeq2-LRT / impulseDE2 / Mfuzz clustering",
          ["pages/Calc_DESeq2_LRT.py", "pages/impulsede2-streamlit-app.py", "pages/rnaseq-mfuzz-streamlit-app.py"]),
         ("Compare DE results across methods (DESeq2 vs edgeR vs limma)",
-         "DEA result comparison",
+         "Compare DEA results (Venn / UpSet)",
          ["pages/CompareDE.py"]),
         ("I want to compare the full distributions of two groups",
-         "KS Test Distribution Analysis",
+         "Distribution comparison (KS / AD)",
          ["pages/KStest.py"]),
         ("Statistical analysis of ratio/proportion data",
-         "Compare ratios (logit-t / Beta regression / Beta-binomial / Propeller, etc.)",
+         "Ratio/composition comparison (logit-t / Beta regression / Beta-binomial / Propeller, etc.)",
          ["pages/analyze_freq.py"]),
         ("Bulk RNA-seq → estimate cell-type proportions (deconvolution)",
-         "Bulk Deconvolution (MCPcounter / EpiDISH / BisqueRNA)",
+         "Bulk deconvolution (MCPcounter / BisqueRNA / MuSiC / DWLS / BayesPrism / ImmuCellAI / BRETIGEA)",
          ["pages/bulk_deconvolution.py"]),
+        ("Compare immune-cell deconvolution across several methods at once",
+         "Immune deconvolution comparison (immunedeconv: quanTIseq / EPIC / MCPcounter / xCell / CIBERSORT / TIMER, etc.)",
+         ["pages/immunedeconv_compare.py"]),
         ("Which pathways / GO terms are changing?",
          "GSEApy / decoupleR / aPEAR / PADOG (can take DEG results directly)",
          ["pages/GSEApy.py", "pages/decoupler_app.py", "pages/aPEAR.py", "pages/PADOG.py"]),
         ("I want to build a separate ranking file (e.g. for external GSEA)",
-         "Make ranking file for GSEA",
+         "GSEA ranking file (.rnk)",
          ["pages/8_rnkgene.py"]),
+        ("Compare GSEA results from several conditions in one figure",
+         "GSEA comparison (bubble/heatmap)",
+         ["pages/GSEA_compare.py"]),
         ("Turn pathway enrichment results into a network",
          "aPEAR Enrichment Network",
          ["pages/aPEAR.py"]),
@@ -210,7 +219,7 @@ with tab_byquestion:
             for i, p in enumerate(paths):
                 with cols[i % 4]:
                     try:
-                        st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                        st.page_link(p, icon=":material/chevron_right:")
                     except Exception:
                         st.caption(f"`{p}`")
 
@@ -262,8 +271,8 @@ with tab_scenarios:
             "title": "🔧 D. DE method comparison / permutation test",
             "desc": "Confirm robustness of results, run safe tests that include batch",
             "steps": [
-                ("DEGs with multiple methods", "Run DESeq2 etc / edgeR / limma in parallel on the same data", ["pages/DE_count.py", "pages/edgeR.py", "pages/limma.py"]),
-                ("Compare DE results", "Check agreement/differences with DE method comparison (DEA result comparison)", ["pages/DE_rpy2.py", "pages/CompareDE.py"]),
+                ("DEGs with multiple methods", "Switch between DESeq2 / edgeR / limma-voom with Analysis Method in DESeq2 etc and analyze the same data", ["pages/DE_count.py"]),
+                ("Compare DE results", "Check agreement/differences with DE method comparison (runs the three methods together) / Compare DEA results", ["pages/DE_rpy2.py", "pages/CompareDE.py"]),
                 ("Permutation test", "Freedman-Lane test including batch (no parametric assumptions)", ["pages/permutation_test.py"]),
                 ("KS test", "For comparing entire distributions", ["pages/KStest.py"]),
             ],
@@ -283,7 +292,7 @@ with tab_scenarios:
                 with cols[2]:
                     for p in paths[:3]:
                         try:
-                            st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                            st.page_link(p, icon=":material/chevron_right:")
                         except Exception:
                             st.caption(f"`{p}`")
 
@@ -319,19 +328,19 @@ with tab_full:
             ("pages/microarray_gene_filter.py", "Microarray Gene Name Filter"),
         ],
         "Differential expression": [
-            ("pages/6_Calc_DESeq2.py", "DESeq2 etc"),
-            ("pages/Calc_DESeq2_LRT.py", "DESeq2-LRT etc"),
-            ("pages/edgeR.py", "edgeR"),
-            ("pages/limma.py", "limma"),
+            ("pages/DE_count.py", "DESeq2 etc (DESeq2 / edgeR / limma-voom)"),
             ("pages/DE_rpy2.py", "DE method comparison (DESeq2/edgeR/limma)"),
+            ("pages/CompareDE.py", "Compare DEA results (Venn / UpSet)"),
+            ("pages/Calc_DESeq2_LRT.py", "DESeq2-LRT etc"),
+            ("pages/DE_proportion.py", "DE (proportion / non-count)"),
             ("pages/permutation_test.py", "Permutation test"),
-            ("pages/8_rnkgene.py", "Make ranking file for GSEA"),
+            ("pages/8_rnkgene.py", "GSEA ranking file (.rnk)"),
             ("pages/impulsede2-streamlit-app.py", "impulseDE2"),
             ("pages/rnaseq-mfuzz-streamlit-app.py", "Mfuzz clustering"),
-            ("pages/CompareDE.py", "Compare DEA results (Venn / UpSet)"),
-            ("pages/analyze_freq.py", "Compare ratios"),
-            ("pages/KStest.py", "KS Test Distribution Analysis"),
-            ("pages/bulk_deconvolution.py", "Bulk Deconvolution (MCPcounter / EpiDISH / BisqueRNA)"),
+            ("pages/analyze_freq.py", "Ratio/composition comparison"),
+            ("pages/KStest.py", "Distribution comparison (KS / AD)"),
+            ("pages/bulk_deconvolution.py", "Bulk deconvolution (cell-type proportion)"),
+            ("pages/immunedeconv_compare.py", "Immune deconvolution comparison (immunedeconv)"),
         ],
         "Visualization": [
             ("pages/pca.py", "PCA"),
@@ -343,6 +352,7 @@ with tab_full:
         ],
         "Pathway analysis": [
             ("pages/GSEApy.py", "GSEApy"),
+            ("pages/GSEA_compare.py", "GSEA comparison (bubble/heatmap)"),
             ("pages/decoupler_app.py", "decoupleR"),
             ("pages/aPEAR.py", "aPEAR Enrichment Network"),
             ("pages/PADOG.py", "PADOG"),
@@ -373,7 +383,7 @@ with tab_full:
         with st.expander(f"**{cat}** ({len(items_use)})", expanded=bool(flt_lower)):
             for p, t in items_use:
                 try:
-                    st.page_link(p, label=t, icon="▸")
+                    st.page_link(p, label=t, icon=":material/chevron_right:")
                 except Exception:
                     st.caption(f"`{p}` — {t}")
 

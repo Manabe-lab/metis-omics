@@ -88,6 +88,15 @@ with tab_pipeline:
         bam -> tobias [label="ATAC TF footprint"];
         tobias [label="TOBIAS Footprinting", fillcolor="#e8f5e9"];
 
+        // ── Super-enhancer ──
+        peakfile -> rose [label="super-enhancer\n(H3K27ac / BRD4 etc.)"];
+        bam -> rose;
+        rose [label="Super-Enhancer (ROSE2)", fillcolor="#e8f5e9"];
+
+        // ── Genome browser ──
+        bam -> igv [label="visual check"];
+        igv [label="Genome Browser (IGV)\n(BAM / bigWig / BED)", fillcolor="#f3e5f5"];
+
         // ── Bed utility ──
         peakfile -> bed2fa [label="get sequence"];
         bed2fa [label="Bed to fasta", fillcolor="#e8f4ff"];
@@ -203,6 +212,12 @@ with tab_byquestion:
         ("cis-regulatory enrichment of peaks (GO / MSigDB)",
          "GREAT (rGREAT: BED → nearby genes → enrichment)",
          ["pages/great_enrichment.py"]),
+        ("View BAM / bigWig / peaks in a genome browser",
+         "Genome Browser (IGV) (shows BAM / bigWig / BED on the server directly)",
+         ["pages/genome_browser.py"]),
+        ("Identify super-enhancers (H3K27ac / BRD4 etc.)",
+         "Super-Enhancer (ROSE2) (peaks + BAM → ranked enhancer plot)",
+         ["pages/super_enhancer.py"]),
     ]
 
     for q, ans, paths in rows:
@@ -213,7 +228,7 @@ with tab_byquestion:
             for i, p in enumerate(paths):
                 with cols[i % 4]:
                     try:
-                        st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                        st.page_link(p, icon=":material/chevron_right:")
                     except Exception:
                         st.caption(f"`{p}`")
 
@@ -290,7 +305,7 @@ with tab_scenarios:
                 with cols[2]:
                     for p in paths[:3]:
                         try:
-                            st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                            st.page_link(p, icon=":material/chevron_right:")
                         except Exception:
                             st.caption(f"`{p}`")
 
@@ -348,6 +363,8 @@ with tab_full:
             ("pages/chromhmm.py", "ChromHMM Chromatin State"),
             ("pages/tobias-footprinting.py", "TOBIAS Footprinting"),
             ("pages/chromvar_analysis.py", "chromVAR (TF motif accessibility z-score)"),
+            ("pages/super_enhancer.py", "Super-Enhancer (ROSE2)"),
+            ("pages/genome_browser.py", "Genome Browser (IGV)"),
         ],
         "Cis-regulatory enrichment": [
             ("pages/great_enrichment.py", "GREAT (BED → GO / MSigDB)"),
@@ -368,7 +385,7 @@ with tab_full:
         with st.expander(f"**{cat}** ({len(items_use)})", expanded=bool(flt_lower)):
             for p, t in items_use:
                 try:
-                    st.page_link(p, label=t, icon="▸")
+                    st.page_link(p, label=t, icon=":material/chevron_right:")
                 except Exception:
                     st.caption(f"`{p}` — {t}")
 

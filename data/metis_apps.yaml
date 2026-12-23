@@ -1,13 +1,26 @@
 _meta:
   generated_from: metis.py
   generator: scripts/regen_app_catalog.py
-  n_apps: 153
-  n_with_description: 152
-  n_missing_description: 1
-  note: 'purpose is auto-extracted from the metis.py home() docstring. use_cases / methods / inputs / outputs / limitations
-    / related are placeholders meant to be filled in by hand over time. Regenerate with: python scripts/regen_app_catalog.py
-    (note: existing manual edits are NOT preserved across a regeneration, except for purpose)'
+  n_apps: 155
+  n_with_description: 155
+  n_missing_description: 0
+  note: 'purpose is auto-extracted from _HOME_MD in metis.py. use_cases / methods / inputs / outputs / limitations / related
+    are placeholders meant to be filled in by hand over time. Regenerate with: python scripts/regen_app_catalog.py (note:
+    existing manual edits are NOT preserved across a regeneration, except for purpose)'
 apps:
+- name: Getting Started
+  path: pages/getting_started.py
+  category: Home
+  tags:
+  - Home
+  purpose: 'A guide for first-time users. Walks through one analysis with screenshots: preparing a count table → DESeq2 etc
+    → Volcano plot → GSEApy. Also covers input file formats, downloading results, and where to look when something goes wrong'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
 - name: Bulk RNA-seq Workflow Guide
   path: pages/bulk_rnaseq_guide.py
   category: Home
@@ -138,6 +151,20 @@ apps:
   tags:
   - File operation
   purpose: Download files from GEO/ArrayExpress etc. that can be analyzed in SCALA/cellxgene
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: Jupyter notebook viewer
+  path: pages/notebook_viewer.py
+  category: File operation
+  tags:
+  - File operation
+  purpose: Display a Jupyter notebook (.ipynb) with its saved outputs, without running it (upload, or choose from a folder
+    on the server). Can be downloaded as HTML or as a script (.py/.r). In edit mode, cell text can be rewritten and cells
+    added, deleted or reordered, then saved as .ipynb (nothing is executed)
   use_cases: []
   methods: []
   inputs: ''
@@ -1193,8 +1220,8 @@ apps:
   category: RNA velocity
   tags:
   - RNA velocity
-  purpose: Counts spliced and unspliced reads from a BAM file and writes a loom file
-    for RNA velocity analysis
+  purpose: Create the loom for RNA velocity (spliced/unspliced counts) with velocyto run from Cell Ranger BAM files (CB/UB
+    tags required). Runs as a background job and continues after the browser is closed
   use_cases: []
   methods: []
   inputs: ''
