@@ -12,12 +12,24 @@ Running several methods in sequence accumulates their results in
 `st.session_state`; the "cross-method comparison" section at the bottom lets
 you compare shared cell types side by side (useful for checking sparse/dense
 and algorithm differences).
+
+The slow methods (DWLS / BayesPrism) do not run inside the page: they are
+submitted as jobs to a background worker (`bulk_deconv_worker.py`). A job lives
+in `temp/bulk_deconv_jobs/<job_id>/` and keeps running after the browser is
+closed; load its result from the job monitor when it is done.
 """
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -161,6 +173,227 @@ of the target tissue. metis offers 4 such methods:
 """)
 
 
+# ─── Background jobs (slow methods run in a worker) ─────
+_STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BDC_JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "bulk_deconv_jobs")
+BDC_WORKER = os.path.join(_STREAMLIT_DIR, "bulk_deconv_worker.py")
+# Methods that run in the worker (short name → required R package)
+_WORKER_METHODS = {"DWLS": "DWLS", "BayesPrism": "BayesPrism"}
+os.makedirs(BDC_JOBS_DIR, exist_ok=True)
+
+# Jobs are deleted automatically 14 days after their last update
+# (*_jobs folders are skipped by the daily temp cleanup, so this is the only GC)
+_bdc_gc_now = time.time()
+for _bdc_jn in os.listdir(BDC_JOBS_DIR):
+    _bdc_jp = os.path.join(BDC_JOBS_DIR, _bdc_jn)
+    try:
+        if os.path.isdir(_bdc_jp) and \
+                os.path.getmtime(_bdc_jp) < _bdc_gc_now - 14 * 86400:
+            shutil.rmtree(_bdc_jp, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _bdc_load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _bdc_update_status(job_dir, **kwargs):
+    status_path = os.path.join(job_dir, "status.json")
+    status = _bdc_load_json(status_path, {})
+    status.update(kwargs)
+    with open(status_path + ".tmp", "w") as f:
+        json.dump(status, f, indent=2, ensure_ascii=False)
+    os.rename(status_path + ".tmp", status_path)
+
+
+def _bdc_worker_alive(pid, job_dir):
+    """Is pid alive as the worker of this job? (zombies and reused PIDs count as dead)"""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            cmd = f.read().decode(errors="replace")
+        with open(f"/proc/{int(pid)}/stat") as f:
+            state = f.read().rsplit(")", 1)[1].split()[0]
+    except Exception:
+        return False
+    return state != "Z" and "bulk_deconv_worker.py" in cmd and job_dir in cmd
+
+
+def _bdc_worker_runtime(r_pkg):
+    """Return the (python, env) used to launch the worker, picking an R that has r_pkg.
+    If the page's own R has it, use that (env=None = inherit the environment).
+    Otherwise use the R of the conda env `shiny` (with that env's python).
+    (None, None) if the package is found in neither."""
+    try:
+        _here = bool(ro.r(f'nzchar(system.file(package="{r_pkg}"))')[0])
+    except Exception:
+        _here = False
+    if _here:
+        return sys.executable, None
+    _envdir = os.path.join(os.path.expanduser("~"), "anaconda3", "envs", "shiny")
+    _py = os.path.join(_envdir, "bin", "python3")
+    _rhome = os.path.join(_envdir, "lib", "R")
+    if os.path.isfile(_py) and os.path.isdir(os.path.join(_rhome, "library", r_pkg)):
+        _env = dict(os.environ)
+        _env["R_HOME"] = _rhome
+        _env["PATH"] = os.path.join(_envdir, "bin") + os.pathsep + _env.get("PATH", "")
+        return _py, _env
+    return None, None
+
+
+def _deconv_job_monitor():
+    """List of DWLS / BayesPrism background jobs; finished jobs can be loaded."""
+    jobs = []
+    for name in sorted(os.listdir(BDC_JOBS_DIR), reverse=True):
+        jd = os.path.join(BDC_JOBS_DIR, name)
+        if os.path.isdir(jd) and os.path.isfile(os.path.join(jd, "config.json")):
+            jobs.append((name, jd))
+    st.markdown("#### ⏳ Background jobs (DWLS / BayesPrism)")
+    if not jobs:
+        st.caption(
+            "DWLS / BayesPrism are slow, so they run as background jobs."
+            " There are no jobs yet."
+        )
+        return
+    st.caption(
+        "Jobs keep running after you close the browser. When one is done, open Details → \"📥 Load result\"."
+        " Jobs are **deleted automatically 14 days after their last update** (save the results as TSV / ZIP)."
+    )
+    _any_active = any(
+        _bdc_load_json(os.path.join(jd, "status.json"), {}).get("status")
+        in ("queued", "processing") for _, jd in jobs
+    )
+    _c_auto, _c_ref = st.columns([3, 1])
+    with _c_auto:
+        # On by default while a job is active (also switched on at submission)
+        if "bdc_auto_refresh" not in st.session_state:
+            st.session_state["bdc_auto_refresh"] = _any_active
+        _auto = st.checkbox("Auto-refresh (10 sec)", key="bdc_auto_refresh")
+    with _c_ref:
+        if st.button("Refresh", key="bdc_refresh", width='stretch'):
+            st.rerun()
+
+    @st.fragment(run_every=10 if _auto else None)
+    def _frag():
+        _colors = {"queued": "gray", "processing": "orange", "done": "green",
+                   "error": "red", "cancelled": "gray"}
+        for name, jd in jobs:
+            if not os.path.isdir(jd):
+                continue
+            s = _bdc_load_json(os.path.join(jd, "status.json"),
+                               {"status": "unknown", "step": "", "progress_pct": 0})
+            c = _bdc_load_json(os.path.join(jd, "config.json"), {})
+            status_str = s.get("status", "unknown")
+            _active = status_str in ("queued", "processing")
+            if _active:
+                _pid = s.get("pid")
+                _dead = (not _bdc_worker_alive(_pid, jd)) if _pid else \
+                    (time.time() - os.path.getmtime(os.path.join(jd, "config.json")) > 120)
+                # The job may have finished in the meantime, so read the status again
+                if _dead:
+                    s = _bdc_load_json(os.path.join(jd, "status.json"), s)
+                    status_str = s.get("status", "unknown")
+                    _active = status_str in ("queued", "processing")
+                    if _active:
+                        status_str, _active = "error", False
+                        s["error"] = ("The worker process was not found "
+                                      "(it may have been interrupted by a server restart or lack of memory)."
+                                      " Check the log.")
+            col_id, col_st, col_info = st.columns([3, 2, 5])
+            with col_id:
+                st.markdown(f"**{name}**")
+            with col_st:
+                st.markdown(f":{_colors.get(status_str, 'gray')}[{status_str.upper()}]")
+            with col_info:
+                st.markdown(f"{c.get('method', '?')} / ref: {c.get('ref_name', '?')} / "
+                            f"bulk: {c.get('bulk_name', '?')} "
+                            f"({c.get('n_samples', '?')} samples)")
+            st.progress(min(s.get("progress_pct", 0), 100) / 100,
+                        text=s.get("step", ""))
+            with st.expander("Details", expanded=(status_str == "done" and
+                                                   st.session_state.get("bdc_last_job") == name)):
+                st.markdown(f"**Created:** {c.get('created_at', '?')}  \n"
+                            f"**Started:** {s.get('started_at') or '-'}  \n"
+                            f"**Finished:** {s.get('finished_at') or '-'}")
+                if c.get("params_text"):
+                    st.code("\n".join(c["params_text"]), language="text")
+                if s.get("diagnostics"):
+                    st.markdown(f"**{c.get('method', '')} diagnostics**:\n{s['diagnostics']}")
+                if s.get("error"):
+                    st.error(s["error"])
+                _res_path = os.path.join(jd, "result.tsv")
+                if status_str == "done" and os.path.isfile(_res_path):
+                    b1, b2 = st.columns(2)
+                    with b1:
+                        if st.button("📥 Load result (plots, z-score, cross-method comparison)",
+                                     key=f"bdc_load_{name}", type="primary",
+                                     width='stretch'):
+                            _res = pd.read_csv(_res_path, sep="\t", index_col=0,
+                                               na_filter=False)
+                            _res.index = _res.index.astype(str)
+                            _res.index.name = "cell_type"
+                            st.session_state["deconv_result"] = {
+                                "res_df": _res,
+                                "score_label": s.get("score_label", c.get("method", "")),
+                                "method": c.get("method_label", c.get("method", "")),
+                                "music_allgene": None,
+                                "music_r2": None,
+                                "params_text": c.get("params_text"),
+                            }
+                            st.session_state.setdefault("deconv_runs", {})[c.get("method", name)] = {
+                                "res_df": _res,
+                                "score_label": s.get("score_label", ""),
+                            }
+                            st.rerun(scope="app")
+                    with b2:
+                        with open(_res_path, "rb") as f:
+                            st.download_button(
+                                "📋 Results TSV", data=f.read(),
+                                file_name=f"deconv_{str(c.get('method', 'result')).lower()}_{name}.tsv",
+                                mime="text/tab-separated-values",
+                                key=f"bdc_dl_{name}", width='stretch',
+                                on_click="ignore",
+                            )
+                _log_path = os.path.join(jd, "nohup.out")
+                if os.path.exists(_log_path) and \
+                        st.checkbox("Show log (R output, last 60 lines)", key=f"bdc_log_{name}"):
+                    with open(_log_path, errors="replace") as f:
+                        st.code("".join(f.readlines()[-60:]) or "(empty)", language="text")
+                if _active:
+                    if st.button("⏹ Cancel this job", key=f"bdc_cancel_{name}"):
+                        _pid = s.get("pid")
+                        if _pid and _bdc_worker_alive(_pid, jd):
+                            try:
+                                os.killpg(int(_pid), signal.SIGTERM)
+                            except OSError:
+                                pass
+                        _bdc_update_status(jd, status="cancelled", step="Cancelled",
+                                           finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+                        st.rerun(scope="app")
+                else:
+                    if st.button("🗑 Delete this job", key=f"bdc_del_{name}"):
+                        st.session_state[f"bdc_del_confirm_{name}"] = True
+                    if st.session_state.get(f"bdc_del_confirm_{name}"):
+                        st.warning("This permanently deletes the job's result and log. It cannot be undone.")
+                        dc1, dc2 = st.columns(2)
+                        with dc1:
+                            if st.button("⚠️ Delete permanently", key=f"bdc_del2_{name}",
+                                         type="primary"):
+                                shutil.rmtree(jd, ignore_errors=True)
+                                st.session_state.pop(f"bdc_del_confirm_{name}", None)
+                                st.rerun(scope="app")
+                        with dc2:
+                            if st.button("Keep", key=f"bdc_del3_{name}"):
+                                st.session_state.pop(f"bdc_del_confirm_{name}", None)
+                                st.rerun(scope="app")
+
+    _frag()
+
+
 # ─── Input ─────────────────────────────────────────────────────
 st.markdown("### 1. Input expression matrix")
 expr_file = st.file_uploader(
@@ -176,6 +409,14 @@ expr_file = st.file_uploader(
 
 if expr_file is None:
     st.info("Please upload an expression matrix.")
+    st.markdown("---")
+    _deconv_job_monitor()
+    if "deconv_result" in st.session_state:
+        st.info(
+            "A job result is loaded. Upload the expression matrix above to see the plots, "
+            "z-score and cross-method comparison (for the table alone, use "
+            "\"📋 Results TSV\" in the job)."
+        )
     st.stop()
 
 # Parse + cleanup, cached once (including numeric conversion and dropna, to avoid recomputation)
@@ -705,8 +946,9 @@ elif method.startswith("DWLS"):
             help="FDR threshold for markers. Default 0.01 (official).",
         )
     st.info(
-        "⏳ DWLS runs MAST DE for each cell type, so building signatures for a large "
-        "reference (tens of thousands of cells) can take several minutes."
+        "⏳ DWLS runs MAST DE for each cell type, which takes time (over ten minutes even "
+        "for a few hundred cells × 10 cell types, and much longer for tens of thousands of cells)."
+        " It **runs as a background job**, so it keeps going after you close the browser."
         " For huge atlases, subsampling the reference per cell type "
         "(e.g. 200–500 cells each) gives fast results with sufficient accuracy."
     )
@@ -748,7 +990,8 @@ elif method.startswith("BayesPrism"):
         help=f"CPU count on this environment = {_cpu}. Higher is faster but competes with other processes.",
     )
     st.info(
-        "⏳ BayesPrism is **slow**. It's recommended to first subsample the reference per "
+        "⏳ BayesPrism is **slow**. It **runs as a background job**, so it keeps going after "
+        "you close the browser. It's recommended to first subsample the reference per "
         "cell type (200–500 cells each) and try a small number of samples."
     )
 
@@ -928,9 +1171,99 @@ if do_zscore:
 
 
 # ─── Run ─────────────────────────────────────────────────────
-run_clicked = st.button("🚀 Run deconvolution", width='stretch')
+run_clicked = st.button(
+    "🚀 Run deconvolution (background job)" if _method_short in _WORKER_METHODS
+    else "🚀 Run deconvolution",
+    width='stretch',
+)
 
-if run_clicked:
+if run_clicked and _method_short in _WORKER_METHODS:
+    # Slow methods are submitted to the worker as a job (nothing is computed in the page)
+    if _method_short == "DWLS":
+        _job_ref, _job_layer, _job_ct = dwls_ref_file, dwls_layer, dwls_celltype_col
+    else:
+        _job_ref, _job_layer, _job_ct = bp_ref_file, bp_layer, bp_celltype_col
+    _worker_py, _worker_env = _bdc_worker_runtime(_WORKER_METHODS[_method_short])
+    if _job_ref is None or _job_ct is None:
+        st.error(f"{_method_short}: an scRNA-seq reference h5ad plus a cell_type column selection are required")
+    elif not os.path.isfile(BDC_WORKER):
+        st.error(f"Worker script not found: {BDC_WORKER}")
+    elif _worker_py is None:
+        st.error(
+            f"R package `{_WORKER_METHODS[_method_short]}` was not found "
+            "(installed neither in the page's R nor in the R of the conda env `shiny`)."
+        )
+    else:
+        with st.spinner("Preparing the job (writing the inputs)..."):
+            _job_id = f"{time.strftime('%Y%m%d_%H%M%S')}_{_method_short}_{uuid.uuid4().hex[:4]}"
+            _job_dir = os.path.join(BDC_JOBS_DIR, _job_id)
+            os.makedirs(_job_dir)
+            _job_bulk = os.path.join(_job_dir, "bulk_expr.tsv")
+            expr_df.to_csv(_job_bulk, sep="\t")
+            if isinstance(_job_ref, ServerUploadedFile):
+                # A file on the server is read in place, not copied
+                _job_h5ad, _job_h5ad_copy = _job_ref.path, False
+            else:
+                _job_h5ad, _job_h5ad_copy = os.path.join(_job_dir, "reference.h5ad"), True
+                with open(_job_h5ad, "wb") as f:
+                    f.write(_job_ref.getvalue())
+            _job_cfg = {
+                "method": _method_short,
+                "method_label": method,
+                "bulk_expr": _job_bulk,
+                "h5ad": _job_h5ad,
+                "h5ad_is_copy": _job_h5ad_copy,
+                "layer": _job_layer,
+                "celltype_col": _job_ct,
+                "ref_name": _job_ref.name,
+                "bulk_name": expr_file.name,
+                "n_genes": int(expr_df.shape[0]),
+                "n_samples": int(expr_df.shape[1]),
+                "job_id": _job_id,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            _job_params = [
+                f"method: {method}",
+                f"job id: {_job_id}",
+                f"gene_id_type: {gene_id_type}",
+                f"bulk matrix: {expr_file.name}",
+                f"{_method_short} scRNA reference: {_job_ref.name}",
+                f"scRNA layer: {_job_layer}",
+                f"cell type column: {_job_ct}",
+            ]
+            if _method_short == "DWLS":
+                _job_cfg.update(diff_cutoff=float(dwls_diff_cutoff),
+                                pval_cutoff=float(dwls_pval_cutoff))
+                _job_params += [f"DWLS diff.cutoff: {float(dwls_diff_cutoff)}",
+                                f"DWLS pval.cutoff: {float(dwls_pval_cutoff)}"]
+            else:
+                _job_malignant = "" if bp_key.startswith("(none") else str(bp_key)
+                _job_cfg.update(key=_job_malignant, ncores=int(bp_ncores))
+                _job_params += [f"BayesPrism malignant key: {bp_key}",
+                                f"BayesPrism n.cores: {int(bp_ncores)}"]
+            _job_params += [f"n genes: {expr_df.shape[0]}",
+                            f"n samples: {expr_df.shape[1]}"]
+            _job_cfg["params_text"] = _job_params
+            with open(os.path.join(_job_dir, "config.json"), "w") as f:
+                json.dump(_job_cfg, f, indent=2, ensure_ascii=False)
+            with open(os.path.join(_job_dir, "status.json"), "w") as f:
+                json.dump({"status": "queued", "step": "Waiting to start",
+                           "progress_pct": 0, "started_at": None,
+                           "finished_at": None, "error": None}, f, indent=2)
+            _job_log = open(os.path.join(_job_dir, "nohup.out"), "w")
+            subprocess.Popen([_worker_py, BDC_WORKER, _job_dir],
+                             stdout=_job_log, stderr=subprocess.STDOUT,
+                             start_new_session=True, env=_worker_env,
+                             cwd=_STREAMLIT_DIR)
+        st.session_state["bdc_auto_refresh"] = True
+        st.session_state["bdc_last_job"] = _job_id
+        st.success(
+            f"✅ {_method_short} job submitted (ID: {_job_id})."
+            " When it is done, press \"📥 Load result\" under Background jobs below."
+            " The job keeps running after you close the browser."
+        )
+
+elif run_clicked:
 
     # log2(x+1) transform (based on UI selection / method recommendation)
     expr_for_run = expr_df.copy()
@@ -1230,118 +1563,6 @@ if run_clicked:
                     st.markdown("##### Est.prop.allgene (non-weighted simple NNLS, for comparison)")
                     st.dataframe(res_allgene, width='stretch')
 
-            elif method.startswith("DWLS"):
-                if dwls_ref_file is None or dwls_celltype_col is None:
-                    st.error("DWLS: an scRNA-seq reference h5ad plus a cell_type column selection are required")
-                    st.stop()
-                ad, _ = _load_h5ad_cached(dwls_ref_file.getvalue(), dwls_ref_file.name)
-                sc_expr, sc_labels = _build_sc_from_h5ad(ad, dwls_layer, dwls_celltype_col)
-                # Diagnostics
-                _sc_max = float(sc_expr.values.max())
-                _common_g = set(sc_expr.index) & set(expr_for_run.index)
-                _ct_counts = pd.Series(sc_labels).value_counts()
-                st.info(
-                    f"**DWLS diagnostics**:\n"
-                    f"- scRNA scale: max={_sc_max:.2f} → "
-                    f"{'log scale (needs raw counts)' if _sc_max < 30 else 'linear/counts'}\n"
-                    f"- shared genes: {len(_common_g):,} / scRNA {len(sc_expr.index):,} / bulk {len(expr_for_run.index):,}\n"
-                    f"- cell types: {len(_ct_counts)} (cells min/median/max = "
-                    f"{_ct_counts.min()}/{int(_ct_counts.median())}/{_ct_counts.max()})"
-                )
-                if len(_common_g) < 200:
-                    st.warning(f"⚠️ Only {len(_common_g)} genes are shared. Check the gene ID type / species.")
-                tmp_sc_expr = f"/tmp/_dwls_scexpr_{os.getpid()}.tsv"
-                tmp_labels = f"/tmp/_dwls_labels_{os.getpid()}.tsv"
-                sc_expr.to_csv(tmp_sc_expr, sep="\t")
-                pd.Series(sc_labels, name="cellType").to_csv(tmp_labels, sep="\t", index=False)
-                _dwls_sig_dir = f"/tmp/_dwls_sig_{os.getpid()}"
-                ro.r.assign("sc_expr_file", tmp_sc_expr)
-                ro.r.assign("labels_file", tmp_labels)
-                ro.r.assign("dwls_sig_dir", _dwls_sig_dir)
-                ro.r.assign("dwls_diff_cutoff", float(dwls_diff_cutoff))
-                ro.r.assign("dwls_pval_cutoff", float(dwls_pval_cutoff))
-                ro.r('''
-                suppressMessages({ library(DWLS) })
-                dir.create(dwls_sig_dir, showWarnings=FALSE, recursive=TRUE)
-                sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
-                cell_ids <- read.table(labels_file, sep="\t", header=TRUE, stringsAsFactors=FALSE)$cellType
-                # cell-type signature via MAST DE — using the MAST builder, independent of Seurat v5
-                Sig <- buildSignatureMatrixMAST(scdata=sc_expr_mat, id=cell_ids,
-                                                path=dwls_sig_dir,
-                                                diff.cutoff=dwls_diff_cutoff,
-                                                pval.cutoff=dwls_pval_cutoff)
-                # solve each bulk sample with dampened WLS
-                samples <- colnames(expr_mat)
-                prop_list <- lapply(samples, function(s){
-                    tr <- trimData(Sig, expr_mat[, s])
-                    solveDampenedWLS(tr$sig, tr$bulk)
-                })
-                # align cell-type names across samples
-                all_ct <- colnames(Sig)
-                res_mat <- sapply(prop_list, function(p){ p[all_ct] })
-                rownames(res_mat) <- all_ct
-                colnames(res_mat) <- samples
-                res_mat[is.na(res_mat)] <- 0
-                ''')
-                with localconverter(ro.default_converter + pandas2ri.converter):
-                    res_df = ro.conversion.rpy2py(ro.r("as.data.frame(res_mat)"))
-                res_df.index.name = "cell_type"
-                score_label = "DWLS proportion (dampened WLS, sum to 1)"
-
-            elif method.startswith("BayesPrism"):
-                if bp_ref_file is None or bp_celltype_col is None:
-                    st.error("BayesPrism: an scRNA-seq reference h5ad plus a cell_type column selection are required")
-                    st.stop()
-                ad, _ = _load_h5ad_cached(bp_ref_file.getvalue(), bp_ref_file.name)
-                sc_expr, sc_labels = _build_sc_from_h5ad(ad, bp_layer, bp_celltype_col)
-                _sc_max = float(sc_expr.values.max())
-                _common_g = set(sc_expr.index) & set(expr_for_run.index)
-                _ct_counts = pd.Series(sc_labels).value_counts()
-                _malignant = None if bp_key.startswith("(none") else bp_key
-                st.info(
-                    f"**BayesPrism diagnostics**:\n"
-                    f"- scRNA scale: max={_sc_max:.2f} → "
-                    f"{'log scale (needs raw counts)' if _sc_max < 30 else 'linear/counts'}\n"
-                    f"- shared genes: {len(_common_g):,} / scRNA {len(sc_expr.index):,} / bulk {len(expr_for_run.index):,}\n"
-                    f"- cell types: {len(_ct_counts)}, malignant = {_malignant or '(none)'}\n"
-                    f"- ⏳ Running Gibbs sampling (n.cores={bp_ncores})… this may take a few minutes or more"
-                )
-                if len(_common_g) < 200:
-                    st.warning(f"⚠️ Only {len(_common_g)} genes are shared. Check the gene ID type / species.")
-                # BayesPrism expects cells×genes (ref) / samples×genes (mixture)
-                tmp_sc_expr = f"/tmp/_bp_scexpr_{os.getpid()}.tsv"    # saved as genes × cells → transposed in R
-                tmp_labels = f"/tmp/_bp_labels_{os.getpid()}.tsv"
-                sc_expr.to_csv(tmp_sc_expr, sep="\t")
-                pd.Series(sc_labels, name="cellType").to_csv(tmp_labels, sep="\t", index=False)
-                ro.r.assign("sc_expr_file", tmp_sc_expr)
-                ro.r.assign("labels_file", tmp_labels)
-                ro.r.assign("bp_ncores", int(bp_ncores))
-                ro.r.assign("bp_key", "" if _malignant is None else str(_malignant))
-                ro.r('''
-                suppressMessages({ library(BayesPrism) })
-                sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
-                cell_ids <- read.table(labels_file, sep="\t", header=TRUE, stringsAsFactors=FALSE)$cellType
-                ref_cg  <- t(sc_expr_mat)          # cells × genes
-                mix_sg  <- t(expr_mat)             # samples × genes
-                key_arg <- if (nchar(bp_key) > 0 && bp_key %in% unique(cell_ids)) bp_key else NULL
-                prism <- new.prism(
-                    reference = ref_cg, mixture = mix_sg,
-                    input.type = "count.matrix",
-                    cell.type.labels = cell_ids,
-                    cell.state.labels = cell_ids,
-                    key = key_arg
-                )
-                bp_res <- run.prism(prism = prism, n.cores = bp_ncores)
-                theta <- get.fraction(bp = bp_res, which.theta = "final", state.or.type = "type")
-                res_mat <- t(theta)                # cell_type × sample
-                ''')
-                with localconverter(ro.default_converter + pandas2ri.converter):
-                    res_df = ro.conversion.rpy2py(ro.r("as.data.frame(res_mat)"))
-                res_df.index.name = "cell_type"
-                score_label = (
-                    "BayesPrism proportion (Bayesian, sum to 1"
-                    + (f"; malignant={_malignant}" if _malignant else "") + ")"
-                )
         except Exception as e:
             st.error(f"Execution error: {type(e).__name__}: {e}")
             import traceback
@@ -1363,6 +1584,10 @@ if run_clicked:
     # Accumulate for cross-method comparison (keyed by method name — re-running the same method updates it with the latest result)
     _runs = st.session_state.setdefault("deconv_runs", {})
     _runs[_method_short] = {"res_df": res_df, "score_label": score_label}
+
+# Background jobs (DWLS / BayesPrism): list and result loading
+st.markdown("---")
+_deconv_job_monitor()
 
 # Restore the completed run's results (handles both the first Run and reruns triggered by download)
 if "deconv_result" not in st.session_state:
@@ -1476,6 +1701,13 @@ params = "\n".join([
     f"n cell types output: {res_df.shape[0]}",
     f"z-score output: {zscore_mode if do_zscore else 'no'}",
 ])
+# A result loaded from a background job reports the settings recorded at submission
+# (the current selections on screen may differ from them)
+if _R.get("params_text"):
+    params = "\n".join(list(_R["params_text"]) + [
+        f"n cell types output: {res_df.shape[0]}",
+        f"z-score output: {zscore_mode if do_zscore else 'no'}",
+    ])
 
 col_dl1, col_dl2, col_dl3 = st.columns(3)
 with col_dl1:
