@@ -175,8 +175,8 @@ st.markdown("""
 @st.cache_data(show_spinner=False)
 def _load_metis_catalog() -> str:
     """Load data/metis_apps.yaml and format it as compact text for the LLM.
-    If it is missing or fails to load, fall back to the metis.py home()
-    docstring. @st.cache_data runs this once per session (avoids re-reading
+    If it is missing or fails to load, fall back to _HOME_MD in this file (the
+    description of each app). @st.cache_data runs this once per session (avoids re-reading
     on every rerun).
     """
     import os, re, textwrap
@@ -209,10 +209,8 @@ def _load_metis_catalog() -> str:
             return "\n".join(lines)
         except Exception:
             pass
-    # fallback: metis.py home() docstring
-    text = open(os.path.abspath(__file__), encoding="utf-8").read()
-    m = re.search(r'def home\(\):.*?st\.markdown\(\s*"""(.*?)"""', text, re.DOTALL)
-    return textwrap.dedent(m.group(1)) if m else ""
+    # fallback: _HOME_MD in this file (the description of each app)
+    return textwrap.dedent(_HOME_MD)
 
 
 @st.cache_data(show_spinner=False)
@@ -603,23 +601,16 @@ def _render_ai_question_box():
                 st.rerun()
 
 
-def home():
-    # Show the logo image
-    import os
-    logo_path = os.path.join(os.path.dirname(__file__), "Metis_logo.png")
-    if os.path.exists(logo_path):
-        st.image(logo_path, width=150)
-
-    # Discreet AI question box (top of the main panel)
-    _render_ai_question_box()
-    st.divider()
-
-    st.markdown(
-    """
+# The AI assistant's fallback catalog reads this text.
+# Format: "#### section", "- __app name:__", "description (next line)". App names must equal the sidebar titles.
+# Regenerate to match the sidebar: python scripts/regen_home_md.py
+_HOME_MD = """
     #### ***M***olecular ***E***xploration and ***T***ranscriptomic ***I***nvestigation ***S***uite
 
 
     #### Workflow Guides
+    - __Getting Started:__
+    A guide for first-time users. Walks through one analysis with screenshots: preparing a count table → DESeq2 etc → Volcano plot → GSEApy. Also covers input file formats, downloading results, and where to look when something goes wrong
     - __Bulk RNA-seq Workflow Guide:__
     Guide to bulk RNA-seq analysis with an overall flow chart, question-based quick reference, and example scenarios that jump to the right app
     - __scRNA-seq Workflow Guide:__
@@ -644,6 +635,8 @@ def home():
     Unified data-file management page (merges the former File explorer / File uploader / SCALA file browser). Tree-based folder navigation, creation, renaming, deletion and moving; file upload (into folders only, not the root) and download (folders as zip)
     - __Download public data for SCALA and cellxgene:__
     Download files from GEO/ArrayExpress etc. that can be analyzed in SCALA/cellxgene
+    - __Jupyter notebook viewer:__
+    Display a Jupyter notebook (.ipynb) with its saved outputs, without running it (upload, or choose from a folder on the server). Can be downloaded as HTML or as a script (.py/.r). In edit mode, cell text can be rewritten and cells added, deleted or reordered, then saved as .ipynb (nothing is executed)
 
     #### Data Normalization/Manipulation 📝
     - __Count Data Normalization:__
@@ -832,6 +825,8 @@ def home():
     Wilcoxon test of SCENIC AUC between two conditions (cell-level + pseudobulk), extraction of differential regulons per cell type
 
     #### RNA velocity 🚀
+    - __Velocyto (BAM → loom):__
+    Create the loom for RNA velocity (spliced/unspliced counts) with velocyto run from Cell Ranger BAM files (CB/UB tags required). Runs as a background job and continues after the browser is closed
     - __Data filtering:__
     Filter and merge velocyto-generated loom files based on the cells of an h5ad file
     - __scVelo analysis:__
@@ -965,12 +960,106 @@ def home():
     - __GREAT (BED → enrichment):__
     cis-regulatory enrichment analysis for peak BED regions (rGREAT). Supports GO / MSigDB collections, 4 genomes (hg19/hg38/mm10/mm39), fully local implementation
     """
+
+
+def _home_descriptions() -> dict:
+    """Extract {app name: description} from _HOME_MD."""
+    import re
+    out, name = {}, None
+    for raw in _HOME_MD.splitlines():
+        line = raw.strip()
+        m = re.match(r"-\s+__\s*(.+?)\s*:?__\s*$", line)
+        if m:
+            name = m.group(1).rstrip(":").strip()
+            out[name] = ""
+        elif name and line and not line.startswith("####"):
+            out[name] = (out[name] + " " + line).strip()
+        else:
+            name = None
+    return out
+
+
+def home():
+    # Show the logo image
+    import os
+    logo_path = os.path.join(os.path.dirname(__file__), "Metis_logo.png")
+    if os.path.exists(logo_path):
+        st.image(logo_path, width=150)
+
+    # Discreet AI question box (top of the main panel)
+    _render_ai_question_box()
+    st.divider()
+
+    st.markdown(
+        "#### ***M***olecular ***E***xploration and ***T***ranscriptomic "
+        "***I***nvestigation ***S***uite"
     )
+    _render_home_body()
+
+
+def _render_home_body():
+    """Home body: four entry cards and the list of all apps, collapsed by section.
+
+    The list is built from _ALL_PAGES (the sidebar), so it never drifts from the sidebar.
+    Descriptions come from _HOME_MD (only the app name is shown when there is none).
+    """
+    descs = _home_descriptions()
+
+    # ── Entry points: Getting Started + the three workflow guides ──
+    st.markdown("#### Start here")
+    entry_text = {
+        "Getting Started": "For first-time users. Walks through one analysis with screenshots: count table, DEG, volcano plot, GSEA.",
+        "Bulk RNA-seq Workflow Guide": "Which app to use for bulk RNA-seq: flow chart, lookup by question, example scenarios.",
+        "scRNA-seq Workflow Guide": "Which app to use for scRNA-seq: pipeline chart, lookup by question, example scenarios.",
+        "ChIP/CUT&RUN/ATAC Workflow Guide": "Which app to use from FASTQ to peak calling, differential binding and motif analysis.",
+    }
+    # Short card headings that fit on one line
+    entry_label = {
+        "Bulk RNA-seq Workflow Guide": "Bulk RNA-seq Guide",
+        "scRNA-seq Workflow Guide": "scRNA-seq Guide",
+        "ChIP/CUT&RUN/ATAC Workflow Guide": "ChIP / ATAC Guide",
+    }
+    entry_pages = [p for p in _ALL_PAGES.get("Home", []) if p.title in entry_text]
+    if entry_pages:
+        for col, p in zip(st.columns(len(entry_pages), border=True), entry_pages):
+            with col:
+                st.page_link(p, label=f"**{entry_label.get(p.title, p.title)}**", icon=p.icon or None)
+                st.caption(entry_text[p.title])
+    st.caption(
+        "Not sure which app to use? Ask in the box above or in **🤖 Ask AI Assistant** in the sidebar. "
+        "If you know the app name, **🔍 Search apps** in the sidebar is the fastest way.")
+
+    # ── All apps (collapsed by section) ──
+    n_all = sum(len(v) for k, v in _ALL_PAGES.items() if k != "Home")
+    st.markdown(f"#### All apps ({n_all})")
+    flt = st.text_input(
+        "Filter", key="_home_app_filter",
+        placeholder="Filter by app name or description (e.g. DESeq2, GSEA, peak, velocity)",
+        label_visibility="collapsed").strip().lower()
+    n_hit = 0
+    for sec, pages in _ALL_PAGES.items():
+        if sec == "Home":
+            continue
+        if flt:
+            pages = [p for p in pages
+                     if flt in p.title.lower() or flt in descs.get(p.title, "").lower()]
+            if not pages:
+                continue
+        n_hit += len(pages)
+        with st.expander(f"**{sec}** ({len(pages)})", expanded=bool(flt)):
+            for p in pages:
+                st.page_link(p, label=f"**{p.title}**", icon=":material/chevron_right:")
+                d = descs.get(p.title, "")
+                if d:
+                    st.caption(d)
+    if flt and not n_hit:
+        st.info("No app matches.")
 
 # Page definitions (kept as a dict for search)
 _ALL_PAGES = {
     "Home": [
         st.Page(home, title="Home", icon="🏛"),
+        st.Page("pages/getting_started.py", title="Getting Started", icon="🔰"),
         st.Page("pages/bulk_rnaseq_guide.py", title="Bulk RNA-seq Workflow Guide", icon="🗺️"),
         st.Page("pages/scrnaseq_guide.py", title="scRNA-seq Workflow Guide", icon="🗺️"),
         st.Page("pages/chip_atac_guide.py", title="ChIP/CUT&RUN/ATAC Workflow Guide", icon="🗺️"),

@@ -76,9 +76,13 @@ Pages that shell out to a tool in a separate conda environment (pyVIA, UniTVelo,
 noSpliceVelo, RegVelo, CellOracle) default to
 `~/anaconda3/envs/<name>_env/bin/python` and let you override the path in the UI.
 
-## Workflow Guides
+## Getting Started and Workflow Guides
 
-Three guide pages sit at the top of the sidebar, next to Home. Each walks through a
+New to metis? Open **Getting Started** at the top of the sidebar. It explains the screen and the
+input file format, then walks through one complete analysis with bundled demo data
+(count table → DESeq2 etc → Volcano plot → GSEApy), with screenshots.
+
+Three guide pages sit next to it. Each walks through a
 recommended end-to-end analysis and links directly to the app for every step, so they
 are a good starting point if you are not sure which tool you need.
 

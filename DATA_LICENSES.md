@@ -39,6 +39,7 @@ KEGG, BioCarta and CTD gene sets have also been removed from the curated files i
 | `db/ImmuCellAI/` | [ImmuCellAI-mouse](https://github.com/lydiaMyr/ImmuCellAI-mouse) | "GPL" (package DESCRIPTION; the repository has no LICENSE file) | Converted to linear scale |
 | `db/blacklist/*-blacklist.v1.bed`, `*-blacklist.v2.bed` | [Boyle-Lab Blacklist](https://github.com/Boyle-Lab/Blacklist) | GPL-3.0 | None recorded |
 | `db/custum_gmt*/Spectra_*` | [Spectra](https://github.com/dpeerlab/spectra) | MIT | Converted to GMT; mouse version converted from human |
+| `data/demo/airway_counts.tsv` | [airway](https://bioconductor.org/packages/airway/) (Bioconductor data package; Himes et al., *PLoS One* 2014, GEO: GSE52778) | LGPL (package DESCRIPTION) | Ensembl IDs converted to gene symbols; all-zero genes removed; one row kept per symbol; columns renamed |
 | MSigDB-derived sets in `db/custum_gmt*/` (e.g. `wnt-catenin`, `SenMayo`, Notch and kidney files) | [MSigDB](https://www.gsea-msigdb.org/gsea/msigdb_license_terms.jsp) | CC BY 4.0 (MSigDB v6.0–v7.5.1, v2022.1 and later) | Subsets selected; some converted between species |
 
 ## License not confirmed

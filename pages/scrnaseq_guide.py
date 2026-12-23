@@ -118,9 +118,9 @@ with tab_byquestion:
          "Milo → Compare ratios (Propeller) → scCODA",
          ["pages/sc_milo.py", "pages/analyze_freq.py", "pages/sccoda_analysis.py"]),
         ("Which genes' expression changed between groups?",
-         "Standard: Pseudobulk → DESeq2 etc / edgeR / limma (same as the bulk flow) / "
+         "Standard: Pseudobulk → DESeq2 etc (DESeq2 / edgeR / limma-voom, same as the bulk flow) / "
          "all-in-one: Pseudobulk DEA (RUV) / cell-level: memento DE",
-         ["pages/pseudobulk.py", "pages/6_Calc_DESeq2.py",
+         ["pages/pseudobulk.py", "pages/DE_count.py",
           "pages/pseudobulk_DEA.py", "pages/Memento.py"]),
         ("I want to know the marker genes for each cluster",
          "Marker gene analysis",
@@ -138,6 +138,9 @@ with tab_byquestion:
         ("Cell differentiation trajectory / lineage",
          "Palantir trajectory / PyVIA analysis",
          ["pages/palantir.py", "pages/pyvia_analysis.py"]),
+        ("Make the loom (spliced / unspliced) for RNA velocity from BAM",
+         "Velocyto (BAM → loom) → Data filtering to match the cells in the h5ad",
+         ["pages/velocyto.py", "pages/velocity_filter.py"]),
         ("RNA velocity (transcriptional dynamics)",
          "scVelo analysis → CellRank analysis / Dynamo / DeepVelo / UniTVelo",
          ["pages/velocity_analysis.py", "pages/cellrank_analysis.py",
@@ -184,7 +187,7 @@ with tab_byquestion:
             for i, p in enumerate(paths):
                 with cols[i % 4]:
                     try:
-                        st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                        st.page_link(p, icon=":material/chevron_right:")
                     except Exception:
                         st.caption(f"`{p}`")
 
@@ -205,7 +208,7 @@ with tab_scenarios:
                 ("Annotation", "CellTypist + check Marker gene results", ["pages/celltypist.py", "pages/sc_markers.py"]),
                 ("Compositional analysis", "Milo (cluster-free) → Compare ratios (cluster-level)", ["pages/sc_milo.py", "pages/analyze_freq.py"]),
                 ("Build pseudobulk", "Aggregate to cell type x sample with decoupleR's get_pseudobulk", ["pages/pseudobulk.py"]),
-                ("DEG", "Bulk-style DEA per cell type with DESeq2 etc / edgeR / limma (SVA/RUV optional), or Pseudobulk DEA (RUV) for an all-in-one option", ["pages/6_Calc_DESeq2.py", "pages/edgeR.py", "pages/pseudobulk_DEA.py"]),
+                ("DEG", "Bulk-style DEA per cell type with DESeq2 etc (DESeq2 / edgeR / limma-voom; SVA/RUV optional), or Pseudobulk DEA (RUV) for an all-in-one option", ["pages/DE_count.py", "pages/pseudobulk_DEA.py"]),
                 ("Pathway analysis", "Visualize with decoupleR / GSEApy / aPEAR", ["pages/decoupler_app.py", "pages/GSEApy.py", "pages/aPEAR.py"]),
                 ("Communication", "CellChat comparison or LIANA comparison", ["pages/cellchat_comparison.py", "pages/liana_comparison.py"]),
             ],
@@ -216,7 +219,7 @@ with tab_scenarios:
             "steps": [
                 ("Preprocessing", "Prepare a clustered and annotated h5ad", ["pages/sc_clustering.py", "pages/celltypist.py"]),
                 ("Trajectory inference", "Palantir (any representation, e.g. PCA/scVI) or PyVIA", ["pages/palantir.py", "pages/pyvia_analysis.py"]),
-                ("RNA velocity (complementary)", "Confirm directionality with scVelo / Dynamo / CellRank", ["pages/velocity_analysis.py", "pages/dynamo_analysis.py", "pages/cellrank_analysis.py"]),
+                ("RNA velocity (complementary)", "(If there is no loom, make one with Velocyto →) confirm directionality with scVelo / Dynamo / CellRank", ["pages/velocity_analysis.py", "pages/dynamo_analysis.py", "pages/cellrank_analysis.py"]),
                 ("Expression along pseudotime", "Pseudotime gene expression", ["pages/pseudotime_gene_expression.py"]),
                 ("TF / regulators", "SCENIC network / TFvelo", ["pages/SCENIC_network2.py", "pages/TFvelo.py"]),
             ],
@@ -227,7 +230,7 @@ with tab_scenarios:
             "steps": [
                 ("Compositional evaluation", "Detect local DA with Milo", ["pages/sc_milo.py"]),
                 ("Perturbation effect (causal)", "CINEMA-OT (ICA + Optimal Transport)", ["pages/sc_cinemaot.py"]),
-                ("DEG", "Pseudobulk → DESeq2 etc (standard) / Pseudobulk DEA (RUV) (all-in-one)", ["pages/pseudobulk.py", "pages/6_Calc_DESeq2.py", "pages/pseudobulk_DEA.py"]),
+                ("DEG", "Pseudobulk → DESeq2 etc (standard) / Pseudobulk DEA (RUV) (all-in-one)", ["pages/pseudobulk.py", "pages/DE_count.py", "pages/pseudobulk_DEA.py"]),
                 ("Pathway", "Mechanistic interpretation with decoupleR / Spectra", ["pages/decoupler_app.py", "pages/spectra.py"]),
                 ("Communication", "CellChat comparison", ["pages/cellchat_comparison.py"]),
                 ("In-silico KO validation", "Geneformer perturbation / Dynamo perturbation", ["pages/geneformer_analysis.py", "pages/dynamo_perturbation_v2.py"]),
@@ -258,7 +261,7 @@ with tab_scenarios:
                 with cols[2]:
                     for p in paths[:3]:
                         try:
-                            st.page_link(p, label=p.replace("pages/", ""), icon="▸")
+                            st.page_link(p, icon=":material/chevron_right:")
                         except Exception:
                             st.caption(f"`{p}`")
 
@@ -319,6 +322,7 @@ with tab_full:
             ("pages/differential_regulon.py", "Differential regulon activity"),
         ],
         "RNA velocity": [
+            ("pages/velocyto.py", "Velocyto (BAM → loom)"),
             ("pages/velocity_filter.py", "Data filtering"),
             ("pages/velocity_analysis.py", "scVelo analysis"),
             ("pages/velocity_visualization.py", "scVelo visualization"),
@@ -364,7 +368,7 @@ with tab_full:
         with st.expander(f"**{cat}** ({len(items_use)})", expanded=bool(flt_lower)):
             for p, t in items_use:
                 try:
-                    st.page_link(p, label=t, icon="▸")
+                    st.page_link(p, label=t, icon=":material/chevron_right:")
                 except Exception:
                     st.caption(f"`{p}` — {t}")
 
