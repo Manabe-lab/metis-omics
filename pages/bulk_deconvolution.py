@@ -13,7 +13,8 @@ Running several methods in sequence accumulates their results in
 you compare shared cell types side by side (useful for checking sparse/dense
 and algorithm differences).
 
-The slow methods (DWLS / BayesPrism) do not run inside the page: they are
+The methods that use an scRNA-seq reference (BisqueRNA / MuSiC / DWLS / BayesPrism)
+do not run inside the page: they are
 submitted as jobs to a background worker (`bulk_deconv_worker.py`). A job lives
 in `temp/bulk_deconv_jobs/<job_id>/` and keeps running after the browser is
 closed; load its result from the job monitor when it is done.
@@ -173,12 +174,15 @@ of the target tissue. metis offers 4 such methods:
 """)
 
 
-# ─── Background jobs (slow methods run in a worker) ─────
+# ─── Background jobs (scRNA reference-based methods run in a worker) ─────
 _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BDC_JOBS_DIR = os.path.join(_STREAMLIT_DIR, "temp", "bulk_deconv_jobs")
 BDC_WORKER = os.path.join(_STREAMLIT_DIR, "bulk_deconv_worker.py")
 # Methods that run in the worker (short name → required R package)
-_WORKER_METHODS = {"DWLS": "DWLS", "BayesPrism": "BayesPrism"}
+_WORKER_METHODS = {"BisqueRNA": "BisqueRNA", "MuSiC": "MuSiC",
+                   "DWLS": "DWLS", "BayesPrism": "BayesPrism"}
+# Of these, the methods that use a subject (individual) column
+_SUBJECT_METHODS = ("BisqueRNA", "MuSiC")
 os.makedirs(BDC_JOBS_DIR, exist_ok=True)
 
 # Jobs are deleted automatically 14 days after their last update
@@ -246,16 +250,17 @@ def _bdc_worker_runtime(r_pkg):
 
 
 def _deconv_job_monitor():
-    """List of DWLS / BayesPrism background jobs; finished jobs can be loaded."""
+    """List of background jobs (scRNA reference-based methods); finished jobs can be loaded."""
     jobs = []
     for name in sorted(os.listdir(BDC_JOBS_DIR), reverse=True):
         jd = os.path.join(BDC_JOBS_DIR, name)
         if os.path.isdir(jd) and os.path.isfile(os.path.join(jd, "config.json")):
             jobs.append((name, jd))
-    st.markdown("#### ⏳ Background jobs (DWLS / BayesPrism)")
+    st.markdown("#### ⏳ Background jobs (BisqueRNA / MuSiC / DWLS / BayesPrism)")
     if not jobs:
         st.caption(
-            "DWLS / BayesPrism are slow, so they run as background jobs."
+            "The scRNA reference-based methods (BisqueRNA / MuSiC / DWLS / BayesPrism)"
+            " run as background jobs."
             " There are no jobs yet."
         )
         return
@@ -336,12 +341,22 @@ def _deconv_job_monitor():
                                                na_filter=False)
                             _res.index = _res.index.astype(str)
                             _res.index.name = "cell_type"
+                            # MuSiC jobs also write allgene / r²
+                            _m_all, _m_r2 = None, None
+                            _p_all = os.path.join(jd, "music_allgene.tsv")
+                            _p_r2 = os.path.join(jd, "music_r2.tsv")
+                            if os.path.isfile(_p_all) and os.path.isfile(_p_r2):
+                                _m_all = pd.read_csv(_p_all, sep="\t", index_col=0,
+                                                     na_filter=False)
+                                _m_all.index = _m_all.index.astype(str)
+                                _m_r2 = pd.read_csv(_p_r2, sep="\t", index_col=0)
+                                _m_r2.index = _m_r2.index.astype(str)
                             st.session_state["deconv_result"] = {
                                 "res_df": _res,
                                 "score_label": s.get("score_label", c.get("method", "")),
                                 "method": c.get("method_label", c.get("method", "")),
-                                "music_allgene": None,
-                                "music_r2": None,
+                                "music_allgene": _m_all,
+                                "music_r2": _m_r2,
                                 "params_text": c.get("params_text"),
                             }
                             st.session_state.setdefault("deconv_runs", {})[c.get("method", name)] = {
@@ -655,6 +670,11 @@ sig_label = None
 sc_ref_file = None
 sc_celltype_col = None
 sc_sample_col = None
+bisque_layer = "X (default)"
+music_ref_file = None
+music_celltype_col = None
+music_sample_col = None
+music_layer = "X (default)"
 immucc_tissue = None  # ImmuCC tissue selection
 # For DWLS / BayesPrism (reference-based, no subject column needed)
 dwls_ref_file = None
@@ -845,6 +865,7 @@ elif method.startswith("MuSiC"):
         "**MuSiC** (Wang 2019, *Nat Commun*): scRNA-seq reference + weighted NNLS, incorporating "
         "**inter-subject variance within each cell type as weights** for a robust proportion estimate."
         " Species-agnostic — follows the species of the scRNA reference."
+        " It **runs as a background job**."
     )
     music_ref_file = st.file_uploader(
         "scRNA-seq reference (h5ad)",
@@ -859,9 +880,6 @@ elif method.startswith("MuSiC"):
             key_prefix="bdc_music", multiple=False)
         if _server_h5ad:
             music_ref_file = ServerUploadedFile(_server_h5ad)
-    music_celltype_col = None
-    music_sample_col = None
-    music_layer = "X (default)"
     if music_ref_file is not None:
         try:
             _music_ad, _music_tmp_path = _load_h5ad_cached(
@@ -1060,6 +1078,7 @@ data to correct for **platform differences between bulk and scRNA-seq**.
 - Appropriate column names: `subject` / `donor` / `patient` / `orig.ident` (if 1 individual = 1 sample)
 - ❌ NOT `batch` / `library` / `well` (these are technical batches, not biological subjects)
 """)
+    st.caption("BisqueRNA **runs as a background job**.")
     sc_ref_file = st.file_uploader(
         "scRNA-seq reference (h5ad)",
         type=["h5ad"],
@@ -1072,7 +1091,6 @@ data to correct for **platform differences between bulk and scRNA-seq**.
             key_prefix="bdc_bisque", multiple=False)
         if _server_h5ad:
             sc_ref_file = ServerUploadedFile(_server_h5ad)
-    bisque_layer = "X (default)"
     if sc_ref_file is not None:
         try:
             ad, tmp_path = _load_h5ad_cached(sc_ref_file.getvalue(), sc_ref_file.name)
@@ -1178,14 +1196,26 @@ run_clicked = st.button(
 )
 
 if run_clicked and _method_short in _WORKER_METHODS:
-    # Slow methods are submitted to the worker as a job (nothing is computed in the page)
+    # These methods are submitted to the worker as a job (nothing is computed in the page)
+    _job_subj = None
     if _method_short == "DWLS":
         _job_ref, _job_layer, _job_ct = dwls_ref_file, dwls_layer, dwls_celltype_col
-    else:
+    elif _method_short == "BayesPrism":
         _job_ref, _job_layer, _job_ct = bp_ref_file, bp_layer, bp_celltype_col
+    elif _method_short == "BisqueRNA":
+        _job_ref, _job_layer, _job_ct = sc_ref_file, bisque_layer, sc_celltype_col
+        _job_subj = sc_sample_col
+    else:
+        _job_ref, _job_layer, _job_ct = music_ref_file, music_layer, music_celltype_col
+        _job_subj = music_sample_col
+    _job_need_subj = _method_short in _SUBJECT_METHODS
     _worker_py, _worker_env = _bdc_worker_runtime(_WORKER_METHODS[_method_short])
-    if _job_ref is None or _job_ct is None:
-        st.error(f"{_method_short}: an scRNA-seq reference h5ad plus a cell_type column selection are required")
+    if _job_ref is None or _job_ct is None or (_job_need_subj and _job_subj is None):
+        st.error(
+            f"{_method_short}: an scRNA-seq reference h5ad plus cell_type"
+            + (" / subject column selections" if _job_need_subj else " column selection")
+            + " are required"
+        )
     elif not os.path.isfile(BDC_WORKER):
         st.error(f"Worker script not found: {BDC_WORKER}")
     elif _worker_py is None:
@@ -1231,12 +1261,15 @@ if run_clicked and _method_short in _WORKER_METHODS:
                 f"scRNA layer: {_job_layer}",
                 f"cell type column: {_job_ct}",
             ]
-            if _method_short == "DWLS":
+            if _job_need_subj:
+                _job_cfg["subject_col"] = _job_subj
+                _job_params.append(f"subject column: {_job_subj}")
+            elif _method_short == "DWLS":
                 _job_cfg.update(diff_cutoff=float(dwls_diff_cutoff),
                                 pval_cutoff=float(dwls_pval_cutoff))
                 _job_params += [f"DWLS diff.cutoff: {float(dwls_diff_cutoff)}",
                                 f"DWLS pval.cutoff: {float(dwls_pval_cutoff)}"]
-            else:
+            if _method_short == "BayesPrism":
                 _job_malignant = "" if bp_key.startswith("(none") else str(bp_key)
                 _job_cfg.update(key=_job_malignant, ncores=int(bp_ncores))
                 _job_params += [f"BayesPrism malignant key: {bp_key}",
@@ -1424,145 +1457,6 @@ elif run_clicked:
                 res_df.index.name = "cell_type"
                 score_label = f"ImmuCC proportion via granulator SVR ({immucc_tissue.replace('.csv','')})"
 
-            elif method.startswith("BisqueRNA"):
-                if sc_ref_file is None or sc_celltype_col is None or sc_sample_col is None:
-                    st.error("BisqueRNA: an scRNA-seq reference h5ad plus cell_type / subject column selections are required")
-                    st.stop()
-                # Reuse the cached AnnData (avoids re-reading)
-                ad, _ = _load_h5ad_cached(sc_ref_file.getvalue(), sc_ref_file.name)
-                # Use the selected layer
-                _X = (
-                    ad.X if bisque_layer == "X (default)"
-                    else ad.raw.X if bisque_layer == "raw.X"
-                    else ad.layers[bisque_layer]
-                )
-                _var_idx = ad.var_names if bisque_layer != "raw.X" else ad.raw.var_names
-                sc_expr = _X.toarray() if hasattr(_X, "toarray") else np.asarray(_X)
-                sc_expr = pd.DataFrame(sc_expr.T, index=_var_idx, columns=ad.obs_names)
-                sc_meta = pd.DataFrame({
-                    "cellType": ad.obs[sc_celltype_col].astype(str).values,
-                    "SubjectName": ad.obs[sc_sample_col].astype(str).values,
-                }, index=ad.obs_names)
-
-                tmp_sc_expr = f"/tmp/_bulkdeconv_scexpr_{os.getpid()}.tsv"
-                tmp_sc_meta = f"/tmp/_bulkdeconv_scmeta_{os.getpid()}.tsv"
-                sc_expr.to_csv(tmp_sc_expr, sep="\t")
-                sc_meta.to_csv(tmp_sc_meta, sep="\t")
-
-                ro.r.assign("sc_expr_file", tmp_sc_expr)
-                ro.r.assign("sc_meta_file", tmp_sc_meta)
-                ro.r('''
-                suppressMessages({ library(BisqueRNA); library(Biobase) })
-                sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
-                sc_meta_df <- read.table(sc_meta_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, stringsAsFactors=FALSE, quote="", comment.char="")
-
-                # Build ExpressionSet objects
-                bulk_eset <- ExpressionSet(assayData = expr_mat)
-
-                sc_pheno <- AnnotatedDataFrame(sc_meta_df)
-                sc_eset <- ExpressionSet(assayData = sc_expr_mat, phenoData = sc_pheno)
-
-                res <- ReferenceBasedDecomposition(
-                    bulk.eset = bulk_eset,
-                    sc.eset = sc_eset,
-                    markers = NULL,
-                    use.overlap = FALSE
-                )
-                res_mat <- res$bulk.props  # cell types x samples
-                ''')
-                with localconverter(ro.default_converter + pandas2ri.converter):
-                    res_df = ro.conversion.rpy2py(ro.r("as.data.frame(res_mat)"))
-                res_df.index.name = "cell_type"
-                score_label = "BisqueRNA proportion (sum to 1)"
-
-            elif method.startswith("MuSiC"):
-                if music_ref_file is None or music_celltype_col is None or music_sample_col is None:
-                    st.error("MuSiC: an scRNA-seq reference h5ad plus cell_type / subject column selections are required")
-                    st.stop()
-                # Reuse the cached AnnData (avoids re-reading)
-                ad, _ = _load_h5ad_cached(music_ref_file.getvalue(), music_ref_file.name)
-                # Use the selected layer
-                _X = (
-                    ad.X if music_layer == "X (default)"
-                    else ad.raw.X if music_layer == "raw.X"
-                    else ad.layers[music_layer]
-                )
-                _var_idx = ad.var_names if music_layer != "raw.X" else ad.raw.var_names
-                sc_expr = _X.toarray() if hasattr(_X, "toarray") else np.asarray(_X)
-                sc_expr = pd.DataFrame(sc_expr.T, index=_var_idx, columns=ad.obs_names)
-                sc_meta = pd.DataFrame({
-                    "cellType": ad.obs[music_celltype_col].astype(str).values,
-                    "SubjectName": ad.obs[music_sample_col].astype(str).values,
-                }, index=ad.obs_names)
-                # Diagnostics: scale / shared genes / cell counts
-                _sc_max = float(sc_expr.values.max())
-                _sc_median = float(np.median(sc_expr.values[sc_expr.values > 0])) if (sc_expr.values > 0).any() else 0
-                _common_g = set(sc_expr.index) & set(expr_for_run.index)
-                _ct_counts = sc_meta["cellType"].value_counts()
-                _n_subj = sc_meta["SubjectName"].nunique()
-                st.info(
-                    f"**MuSiC diagnostics**:\n"
-                    f"- scRNA scale: max={_sc_max:.2f}, median(>0)={_sc_median:.2f}"
-                    f" → {'log scale (needs linearization)' if _sc_max < 30 else 'linear (raw counts or TPM)'}\n"
-                    f"- shared genes: {len(_common_g):,} / scRNA {len(sc_expr.index):,} / bulk {len(expr_for_run.index):,}\n"
-                    f"- number of subjects: {_n_subj}\n"
-                    f"- cells per cell type (min/median/max): "
-                    f"{_ct_counts.min()}/{int(_ct_counts.median())}/{_ct_counts.max()}"
-                    f" ({len(_ct_counts)} cell types)\n"
-                    f"- {sum(_ct_counts < 10)} cell types have < 10 cells (unstable variance estimate)"
-                )
-                if _sc_max < 30:
-                    st.warning(
-                        "⚠️ The scRNA reference may be log-scale. MuSiC expects **raw counts or linear** data."
-                        " Passing log-normalized data breaks the weighted NNLS and biases results toward 0."
-                        " Either convert the input back to linear via `2^x - 1`, or provide an h5ad with raw counts."
-                    )
-                if len(_common_g) < 500:
-                    st.warning(
-                        f"⚠️ Only {len(_common_g)} genes are shared."
-                        " Check that the gene ID type (symbol / Ensembl) and species match between scRNA and bulk."
-                    )
-                tmp_sc_expr = f"/tmp/_music_scexpr_{os.getpid()}.tsv"
-                tmp_sc_meta = f"/tmp/_music_scmeta_{os.getpid()}.tsv"
-                sc_expr.to_csv(tmp_sc_expr, sep="\t")
-                sc_meta.to_csv(tmp_sc_meta, sep="\t")
-                ro.r.assign("sc_expr_file", tmp_sc_expr)
-                ro.r.assign("sc_meta_file", tmp_sc_meta)
-                ro.r('''
-                suppressMessages({
-                    library(MuSiC); library(Biobase); library(SingleCellExperiment)
-                })
-                sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
-                sc_meta_df <- read.table(sc_meta_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, stringsAsFactors=FALSE, quote="", comment.char="")
-                sce <- SingleCellExperiment(
-                    assays = list(counts = sc_expr_mat),
-                    colData = DataFrame(cellType=sc_meta_df$cellType,
-                                        SubjectName=sc_meta_df$SubjectName,
-                                        row.names = rownames(sc_meta_df))
-                )
-                bulk_eset <- ExpressionSet(assayData = expr_mat)
-                res <- music_prop(
-                    bulk.mtx = exprs(bulk_eset), sc.sce = sce,
-                    clusters = "cellType", samples = "SubjectName", verbose = FALSE
-                )
-                # both weighted (recommended) and allgene (simple NNLS without cross-subject variance)
-                res_w <- t(res$Est.prop.weighted)    # cell_type × sample
-                res_a <- t(res$Est.prop.allgene)
-                r2 <- res$r.squared.full              # per-sample model fit
-                ''')
-                with localconverter(ro.default_converter + pandas2ri.converter):
-                    res_df = ro.conversion.rpy2py(ro.r("as.data.frame(res_w)"))
-                    res_allgene = ro.conversion.rpy2py(ro.r("as.data.frame(res_a)"))
-                    r2_vec = ro.conversion.rpy2py(ro.r("as.data.frame(r2)"))
-                res_df.index.name = "cell_type"
-                score_label = "MuSiC weighted proportion (sum to 1)"
-                # Diagnostics: also show r-squared + allgene results
-                with st.expander("MuSiC detailed results (r-squared / allgene NNLS)", expanded=False):
-                    st.markdown("##### model fit (r² per sample) — near 0 means low confidence")
-                    st.dataframe(r2_vec, width='stretch')
-                    st.markdown("##### Est.prop.allgene (non-weighted simple NNLS, for comparison)")
-                    st.dataframe(res_allgene, width='stretch')
-
         except Exception as e:
             st.error(f"Execution error: {type(e).__name__}: {e}")
             import traceback
@@ -1578,14 +1472,14 @@ elif run_clicked:
         "res_df": res_df,
         "score_label": score_label,
         "method": method,
-        "music_allgene": res_allgene if method.startswith("MuSiC") else None,
-        "music_r2": r2_vec if method.startswith("MuSiC") else None,
+        "music_allgene": None,   # MuSiC runs in the worker (loaded from the job monitor)
+        "music_r2": None,
     }
     # Accumulate for cross-method comparison (keyed by method name — re-running the same method updates it with the latest result)
     _runs = st.session_state.setdefault("deconv_runs", {})
     _runs[_method_short] = {"res_df": res_df, "score_label": score_label}
 
-# Background jobs (DWLS / BayesPrism): list and result loading
+# Background jobs (scRNA reference-based methods): list and result loading
 st.markdown("---")
 _deconv_job_monitor()
 
@@ -1602,6 +1496,13 @@ r2_vec = _R.get("music_r2")
 # ─── Display ──────────────────────────────────────────────────
 st.markdown(f"### 3. Results — {score_label}")
 st.dataframe(res_df, width='stretch', height=300)
+if res_allgene is not None and r2_vec is not None:
+    # Diagnostics: also show r-squared + allgene results
+    with st.expander("MuSiC detailed results (r-squared / allgene NNLS)", expanded=False):
+        st.markdown("##### model fit (r² per sample) — near 0 means low confidence")
+        st.dataframe(r2_vec, width='stretch')
+        st.markdown("##### Est.prop.allgene (non-weighted simple NNLS, for comparison)")
+        st.dataframe(res_allgene, width='stretch')
 
 # ─── Optional: z-score covariate (UI selection was made before Run) ────────
 z_df = None
@@ -1663,7 +1564,7 @@ fig2.savefig(png2_buf, format="png", dpi=150, bbox_inches="tight")
 # MuSiC-only extras (allgene + r-squared) — empty for other methods
 _music_allgene_tsv = b""
 _music_r2_tsv = b""
-if method.startswith("MuSiC"):
+if res_allgene is not None and r2_vec is not None:
     try:
         _music_allgene_tsv = res_allgene.to_csv(sep="\t").encode("utf-8")
         _music_r2_tsv = r2_vec.to_csv(sep="\t").encode("utf-8")
