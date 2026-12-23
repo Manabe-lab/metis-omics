@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """
-bulk_deconv_worker.py — background worker for the slow bulk deconvolution
-methods (DWLS / BayesPrism). Launched by pages/bulk_deconvolution.py.
+bulk_deconv_worker.py — background worker for the bulk deconvolution methods
+that use an scRNA-seq reference (BisqueRNA / MuSiC / DWLS / BayesPrism). Launched by pages/bulk_deconvolution.py.
 
 Usage: python3 bulk_deconv_worker.py /path/to/job_dir
 
 config.json:
-    method: "DWLS" | "BayesPrism"
+    method: "BisqueRNA" | "MuSiC" | "DWLS" | "BayesPrism"
     bulk_expr: raw-count TSV, genes × samples (inside job_dir)
     h5ad: path of the scRNA-seq reference (h5ad)
     layer: "X (default)" | "raw.X" | a key of layers
     celltype_col: cell type column in adata.obs
+    BisqueRNA / MuSiC: subject_col (individual ID column in adata.obs)
     DWLS:       diff_cutoff, pval_cutoff
     BayesPrism: key (malignant cell type, "" if none), ncores
 
 Status: queued → processing → done / error (the page writes "cancelled")
 Output: result.tsv (cell_type × sample), status.json, pipeline.log,
         nohup.out (R console output)
+        MuSiC also writes music_allgene.tsv (Est.prop.allgene) and music_r2.tsv (r.squared.full)
 
 The R code is what used to run inline in the page, moved here unchanged.
 """
@@ -123,6 +125,51 @@ res_mat <- t(theta)                # cell_type × sample
 '''
 
 
+R_BISQUE = '''
+suppressMessages({ library(BisqueRNA); library(Biobase) })
+sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
+sc_meta_df <- read.table(sc_meta_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, stringsAsFactors=FALSE, quote="", comment.char="")
+
+# Build the ExpressionSets
+bulk_eset <- ExpressionSet(assayData = expr_mat)
+
+sc_pheno <- AnnotatedDataFrame(sc_meta_df)
+sc_eset <- ExpressionSet(assayData = sc_expr_mat, phenoData = sc_pheno)
+
+res <- ReferenceBasedDecomposition(
+    bulk.eset = bulk_eset,
+    sc.eset = sc_eset,
+    markers = NULL,
+    use.overlap = FALSE
+)
+res_mat <- res$bulk.props  # cell types x samples
+'''
+
+R_MUSIC = '''
+suppressMessages({
+    library(MuSiC); library(Biobase); library(SingleCellExperiment)
+})
+sc_expr_mat <- as.matrix(read.table(sc_expr_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, quote="", comment.char=""))
+sc_meta_df <- read.table(sc_meta_file, sep="\t", header=TRUE, row.names=1, check.names=FALSE, stringsAsFactors=FALSE, quote="", comment.char="")
+sce <- SingleCellExperiment(
+    assays = list(counts = sc_expr_mat),
+    colData = DataFrame(cellType=sc_meta_df$cellType,
+                        SubjectName=sc_meta_df$SubjectName,
+                        row.names = rownames(sc_meta_df))
+)
+bulk_eset <- ExpressionSet(assayData = expr_mat)
+res <- music_prop(
+    bulk.mtx = exprs(bulk_eset), sc.sce = sce,
+    clusters = "cellType", samples = "SubjectName", verbose = FALSE
+)
+# both weighted (recommended) and allgene (simple NNLS without cross-subject variance)
+res_w <- t(res$Est.prop.weighted)    # cell_type × sample
+res_a <- t(res$Est.prop.allgene)
+r2 <- res$r.squared.full              # model fit per sample
+res_mat <- res_w
+'''
+
+
 def main(job_dir):
     log_path = os.path.join(job_dir, "pipeline.log")
     logging.basicConfig(filename=log_path, level=logging.INFO,
@@ -135,7 +182,7 @@ def main(job_dir):
         with open(os.path.join(job_dir, "config.json")) as f:
             c = json.load(f)
         method = c["method"]
-        if method not in ("DWLS", "BayesPrism"):
+        if method not in ("BisqueRNA", "MuSiC", "DWLS", "BayesPrism"):
             raise ValueError(f"unsupported method: {method}")
 
         update_status(job_dir, status="processing", pid=os.getpid(),
@@ -145,6 +192,14 @@ def main(job_dir):
         import anndata
         ad = anndata.read_h5ad(c["h5ad"])
         sc_expr, sc_labels = build_sc_from_h5ad(ad, c["layer"], c["celltype_col"])
+        # BisqueRNA / MuSiC also use the subject (individual) column
+        uses_subject = method in ("BisqueRNA", "MuSiC")
+        sc_meta = None
+        if uses_subject:
+            sc_meta = pd.DataFrame({
+                "cellType": sc_labels,
+                "SubjectName": ad.obs[c["subject_col"]].astype(str).values,
+            }, index=ad.obs_names)
         del ad
 
         bulk_genes = pd.read_csv(c["bulk_expr"], sep="\t", index_col=0, usecols=[0]).index
@@ -158,7 +213,13 @@ def main(job_dir):
             f"- cell types: {len(_ct_counts)} (cells min/median/max = "
             f"{_ct_counts.min()}/{int(_ct_counts.median())}/{_ct_counts.max()})"
         )
-        if len(_common_g) < 200:
+        if uses_subject:
+            diag += (
+                f"\n- subjects: {sc_meta['SubjectName'].nunique()}"
+                f"\n- {int((_ct_counts < 10).sum())} cell types have < 10 cells (unstable variance estimate)"
+            )
+        _min_common = 500 if method == "MuSiC" else 200
+        if len(_common_g) < _min_common:
             diag += f"\n- ⚠️ Only {len(_common_g)} genes are shared. Check the gene ID type / species."
         logger.info("Diagnostics:\n%s", diag)
         update_status(job_dir, diagnostics=diag, progress_pct=10,
@@ -169,6 +230,10 @@ def main(job_dir):
         tmp_files += [tmp_sc_expr, tmp_labels]
         sc_expr.to_csv(tmp_sc_expr, sep="\t")
         pd.Series(sc_labels, name="cellType").to_csv(tmp_labels, sep="\t", index=False)
+        tmp_sc_meta = os.path.join(job_dir, "sc_meta.tsv")
+        if uses_subject:
+            tmp_files.append(tmp_sc_meta)
+            sc_meta.to_csv(tmp_sc_meta, sep="\t")
         del sc_expr
 
         import rpy2.robjects as ro
@@ -186,6 +251,7 @@ def main(job_dir):
         ro.r.assign("expr_file", c["bulk_expr"])
         ro.r.assign("sc_expr_file", tmp_sc_expr)
         ro.r.assign("labels_file", tmp_labels)
+        ro.r.assign("sc_meta_file", tmp_sc_meta)
         ro.r(R_READ_BULK)
 
         if method == "DWLS":
@@ -199,6 +265,16 @@ def main(job_dir):
                           step="DWLS: solving each sample with dampened WLS...")
             ro.r(R_DWLS_SOLVE)
             score_label = "DWLS proportion (dampened WLS, sum to 1)"
+        elif method == "BisqueRNA":
+            update_status(job_dir, progress_pct=20,
+                          step="BisqueRNA: running the reference-based decomposition...")
+            ro.r(R_BISQUE)
+            score_label = "BisqueRNA proportion (sum to 1)"
+        elif method == "MuSiC":
+            update_status(job_dir, progress_pct=20,
+                          step="MuSiC: running music_prop...")
+            ro.r(R_MUSIC)
+            score_label = "MuSiC weighted proportion (sum to 1)"
         else:
             _malignant = c.get("key") or ""
             ro.r.assign("bp_ncores", int(c["ncores"]))
@@ -213,6 +289,12 @@ def main(job_dir):
 
         with localconverter(ro.default_converter + pandas2ri.converter):
             res_df = ro.conversion.rpy2py(ro.r("as.data.frame(res_mat)"))
+            if method == "MuSiC":
+                res_allgene = ro.conversion.rpy2py(ro.r("as.data.frame(res_a)"))
+                r2_vec = ro.conversion.rpy2py(ro.r("as.data.frame(r2)"))
+        if method == "MuSiC":
+            res_allgene.to_csv(os.path.join(job_dir, "music_allgene.tsv"), sep="\t")
+            r2_vec.to_csv(os.path.join(job_dir, "music_r2.tsv"), sep="\t")
         res_df.index.name = "cell_type"
         result_path = os.path.join(job_dir, "result.tsv")
         res_df.to_csv(result_path, sep="\t")
