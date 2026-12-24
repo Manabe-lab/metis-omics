@@ -268,8 +268,8 @@ calc_dds_LRT <- function() {
   lrt_alpha <- if (exists("results_alpha")) results_alpha else 0.1
   res <- results(dds, alpha = lrt_alpha,
                  independentFiltering = independentFiltering)
-  cat('FDR<0.05: \n')
-  print(table(res$padj<0.05))
+  cat('FDR<', lrt_alpha, ': \n', sep='')
+  print(table(res$padj<lrt_alpha))
   cat('\nResults:')
   df <- DataFrame(res@listData, row.names = row.names(cts))
   write.table(df, paste0(res_dir, "/DESeq2_LRT_res.tsv"), quote=FALSE, row.names = TRUE, col.names = NA, sep = '\t')
@@ -312,7 +312,7 @@ colnames(coldata) <<-'condition'
 
 calc_deseq <- function() {
 try(dev.off())
-res <- results(dds, independentFiltering = independentFiltering)
+res <- results(dds, alpha = results_alpha, independentFiltering = independentFiltering)
 
 if (rld_calc){
 	rld <<- rlog(dds, blind=FALSE)
@@ -364,7 +364,7 @@ if (type == 'apeglm') {
 			cat(comp_name)
 			res <- results(dds, name=i, alpha = results_alpha,independentFiltering = independentFiltering)
 			print(summary(res))
-			resLFC <- suppressMessages(lfcShrink(dds,coef=i, type="apeglm"))
+			resLFC <- suppressMessages(lfcShrink(dds,coef=i, res=res, type="apeglm"))
 			res_table[paste(comp_name, 'log2FC',sep='.')] <<- resLFC['log2FoldChange'][[1]]
 			unshrunk_table[paste(comp_name, 'log2FC',sep='.')] <<- res['log2FoldChange'][[1]]
 			res_table[paste(comp_name, 'pvalue',sep='.')] <<- resLFC['pvalue'][[1]]
@@ -401,9 +401,9 @@ if (type == 'apeglm') {
 					}
 				cat(comp_name )
 				cat('\n')
-				res <- results(dds, contrast=c("condition", var1, var2), alpha=results_alpha)
+				res <- results(dds, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 				print(summary(res))
-				res <- results(dds, contrast=c("condition", var1, var2), independentFiltering = independentFiltering)
+				res <- results(dds, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 				# Using contrast= disables apeglm.
 				# For a workaround see http://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
 				#write.table(res,'rest.csv')
@@ -592,7 +592,7 @@ for (x in c(1:svn)) {
 				cat(comp_name)
 				res <- results(ddssva, name=i, alpha = results_alpha, independentFiltering = independentFiltering)
 				print(summary(res))
-				resLFC <- suppressMessages(lfcShrink(ddssva,coef=i, type="apeglm"))
+				resLFC <- suppressMessages(lfcShrink(ddssva,coef=i, res=res, type="apeglm"))
 				sva_res_table[paste(comp_name, 'log2FC',sep='.')] <<- resLFC['log2FoldChange'][[1]]
 				sva_unshrunk_table[paste(comp_name, 'log2FC',sep='.')] <<- res['log2FoldChange'][[1]]
 				sva_res_table[paste(comp_name, 'pvalue',sep='.')] <<- resLFC['pvalue'][[1]]
@@ -624,10 +624,10 @@ for (x in c(1:svn)) {
 				comp_name <- paste(paste0('SVA', as.character(x)), comp_name, sep = '_')
 
 				cat(comp_name)
-				res <- results(ddssva, contrast=c("condition", var1, var2), alpha=results_alpha)
+				res <- results(ddssva, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 
 				cat(summary(res))
-				res <- results(ddssva, contrast=c("condition", var1, var2), independentFiltering = independentFiltering)
+				res <- results(ddssva, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 				# write.table(res,paste0(comp_name,'.csv'))
 				# Using contrast= disables apeglm.
 				# For a workaround see http://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
@@ -794,7 +794,7 @@ calc_isvaseq <- function() {
           res <- results(ddsisva, name=i, alpha=results_alpha,
                          independentFiltering=independentFiltering)
           summary(res)
-          resLFC <- suppressMessages(lfcShrink(ddsisva, coef=i, type='apeglm'))
+          resLFC <- suppressMessages(lfcShrink(ddsisva, coef=i, res=res, type='apeglm'))
           isva_res_table[paste(comp_name, 'log2FC', sep='.')]     <<- resLFC[['log2FoldChange']]
           isva_unshrunk_table[paste(comp_name, 'log2FC', sep='.')] <<- res[['log2FoldChange']]
           isva_res_table[paste(comp_name, 'pvalue', sep='.')]      <<- resLFC[['pvalue']]
@@ -1099,7 +1099,7 @@ calc_ruvs_deseq <- function() {
       res <- results(ddsW, name=i, alpha=results_alpha,
                      independentFiltering=independentFiltering)
       print(summary(res))
-      resLFC <- suppressMessages(lfcShrink(ddsW, coef=i, type='apeglm'))
+      resLFC <- suppressMessages(lfcShrink(ddsW, coef=i, res=res, type='apeglm'))
       res_tbl[paste(comp_name, 'log2FC', sep='.')]     <- resLFC[['log2FoldChange']]
       unshrunk_tbl[paste(comp_name, 'log2FC', sep='.')] <- res[['log2FoldChange']]
       res_tbl[paste(comp_name, 'pvalue', sep='.')]      <- resLFC[['pvalue']]
@@ -1404,7 +1404,7 @@ for (x in c(1:RUV_n)) {
 				cat(comp_name)
 				res <- results(ddsruv, name=i, alpha = results_alpha,independentFiltering = independentFiltering)
 				print(summary(res))
-				resLFC <- suppressMessages(lfcShrink(ddsruv,coef=i, type="apeglm"))
+				resLFC <- suppressMessages(lfcShrink(ddsruv,coef=i, res=res, type="apeglm"))
 				res_table[paste(comp_name, 'log2FC',sep='.')] <<- resLFC['log2FoldChange'][[1]]
 				unshrunk_table[paste(comp_name, 'log2FC',sep='.')] <<- res['log2FoldChange'][[1]]
 				res_table[paste(comp_name, 'pvalue',sep='.')] <<- resLFC['pvalue'][[1]]
@@ -1437,9 +1437,9 @@ for (x in c(1:RUV_n)) {
 				comp_name <- paste(paste0('RUV', as.character(x)), comp_name, sep = '_')
 
 				cat(comp_name)
-				res <- results(ddsruv, contrast=c("condition", var1, var2), alpha=results_alpha)
+				res <- results(ddsruv, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 				print(summary(res))
-				res <- results(ddsruv, contrast=c("condition", var1, var2), independentFiltering = independentFiltering)
+				res <- results(ddsruv, contrast=c("condition", var1, var2), alpha=results_alpha, independentFiltering = independentFiltering)
 				# Using contrast= disables apeglm.
 				# For a workaround see http://bioconductor.org/packages/devel/bioc/vignettes/DESeq2/inst/doc/DESeq2.html#extended-section-on-shrinkage-estimators
 				# type=='None' skips lfcShrink (use raw MLE LFC)
@@ -1763,9 +1763,11 @@ tryCatch({
   png(paste0(res_dir,'/SVA',as.character(x), '_DispersionEstimates.png'))
   plotDispEsts(dds)
   dev.off()
-  res <- results(dds, independentFiltering = independentFiltering)
-  cat('FDR<0.05: \n')
-  print(	table(res$padj<0.05) )
+  lrt_alpha <- if (exists("results_alpha")) results_alpha else 0.1
+  res <- results(dds, alpha = lrt_alpha,
+                 independentFiltering = independentFiltering)
+  cat('FDR<', lrt_alpha, ': \n', sep='')
+  print(	table(res$padj<lrt_alpha) )
   cat('\nResults:')
   df <- DataFrame(res@listData, row.names = row.names(cts))
   write.table(df, paste0(res_dir,"/SVA", as.character(x), "_DESeq2_LRT_res.tsv"),  quote=FALSE,  row.names = TRUE, col.names = NA, sep = '\t')
@@ -1899,9 +1901,10 @@ calc_latent_LRT <- function() {
     ok <- tryCatch({
       ddsL <- DESeqDataSetFromMatrix(countData=cts_matrix, colData=lat_coldata, design=lat_full)
       ddsL <- DESeq(ddsL, test="LRT", reduced=lat_reduced)
-      res  <- results(ddsL, alpha=if (exists("results_alpha")) results_alpha else 0.1,
+      lrt_alpha <- if (exists("results_alpha")) results_alpha else 0.1
+      res  <- results(ddsL, alpha=lrt_alpha,
                       independentFiltering=independentFiltering)
-      cat('FDR<0.05: '); print(table(res$padj < 0.05))
+      cat('FDR<', lrt_alpha, ': ', sep=''); print(table(res$padj < lrt_alpha))
       dfr <- DataFrame(res@listData, row.names=row.names(cts))
       write.table(dfr, paste0(res_dir,"/",prefix, x, "_DESeq2_LRT_res.tsv"),
                   quote=FALSE, row.names=TRUE, col.names=NA, sep='\t')
@@ -2535,202 +2538,6 @@ calc_limma <- function() {
       else if (use_ruv) "RUVs" else if (use_ruvg) "RUVg"
       else if (use_ruv3) "RUV-III" else "none",
       "; loop_max =", loop_max, ")\n")
-  sink()
-}
-
-# limma eBayes with SVA
-calc_limma_sva <- function() {
-  suppressMessages(library(limma))
-  suppressMessages(library(sva))
-
-  if (limma_count) {
-    suppressMessages(library(edgeR))
-  }
-
-  sink(paste0(res_dir, "/limma_sva_output.txt"))
-  cat("Running limma eBayes analysis with SVA\n")
-  cat("Number of surrogate variables:", sva_n_sv, "\n\n")
-
-  # Prepare the data and the experimental design
-  cts_matrix <- as.matrix(cts)
-
-  # Set condition as a factor
-  coldata$condition <- factor(coldata$condition)
-  coldata$condition <- relevel(coldata$condition, ref = ref_group)
-
-  # Build the full-model and null-model design matrices
-  if (batch[1] != 'No batch') {
-    coldata$batch <- factor(coldata$batch)
-    mod <- model.matrix(~0 + condition + batch, data=coldata)
-    mod0 <- model.matrix(~0 + batch, data=coldata)
-  } else {
-    mod <- model.matrix(~0 + condition, data=coldata)
-    mod0 <- model.matrix(~1, data=coldata)
-  }
-
-  cat("Original design matrix column names:\n")
-  print(colnames(mod))
-
-  # Prepare the SVA input data appropriate to the data type
-  if (limma_count) {
-    # For RNA-seq counts, use log2CPM
-    dge <- DGEList(counts = cts_matrix)
-    dge <- calcNormFactors(dge)
-    logCPM <- cpm(dge, log=TRUE, prior.count=0.5)
-    sva_data <- logCPM
-    cat("Using log2CPM for SVA estimation\n")
-  } else if (apply_logit) {
-    # Logit-transformed data
-    eps <- 1e-6
-    cts_matrix_sva <- pmax(pmin(cts_matrix, 1-eps), eps)
-    sva_data <- log(cts_matrix_sva/(1-cts_matrix_sva))
-    cat("Using logit-transformed data for SVA estimation\n")
-  } else {
-    # Regular data
-    sva_data <- cts_matrix
-    cat("Using raw data for SVA estimation\n")
-  }
-
-  # Estimate the surrogate variables via SVA
-  cat("\n=== SVA estimation ===\n")
-
-  # Filter out low-expression genes (for RNA-seq)
-  if (limma_count) {
-    idx <- rowMeans(sva_data) > 1
-    sva_data_filtered <- sva_data[idx, ]
-    cat("Filtered", sum(!idx), "low-expression genes for SVA\n")
-  } else {
-    sva_data_filtered <- sva_data
-  }
-
-  # Run SVA
-  svobj <- tryCatch({
-    if (limma_count) {
-      svaseq(sva_data_filtered, mod, mod0, n.sv=sva_n_sv)
-    } else {
-      sva(sva_data_filtered, mod, mod0, n.sv=sva_n_sv)
-    }
-  }, error = function(e) {
-    cat("SVA estimation failed:", e$message, "\n")
-    cat("Continuing without SVA\n")
-    return(NULL)
-  })
-
-  if (!is.null(svobj)) {
-    cat("Successfully estimated", ncol(svobj$sv), "surrogate variables\n\n")
-
-    # Visualize the SVs
-    png(paste0(res_dir, "/sva_plots.png"), width=1200, height=600)
-    par(mfrow=c(1, min(ncol(svobj$sv), 3)))
-    for (i in 1:min(ncol(svobj$sv), 3)) {
-      plot(svobj$sv[,i], pch=19, col=as.numeric(coldata$condition),
-           main=paste("SV", i),
-           xlab="Sample", ylab="Surrogate Variable Value")
-      legend("topright", legend=levels(coldata$condition),
-             col=1:nlevels(coldata$condition), pch=19, cex=0.8)
-    }
-    dev.off()
-
-    # Add the SVs to the design matrix
-    design <- cbind(mod, svobj$sv)
-    sv_names <- paste0("SV", 1:ncol(svobj$sv))
-    colnames(design) <- c(colnames(mod), sv_names)
-    colnames(design) <- gsub("^condition", "", colnames(design))
-
-    cat("Design matrix with SVs column names:\n")
-    print(colnames(design))
-  } else {
-    # If SVA failed, use the original design
-    design <- mod
-    colnames(design) <- gsub("^condition", "", colnames(design))
-    cat("Using original design without SVs\n")
-  }
-
-  # Run the limma analysis (same flow as calc_limma())
-  if (limma_count) {
-    # RNA-seq counts
-    dge <- DGEList(counts = cts_matrix)
-    dge <- calcNormFactors(dge)
-
-    tryCatch({
-      png(paste0(res_dir, "/voom_plot_sva.png"))
-      v <- voom(dge, design, plot=TRUE)
-      dev.off()
-      fit <- lmFit(v, design)
-    }, error = function(e) {
-      cat("Error in voom:", e$message, "\n")
-      cat("Using log2 counts instead\n")
-      v <- log2(dge$counts + 0.5)
-      fit <- lmFit(v, design)
-    })
-  } else if (apply_logit) {
-    # Logit transform
-    eps <- 1e-6
-    cts_matrix <- pmax(pmin(cts_matrix, 1-eps), eps)
-    cts_matrix <- log(cts_matrix/(1-cts_matrix))
-    fit <- lmFit(cts_matrix, design)
-  } else {
-    # Regular data
-    fit <- lmFit(cts_matrix, design)
-  }
-
-  # Apply eBayes
-  fit <- eBayes(fit, trend=limma_trend, robust=limma_robust)
-
-  # Initialize the results table
-  all_results <- data.frame(row.names = rownames(cts))
-
-  # Build the contrast matrix and run the comparisons
-  # Create contrasts using only the group columns, excluding the SV columns
-  groups <- levels(coldata$condition)
-  cat("\nCreating contrasts for groups:", paste(groups, collapse=", "), "\n")
-
-  # Compare each non-reference group against the reference group
-  for (group in groups) {
-    if (group != ref_group) {
-      # Build the contrast
-      contrast_name <- paste0(group, "-", ref_group)
-      cat("Creating contrast:", contrast_name, "\n")
-
-      tryCatch({
-        # Build the contrast using only the group columns (no SV columns)
-        contrast.matrix <- makeContrasts(contrasts=contrast_name, levels=design)
-        cat("Contrast matrix created successfully\n")
-
-        # Apply the contrast
-        fit2 <- contrasts.fit(fit, contrast.matrix)
-        fit2 <- eBayes(fit2, trend=limma_trend, robust=limma_robust)
-
-        # Extract the results
-        top_table <- topTable(fit2, number=Inf)
-
-        # Set the comparison name format
-        if (deseq2) {
-          comp_name <- paste(group, ref_group, sep="_vs_")
-        } else {
-          comp_name <- paste(ref_group, group, sep="_vs_")
-        }
-
-        # Save the results
-        all_results[paste(comp_name, 'log2FC', sep='.')] <- top_table$logFC[match(rownames(all_results), rownames(top_table))]
-        all_results[paste(comp_name, 'pvalue', sep='.')] <- top_table$P.Value[match(rownames(all_results), rownames(top_table))]
-        all_results[paste(comp_name, 'adj.pvalue', sep='.')] <- top_table$adj.P.Val[match(rownames(all_results), rownames(top_table))]
-
-        # Create the MA-plot
-        png(paste0(res_dir, "/MA_sva_", comp_name, ".png"))
-        limma::plotMA(fit2, main=paste(comp_name, "(with SVA)"))
-        dev.off()
-
-      }, error = function(e) {
-        cat("Error processing contrast", contrast_name, ":", e$message, "\n")
-      })
-    }
-  }
-
-  # Save the results
-  write.table(all_results, paste0(res_dir, "/limma_sva_res.tsv"), sep="\t", quote=FALSE, row.names=TRUE, col.names=NA)
-
-  cat("\nlimma eBayes analysis with SVA completed\n")
   sink()
 }
 

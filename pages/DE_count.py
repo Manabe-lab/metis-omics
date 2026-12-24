@@ -17,7 +17,8 @@ from rpy2.robjects import pandas2ri
 from rpy2.robjects.vectors import StrVector
 import shutil
 from PIL import Image
-from helper_func import clear_old_directories, clear_old_files, remove_after_space, remove_sample_num
+from helper_func import clear_old_directories, clear_old_files, remove_after_space, remove_sample_num, remove_common_suffix_tokens
+from helper_func import remove_text_from_group_names, remove_saved_text_from_group_names, REMOVE_TEXT_HELP
 import time
 import sys
 from rpy2.robjects.conversion import localconverter
@@ -70,6 +71,7 @@ def remove_common_suffix(strings):
         return strings
     # Build a new list with the common suffix removed
     return [s[:-suffix_length] for s in strings]
+
 
 
 def rename_duplicates(df):
@@ -151,6 +153,83 @@ def check_excel_autoconversion(dfx):
 # PypeR was replaced by RBridge (pages/_r_bridge.py) in Phase 1/2.
 # No need to initialize pyper.R(use_pandas=True).
 f = ro.r("source('pages/deseq2_func.R')") # needs the full path
+
+# ---- Definitions for the reproducibility record (repro_log) ----
+from repro_log import ReproRecorder
+
+# Optional settings that the functions in deseq2_func.R look up with exists("...") (for those not
+# assigned in this run, the value left in R at run time is recorded) + size factor settings.
+with open('pages/deseq2_func.R', encoding='utf-8') as _f:
+    _REPRO_R_OPTIONAL = sorted(
+        (set(re.findall(r'exists\("([\w.]+)"', _f.read())) - {'coldata', 'condition', 'dat', 'mod'})
+        | {'use_custom_size_factors', 'custom_size_factors'})
+
+_REPRO_R_PACKAGES = {
+    'DESeq2': ['DESeq2', 'apeglm', 'ashr', 'sva', 'isva', 'RUVSeq', 'ruv', 'edgeR'],
+    'edgeR': ['edgeR', 'limma', 'sva', 'isva', 'RUVSeq', 'ruv'],
+    'limma eBayes': ['limma', 'edgeR', 'sva', 'isva', 'RUVSeq', 'ruv'],
+    'Beta Regression': ['betareg', 'lmtest'],
+    'Generalized Linear Model (GLM)': ['mgcv', 'betareg'],
+}
+
+_REPRO_PARAM_NAMES = {
+    'common': ['test_method', 'filter_method', 'min_threshold', 'max_threshold',
+               'rsv_count_threshold', 'rsv_smallest_grp', 'use_edgeR_filter',
+               'fbe_min_count', 'fbe_min_total_count', 'fbe_min_prop', 'fbe_large_n',
+               'sample_threshold', 'remove_zero_samples', 'deseq2_flag', 'ref_in', 'ref_group',
+               'latent_method', 'extra_cov_cols', 'extra_continuous_vars'],
+    'latent': ['sva_calc', 'n_isv_input', 'ruv_k_input', 'ruvs_scidx_mode',
+               'ruvg_ctl_source', 'ruvg_species', 'RUV_alpha'],
+    'DESeq2': ['independentFiltering', 'results_alpha', 'type', 'rld_calc', 'use_sf'],
+    'edgeR': ['edger_use_treat', 'edger_treat_lfc', 'edger_robust'],
+    'limma eBayes': ['limma_count', 'apply_logit', 'limma_trend', 'limma_robust',
+                     'limma_voom_variant', 'limma_voom_sample_weights',
+                     'limma_use_treat', 'limma_treat_lfc', 'independentFiltering'],
+    'Beta Regression': ['epsilon', 'n_cores', 'use_batch'],
+    'Generalized Linear Model (GLM)': ['dist_short', 'epsilon', 'nb_theta', 'binomial_link',
+                                       'n_cores', 'use_batch'],
+}
+_REPRO_RENAME = {'type': 'deseq2_fc_shrink', 'deseq2_flag': 'comparison_naming',
+                 'n_isv_input': 'isva_n_components', 'use_sf': 'custom_size_factors_uploaded',
+                 'use_edgeR_filter': 'filterByExpr_used'}
+
+
+def _repro_plain(v):
+    """Convert to a JSON-serializable type (numpy scalars etc.)."""
+    if isinstance(v, (bool, int, float, str)) or v is None:
+        return v
+    if isinstance(v, (np.bool_,)):
+        return bool(v)
+    if isinstance(v, np.integer):
+        return int(v)
+    if isinstance(v, np.floating):
+        return float(v)
+    if isinstance(v, (list, tuple, set)):
+        return [_repro_plain(x) for x in v]
+    return str(v)
+
+
+def _repro_params(g):
+    """Collect the UI settings at run time into a dict for the record (g = globals())."""
+    method = g.get('test_method')
+    names = list(_REPRO_PARAM_NAMES['common']) + _REPRO_PARAM_NAMES.get(method, [])
+    if str(g.get('latent_method', 'None')) != 'None' and g.get('latent_method') is not None:
+        names += _REPRO_PARAM_NAMES['latent']
+    out = {}
+    for n in names:
+        if n.startswith('fbe_') and not g.get('use_edgeR_filter'):
+            continue  # do not record the defaults when filterByExpr is not used
+        if n in g:
+            out[_REPRO_RENAME.get(n, n)] = _repro_plain(g[n])
+    df_, cond_, batch_ = g.get('df'), g.get('condition'), g.get('batch')
+    if df_ is not None and cond_ is not None:
+        out['samples'] = [str(c) for c in df_.columns]
+        out['groups'] = [str(c) for c in cond_]
+        out['genes_sent_to_R'] = int(len(df_))
+    if batch_ is not None and batch_ != ["No batch"]:
+        out['batch'] = [str(b) for b in batch_]
+    return out
+
 
 # Set graphics device to avoid X11 errors in non-interactive environments
 ro.r('options(bitmapType="cairo")')
@@ -396,6 +475,23 @@ if use_upload == 'Yes':
 if df is not None:
     st.write('Original gene number:  ' + str(len(df)))
     st.write(df.head())
+
+    # Handle leftover non-numeric annotation columns (e.g. gene_id + gene_name)
+    non_numeric_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+    if non_numeric_cols:
+        st.info("Non-numeric columns detected: " + ", ".join(map(str, non_numeric_cols)) +
+                ". Choose the column used as gene names; the other non-numeric columns are dropped.")
+        index_label = str(df.index.name) + " (current row names)"
+        gene_col_options = [index_label] + non_numeric_cols
+        symbol_like = [c for c in non_numeric_cols
+                       if str(c).lower() in ('gene_name', 'genename', 'gene_symbol', 'symbol', 'gene')]
+        gene_col = st.selectbox("Gene name column:", gene_col_options,
+                                index=gene_col_options.index(symbol_like[0]) if symbol_like else 0,
+                                key='de_count_gene_col')
+        if gene_col != index_label:
+            df = df.set_index(gene_col)
+            df.index.name = 'Gene'
+        df = df.drop(columns=[c for c in non_numeric_cols if c != gene_col])
 
     # convert to float (avoid rounding surprises)
     df = df.astype(float)
@@ -1229,18 +1325,55 @@ Equivalent to logistic regression (for binary data)
         st.caption(f"  rowSums(counts ≥ {rsv_count_threshold}) ≥ {rsv_smallest_grp}: "
                    f"{_n_pre_filter} → {len(df)}")
         _n_pre_filter = len(df)
+
+    condition = [str(i) for i in df.columns.tolist()] # avoid errors
+    group_condition = remove_common_suffix(condition) # strip the common trailing part
+#    group_condition = [remove_after_space(x) for x in condition] # strip anything after a space
+    group_condition = [remove_sample_num(x) for x in group_condition] # strip trailing digits and underscores
+    group_condition = [x.rstrip('.') for x in group_condition] # strip periods
+    group_condition = remove_common_suffix_tokens(group_condition) # strip a common token left after removing the number (e.g. Rep)
+
+
+    df_e = pd.DataFrame(remove_saved_text_from_group_names(group_condition, 'de_count_grp_remove'),
+                        index = condition, columns = ["Group"])
+    df_b = pd.DataFrame(condition, index =condition, columns = ["Batch"])
+
+    batch_in = st.checkbox('Setting batch?')
+    with st.form("input_groups and batch"):
+        st.write('Set groups:')
+    #    edited_df_e = st.experimental_data_editor(df_e)
+        edited_df_e = st.data_editor(df_e)
+        remove_text = st.text_input('Remove text from group names (comma or space separated):', key='de_count_grp_remove', help=REMOVE_TEXT_HELP)
+
+        condition = remove_text_from_group_names(edited_df_e.iloc[:,0].tolist(), remove_text)
+        
+        if batch_in:
+            st.write('Set batch:')
+    #        edited_df_b = st.experimental_data_editor(df_b)
+            edited_df_b = st.data_editor(df_b)
+
+        if batch_in:
+            batch = edited_df_b.iloc[:,0].tolist()
+            st.write('Batch: ' + '  '.join(batch))
+        else:
+            batch = ["No batch"] # when there is no batch
+
+        submitted = st.form_submit_button("Submit")
+    st.write('Group: ' + ' '.join(condition))
+
+    if (len(condition) != len(df.columns)):
+            st.write("The number of group name does not match the data.")
+
     if use_edgeR_filter:
-        # group uses `condition`; since the data_editor hasn't been filled in
-        # yet at this point, we use `group_condition` guessed from the column
-        # names instead (the detailed design gets rebuilt later anyway).
-        # Statistically, group_condition is sufficient (filterByExpr mainly
-        # uses group sizes and library size).
+        # group uses the `condition` fixed in "Set groups" below (the edited groups).
+        # It runs after the group editing so that filtering uses the same groups as the test.
         # NOTE: PypeR's `r.assign(name, list_of_str)` crashes on Python 3.11
         #   with `NameError: StringType`, so we use RBridge (rpy2 + TSV) instead.
         try:
             from pages._r_bridge import RBridge
-            _grp = remove_common_suffix(list(df.columns))
-            _grp = [remove_sample_num(x).rstrip('.') for x in _grp]
+            if len(condition) != len(df.columns):
+                raise ValueError("The number of groups does not match the number of samples")
+            _grp = [str(x) for x in condition]
             rb = RBridge(temp_dir=temp_dir)
             rb.assign_df(df, 'df_filter_in')
             rb.assign_vector(_grp, 'grp_filter_in')
@@ -1271,41 +1404,6 @@ Equivalent to logistic regression (for binary data)
             st.error(f"Error while running filterByExpr: {_e}")
 
     st.markdown(f'#### Filtered gene number: {str(len(df))}')
-
-    condition = [str(i) for i in df.columns.tolist()] # avoid errors
-    group_condition = remove_common_suffix(condition) # strip the common trailing part
-#    group_condition = [remove_after_space(x) for x in condition] # strip anything after a space
-    group_condition = [remove_sample_num(x) for x in group_condition] # strip trailing digits and underscores
-    group_condition = [x.rstrip('.') for x in group_condition] # strip periods
-
-
-    df_e = pd.DataFrame(group_condition, index = condition, columns = ["Group"])
-    df_b = pd.DataFrame(condition, index =condition, columns = ["Batch"])
-
-    batch_in = st.checkbox('Setting batch?')
-    with st.form("input_groups and batch"):
-        st.write('Set groups:')
-    #    edited_df_e = st.experimental_data_editor(df_e)
-        edited_df_e = st.data_editor(df_e)
-
-        condition = edited_df_e.iloc[:,0].tolist()
-
-        if batch_in:
-            st.write('Set batch:')
-    #        edited_df_b = st.experimental_data_editor(df_b)
-            edited_df_b = st.data_editor(df_b)
-
-        if batch_in:
-            batch = edited_df_b.iloc[:,0].tolist()
-            st.write('Batch: ' + '  '.join(batch))
-        else:
-            batch = ["No batch"] # when there is no batch
-
-        submitted = st.form_submit_button("Submit")
-    st.write('Group: ' + ' '.join(condition))
-
-    if (len(condition) != len(df.columns)):
-            st.write("The number of group name does not match the data.")
 
 #    df_condition = pd.DataFrame(condition)
 #    df_batch = pd.DataFrame(batch)
@@ -1595,7 +1693,9 @@ Equivalent to logistic regression (for binary data)
     # ref_group selectbox — forced to show if DESeq2 + apeglm is selected
     if ref_in or (type == 'apeglm'):
         st.markdown("##### Select a group used as the referece:")
-        ref_group = st.selectbox("", set(condition), label_visibility="collapsed")
+        # Deduplicate in order of appearance (with set() the order changes from run to run, making the default reference unstable).
+        # The default is the group of the first sample, the same as when no reference is given (condition[0]).
+        ref_group = st.selectbox("", list(dict.fromkeys(condition)), label_visibility="collapsed")
     else:
         ref_group = condition[0]
 
@@ -1663,27 +1763,44 @@ Equivalent to logistic regression (for binary data)
             os.makedirs(res_dir, exist_ok=True)
         except Exception:
             os.makedirs(res_dir, exist_ok=True)
+        # Reproducibility record (repro_log): records parameters, inputs and versions, plus the values passed to R
+        # and the R functions called, and bundles them in reproducibility/ inside the result zip.
+        rec = ReproRecorder("DE_count", app_file=__file__, path_roots=[temp_dir],
+                            title=f"DE_count: {test_method}")
+        rec.add_input("R functions (pages/deseq2_func.R)", "pages/deseq2_func.R", bundle=True)
+        rec.add_setup('source("deseq2_func.R")')
+        rec.add_setup('options(bitmapType="cairo")')
+        rec.add_setup('dir.create("res", showWarnings = FALSE)')
+        for _pkg in _REPRO_R_PACKAGES.get(test_method, []):
+            rec.use_r_package(_pkg)
+        rec.set_params(**_repro_params(globals()))
+        _up = globals().get('uploaded_file')
+        if _up is not None and hasattr(_up, 'getvalue'):
+            rec.add_input("uploaded count file", data=_up.getvalue(), file_name=_up.name)
+        rec.note("Gene/sample filtering, rounding and group assignment are done in Python "
+                 "before R is called; counts_filtered.tsv is the matrix that was sent to R "
+                 "and the settings are listed under Parameters.")
         # common setup
         try:
             # Pass df to R as `cts` via RBridge (rpy2 + TSV) instead of PypeR.
-            # Old: r.assign('df', df) + saveRDS + ro.r(readRDS) two-step bridge.
+            # Formerly a two-step bridge: r.assign('df', df) + saveRDS + rec.r(readRDS).
             # New: a single rb.assign_df(df, 'cts') call (more stable types/column names via TSV).
             from pages._r_bridge import RBridge
-            _rb_main = RBridge(temp_dir=temp_dir)
-            _rb_main.assign_df(df, 'cts')
+            rec.assign_df(df, 'cts', 'counts_filtered.tsv',
+                          input_name='count matrix after filtering (as sent to R)')
 
             r_condition = ro.StrVector(condition)
-            ro.r.assign('condition', r_condition)
+            rec.assign('condition', r_condition)
             r_batch = ro.StrVector(batch)
-            ro.r.assign('batch', r_batch)
-            ro.r.assign('ref_in', ref_in)
-            ro.r.assign('ref_group', ref_group)
-            ro.r.assign('independentFiltering', independentFiltering)
-            ro.r.assign('deseq2', deseq2)
-            ro.r.assign('res_dir', res_dir)
-            ro.r.assign('temp_dir', temp_dir)
+            rec.assign('batch', r_batch)
+            rec.assign('ref_in', ref_in)
+            rec.assign('ref_group', ref_group)
+            rec.assign('independentFiltering', independentFiltering)
+            rec.assign('deseq2', deseq2)
+            rec.assign('res_dir', res_dir, record_code='res_dir <- "res"')
+            rec.assign('temp_dir', temp_dir, record_code='temp_dir <- "."')
 
-            ro.r("make_coldata()")
+            rec.r("make_coldata()")
 
         except Exception as e:
             st.markdown(f"## Error: {str(e)}")
@@ -1693,26 +1810,27 @@ Equivalent to logistic regression (for binary data)
         # method-specific execution logic
         if test_method == 'DESeq2':
             # existing DESeq2 code
-            ro.r.assign('sva', sva)
-            ro.r.assign('isva', isva)
-            ro.r.assign('isva_ncomp', int(n_isv_input))
-            ro.r.assign('ruv', ruv)
-            ro.r.assign('RUV.alpha', RUV_alpha)
-            ro.r.assign('type', type)
-            ro.r.assign('sva_calc', sva_calc)
-            ro.r.assign('rld_calc', rld_calc)
-            ro.r.assign('results_alpha', results_alpha)
+            rec.assign('sva', sva)
+            rec.assign('isva', isva)
+            rec.assign('isva_ncomp', int(n_isv_input))
+            rec.assign('ruv', ruv)
+            rec.assign('RUV.alpha', RUV_alpha)
+            rec.assign('type', type)
+            rec.assign('sva_calc', sva_calc)
+            rec.assign('rld_calc', rld_calc)
+            rec.assign('results_alpha', results_alpha)
             # new RUVs/RUVg/RUV-III sub-options
-            ro.r.assign('ruvs_scidx_mode', ruvs_scidx_mode)
-            ro.r.assign('ruvg_ctl_source', ruvg_ctl_source)
-            ro.r.assign('ruvg_species', ruvg_species)
+            rec.assign('ruvs_scidx_mode', ruvs_scidx_mode)
+            rec.assign('ruvg_ctl_source', ruvg_ctl_source)
+            rec.assign('ruvg_species', ruvg_species)
             if ruvg_custom_genes:
-                ro.r.assign('ruvg_custom_genes',
+                rec.assign('ruvg_custom_genes',
                              ro.StrVector(list(ruvg_custom_genes)))
             else:
                 # explicitly assign an empty vector (avoid a stale value lingering in the R env)
-                ro.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
+                rec.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
 
+            rec.snapshot(_REPRO_R_OPTIONAL)
             with st.spinner('Calculating DESeq2...'):
                 if extra_cov_cols and extra_cov_df is not None:
                     # Build the full coldata in Python (condition + optional
@@ -1730,17 +1848,17 @@ Equivalent to logistic regression (for binary data)
                     # Old: PypeR assign + saveRDS + rpy2 readRDS (two-step bridge)
                     # New: a single rb.assign_df(coldata, 'coldata') call
                     from pages._r_bridge import RBridge
-                    _rb_cov = RBridge(temp_dir=temp_dir)
-                    _rb_cov.assign_df(_coldata_full, 'coldata')
-                    ro.r("rownames(coldata) <- colnames(cts)")
-                    ro.r.assign('continuous_vars',
+                    rec.assign_df(_coldata_full, 'coldata', 'coldata.tsv',
+                                  input_name='sample table with covariates')
+                    rec.r("rownames(coldata) <- colnames(cts)")
+                    rec.assign('continuous_vars',
                                 ro.StrVector(extra_continuous_vars))
-                    ro.r('calc_dds_covariates()')
+                    rec.r('calc_dds_covariates()')
                 elif batch == ['No batch']:
-                    ro.r('calc_dds_nobatch()')
+                    rec.r('calc_dds_nobatch()')
                 else:
-                    ro.r('calc_dds_batch()')
-                py_res = ro.r('calc_deseq()')
+                    rec.r('calc_dds_batch()')
+                py_res = rec.r('calc_deseq()')
 
             image = Image.open(res_dir + '/DispersionEstimates.png')
             st.image(image, caption='Despersion Estimates')
@@ -1759,13 +1877,13 @@ Equivalent to logistic regression (for binary data)
                 st.markdown("#### =======SVA=======")
                 try:
                     with st.spinner('Preparing SVAseq...'):
-                        sva_n = ro.r("sv_n <- calc_sva_n()")
+                        sva_n = rec.r("sv_n <- calc_sva_n()")
                     st.write("Recommended number of SVA covariates: " + str(int(sva_n[0])))
                 except:
                     pass
 
                                 # compute with both methods
-                ro.r("sv_both <- calc_sva_n_both()")
+                rec.r("sv_both <- calc_sva_n_both()")
 
                 # retrieve the results
                 sv_be = int(ro.r("svn_be")[0])
@@ -1825,7 +1943,7 @@ Equivalent to logistic regression (for binary data)
                         """)
 
                 with st.spinner('Calculating SVAseq...'):
-                    ro.r("calc_svseq()")
+                    rec.r("calc_svseq()")
 
                 with open(res_dir + '/SVA_output.txt') as f:
                     out = f.readlines()
@@ -1839,7 +1957,7 @@ Equivalent to logistic regression (for binary data)
                 # 1) RMT recommendation (parallels SVA's calc_sva_n)
                 try:
                     with st.spinner('Estimating iSVA dimension (Random Matrix Theory)...'):
-                        isva_n_rmt = ro.r("calc_isva_n()")
+                        isva_n_rmt = rec.r("calc_isva_n()")
                     rmt_val = isva_n_rmt[0]
                     # check for NA_Integer (rpy2 returns NA as <int>NA or <NA>)
                     is_na = False
@@ -1879,7 +1997,7 @@ Equivalent to logistic regression (for binary data)
                            f"(user setting); each step's contrast is output under column names ISVA{{x}}_A_vs_B")
                 with st.spinner(f'Calculating iSVA step 1..{int(n_isv_input)} '
                                 '(DoISVA per ncomp)...'):
-                    ro.r("calc_isvaseq()")
+                    rec.r("calc_isvaseq()")
 
                 # 3) Log display
                 try:
@@ -1893,7 +2011,7 @@ Equivalent to logistic regression (for binary data)
 
             if ruv:
                 st.markdown("#### =======RUVs (replicate-based)=======")
-                ro.r.assign('ruv_k_input', int(ruv_k_input))
+                rec.assign('ruv_k_input', int(ruv_k_input))
                 if ruvs_scidx_mode == "control_only":
                     st.caption(f"scIdx mode: **control_only** — "
                                f"group treated as control = **`{ref_group}`** "
@@ -1903,7 +2021,7 @@ Equivalent to logistic regression (for binary data)
                     st.caption(f"scIdx mode: **all_groups** (Risso 2014 standard), "
                                f"looping k=1..{int(ruv_k_input)}")
                 with st.spinner('Calculating RUVs (replicate-based)...'):
-                    ro.r("calc_ruvs_deseq()")
+                    rec.r("calc_ruvs_deseq()")
                 try:
                     with open(res_dir + '/RUVS_output.txt') as f:
                         out = f.readlines()
@@ -1915,11 +2033,11 @@ Equivalent to logistic regression (for binary data)
 
             if ruvg:
                 st.markdown("#### =======RUVg (control gene-based)=======")
-                ro.r.assign('ruv_k_input', int(ruv_k_input))
+                rec.assign('ruv_k_input', int(ruv_k_input))
                 st.caption(f"Control source: **{ruvg_ctl_source}** "
                            f"(species: {ruvg_species})")
                 with st.spinner('Calculating RUVg (control gene-based)...'):
-                    ro.r("calc_ruvg_deseq()")
+                    rec.r("calc_ruvg_deseq()")
                 try:
                     with open(res_dir + '/RUVG_output.txt') as f:
                         out = f.readlines()
@@ -1931,11 +2049,11 @@ Equivalent to logistic regression (for binary data)
 
             if ruv3:
                 st.markdown("#### =======RUV-III (replicate + control gene)=======")
-                ro.r.assign('ruv_k_input', int(ruv_k_input))
+                rec.assign('ruv_k_input', int(ruv_k_input))
                 st.caption(f"Control source: **{ruvg_ctl_source}** "
                            f"(species: {ruvg_species})")
                 with st.spinner('Calculating RUV-III (Molania 2019)...'):
-                    ro.r("calc_ruv3_deseq()")
+                    rec.r("calc_ruv3_deseq()")
                 try:
                     with open(res_dir + '/RUVIII_output.txt') as f:
                         out = f.readlines()
@@ -1972,45 +2090,46 @@ Equivalent to logistic regression (for binary data)
         elif test_method == 'limma eBayes':
             # execution logic for limma eBayes / TREAT (voom variant / TREAT
             # added in Phase 3b; SVA added in this session)
-            ro.r.assign('limma_count', limma_count)
-            ro.r.assign('apply_logit', apply_logit)
-            ro.r.assign('limma_trend', limma_trend)
-            ro.r.assign('limma_robust', limma_robust)
+            rec.assign('limma_count', limma_count)
+            rec.assign('apply_logit', apply_logit)
+            rec.assign('limma_trend', limma_trend)
+            rec.assign('limma_robust', limma_robust)
             # SVA / iSVA / RUV (the sidebar's latent_method radio) — inside
             # calc_limma, these call svaseq / DoISVA / RUVs and add SV/ISV/W
             # columns to the design (count path only)
-            ro.r.assign('sva', bool(sva))
-            ro.r.assign('sva_calc', bool(sva_calc))
-            ro.r.assign('isva', bool(isva))
-            ro.r.assign('isva_ncomp', int(n_isv_input))
-            ro.r.assign('ruv', bool(ruv))
-            ro.r.assign('ruvg', bool(ruvg))
-            ro.r.assign('ruv3', bool(ruv3))
-            ro.r.assign('ruv_k_input', int(ruv_k_input))
-            ro.r.assign('ruvs_scidx_mode', ruvs_scidx_mode)
-            ro.r.assign('ruvg_ctl_source', ruvg_ctl_source)
-            ro.r.assign('ruvg_species', ruvg_species)
+            rec.assign('sva', bool(sva))
+            rec.assign('sva_calc', bool(sva_calc))
+            rec.assign('isva', bool(isva))
+            rec.assign('isva_ncomp', int(n_isv_input))
+            rec.assign('ruv', bool(ruv))
+            rec.assign('ruvg', bool(ruvg))
+            rec.assign('ruv3', bool(ruv3))
+            rec.assign('ruv_k_input', int(ruv_k_input))
+            rec.assign('ruvs_scidx_mode', ruvs_scidx_mode)
+            rec.assign('ruvg_ctl_source', ruvg_ctl_source)
+            rec.assign('ruvg_species', ruvg_species)
             if ruvg_custom_genes:
-                ro.r.assign('ruvg_custom_genes',
+                rec.assign('ruvg_custom_genes',
                              ro.StrVector(list(ruvg_custom_genes)))
             else:
-                ro.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
+                rec.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
             # Phase 3b: voom variant + TREAT — assigned only on this page's
             # limma path, so calc_limma still works safely on paths where the
             # UI hasn't set these (e.g. DE_proportion). If unset, calc_limma
             # falls back to its own defaults.
             if test_method == 'limma eBayes' and 'limma_voom_variant' in dir():
-                ro.r.assign('limma_voom_variant', limma_voom_variant)
-                ro.r.assign('limma_voom_sample_weights',
+                rec.assign('limma_voom_variant', limma_voom_variant)
+                rec.assign('limma_voom_sample_weights',
                             bool(limma_voom_sample_weights))
-                ro.r.assign('limma_use_treat', bool(limma_use_treat))
-                ro.r.assign('limma_treat_lfc', float(limma_treat_lfc))
+                rec.assign('limma_use_treat', bool(limma_use_treat))
+                rec.assign('limma_treat_lfc', float(limma_treat_lfc))
 
+            rec.snapshot(_REPRO_R_OPTIONAL)
             _limma_label = (' + SVA' if sva else (' + iSVA' if isva
                             else (' + RUVs' if ruv else (' + RUVg' if ruvg
                             else (' + RUV-III' if ruv3 else '')))))
             with st.spinner('Calculating limma eBayes/TREAT' + _limma_label + '...'):
-                ro.r('calc_limma()')
+                rec.r('calc_limma()')
 
             if limma_count:
                 try:
@@ -2038,35 +2157,36 @@ Equivalent to logistic regression (for binary data)
 
         elif test_method == 'edgeR':
             # execution logic for edgeR (quasi-likelihood)
-            ro.r.assign('edger_use_treat', bool(edger_use_treat))
-            ro.r.assign('edger_treat_lfc', float(edger_treat_lfc))
-            ro.r.assign('edger_robust', bool(edger_robust))
+            rec.assign('edger_use_treat', bool(edger_use_treat))
+            rec.assign('edger_treat_lfc', float(edger_treat_lfc))
+            rec.assign('edger_robust', bool(edger_robust))
             # SVA / iSVA / RUV (the sidebar's latent_method radio) — inside
             # calc_edger, these call svaseq / DoISVA / RUVs and add SV/ISV/W
             # columns to the design.
-            ro.r.assign('sva', bool(sva))
-            ro.r.assign('sva_calc', bool(sva_calc))
-            ro.r.assign('isva', bool(isva))
-            ro.r.assign('isva_ncomp', int(n_isv_input))
-            ro.r.assign('ruv', bool(ruv))
-            ro.r.assign('ruvg', bool(ruvg))
-            ro.r.assign('ruv3', bool(ruv3))
-            ro.r.assign('ruv_k_input', int(ruv_k_input))
-            ro.r.assign('ruvs_scidx_mode', ruvs_scidx_mode)
-            ro.r.assign('ruvg_ctl_source', ruvg_ctl_source)
-            ro.r.assign('ruvg_species', ruvg_species)
+            rec.assign('sva', bool(sva))
+            rec.assign('sva_calc', bool(sva_calc))
+            rec.assign('isva', bool(isva))
+            rec.assign('isva_ncomp', int(n_isv_input))
+            rec.assign('ruv', bool(ruv))
+            rec.assign('ruvg', bool(ruvg))
+            rec.assign('ruv3', bool(ruv3))
+            rec.assign('ruv_k_input', int(ruv_k_input))
+            rec.assign('ruvs_scidx_mode', ruvs_scidx_mode)
+            rec.assign('ruvg_ctl_source', ruvg_ctl_source)
+            rec.assign('ruvg_species', ruvg_species)
             if ruvg_custom_genes:
-                ro.r.assign('ruvg_custom_genes',
+                rec.assign('ruvg_custom_genes',
                              ro.StrVector(list(ruvg_custom_genes)))
             else:
-                ro.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
+                rec.r('if (exists("ruvg_custom_genes")) rm(ruvg_custom_genes)')
+            rec.snapshot(_REPRO_R_OPTIONAL)
             _correction_label = (' + SVA' if sva else
                                  (' + iSVA' if isva else
                                   (' + RUVs' if ruv else
                                    (' + RUVg' if ruvg else
                                     (' + RUV-III' if ruv3 else '')))))
             with st.spinner('Calculating edgeR' + _correction_label + '...'):
-                ro.r('calc_edger()')
+                rec.r('calc_edger()')
             try:
                 image = Image.open(res_dir + '/edger_BCV.png')
                 st.image(image, caption='edgeR BCV (biological CV) plot')
@@ -2088,12 +2208,13 @@ Equivalent to logistic regression (for binary data)
             file_name = file_name_head + "_edgeR"
 
         elif test_method == 'Beta Regression':
-            ro.r.assign('epsilon', epsilon)
-            ro.r.assign('n_cores', n_cores)
-            ro.r.assign('use_batch', use_batch)
+            rec.assign('epsilon', epsilon)
+            rec.assign('n_cores', n_cores)
+            rec.assign('use_batch', use_batch)
 
+            rec.snapshot(_REPRO_R_OPTIONAL)
             with st.spinner('Calculating Beta Regression...'):
-                ro.r('calc_betareg()')
+                rec.r('calc_betareg()')
 
             # load and display the results
             try:
@@ -2122,19 +2243,20 @@ Equivalent to logistic regression (for binary data)
 
         elif test_method == 'Generalized Linear Model (GLM)':
             # execution logic for GLM
-            ro.r.assign('dist_short', dist_short)
-            ro.r.assign('use_batch', use_batch)
-            ro.r.assign('n_cores', n_cores)
+            rec.assign('dist_short', dist_short)
+            rec.assign('use_batch', use_batch)
+            rec.assign('n_cores', n_cores)
 
             if dist_short == "beta":
-                ro.r.assign('epsilon', epsilon)
+                rec.assign('epsilon', epsilon)
             elif dist_short == "nb":
-                ro.r.assign('nb_theta', nb_theta)
+                rec.assign('nb_theta', nb_theta)
             elif dist_short == "binomial":
-                ro.r.assign('binomial_link', binomial_link)
+                rec.assign('binomial_link', binomial_link)
 
+            rec.snapshot(_REPRO_R_OPTIONAL)
             with st.spinner('Calculating GLM...'):
-                ro.r('calc_gam()')
+                rec.r('calc_gam()')
 
             # for GAM
             res_df = pd.read_csv(res_dir + f'/glm_{dist_short}_res.tsv', sep='\t', index_col=0)
@@ -2156,6 +2278,11 @@ Equivalent to logistic regression (for binary data)
             file_name = file_name_head + "_glm"
 
         # build the results ZIP archive and the download button
+        try:
+            rec.add_outputs_in(res_dir)
+            rec.write_dir(os.path.join(res_dir, 'reproducibility'))
+        except Exception as _e:
+            st.warning(f"Reproducibility record could not be written: {_e}")
         shutil.make_archive(file_name, format='zip', root_dir=res_dir)
 
         with open(file_name + ".zip", "rb") as fp:
@@ -2163,7 +2290,8 @@ Equivalent to logistic regression (for binary data)
                 label="Download Results",
                 data=fp,
                 file_name=file_name + ".zip",
-                mime="zip"
+                mime="zip",
+                on_click="ignore"   # do not rerun on download (keep the results on screen)
             )
 
         try:
