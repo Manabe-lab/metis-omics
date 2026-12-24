@@ -233,6 +233,40 @@ def remove_sample_num(i):
         i = i.rstrip('_-')
     return i
 
+def remove_common_suffix_tokens(strings, sep='_'):
+    """Remove trailing tokens (split on _) shared by all samples (e.g. 'Rep').
+    Done per token because a per-character approach would strip 'h_Rep' from '3h_Rep' / '24h_Rep'."""
+    if not strings:
+        return strings
+    tokens = [s.split(sep) for s in strings]
+    n = 0
+    while all(len(t) > n + 1 for t in tokens) and len({t[-(n + 1)] for t in tokens}) == 1:
+        n += 1
+    if n == 0:
+        return strings
+    return [sep.join(t[:-n]) for t in tokens]
+
+
+def remove_text_from_group_names(names, text):
+    """Remove text (several allowed, separated by commas or spaces) from group names. Used with a text_input inside a form.
+    e.g. 'EC.US.5351_' turns 'EC.US.5351_Male_CTRL_24h' into 'Male_CTRL_24h'"""
+    for t in re.split(r'[,\s]+', (text or '').strip()):
+        if not t:
+            continue
+        names = [str(n).replace(t, '').strip('_.- ') or str(n) for n in names]
+    # Leave no spaces in group names (for contrast/makeContrasts on the R side). Deleting them could merge distinct names, so replace with _
+    return [re.sub(r'\s+', '_', str(n).strip()) for n in names]
+
+def remove_saved_text_from_group_names(names, key):
+    """Apply the submitted value of an in-form text_input (key) to the initial group names before they go to the data_editor.
+    On the rerun right after Submit, the table itself then shows the result of the removal."""
+    return remove_text_from_group_names(names, st.session_state.get(key, ''))
+
+REMOVE_TEXT_HELP = ('Removes the entered text from all group names (several allowed, separated by commas or spaces, e.g. EC.US.5351_ EC.US.5803_). '
+                    'Applied to the table on Submit (a Submit with changed text resets manual edits in the table, so remove text first and edit by hand afterwards). '
+                    'Any _ . - left at the start or end is also removed. Spaces in group names are replaced with _.')
+
+
 def remove_underscore(i):
     i = re.sub('[_-][^-_]*.+$', '', i)
     return i

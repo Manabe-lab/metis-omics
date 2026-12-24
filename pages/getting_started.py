@@ -211,6 +211,19 @@ with tab_save:
 - Moving to another app from the sidebar in the same tab can carry the last result over in some apps (Volcano plot in step 2 is an example).
 - Long analyses (FASTQ processing, peak calling, some scRNA-seq analyses) run as background jobs and continue after the browser is closed.
   Those apps show a job list.
+
+#### Reproducibility record
+
+The zip from DESeq2 etc contains a folder `reproducibility/`.
+
+| File | Content |
+|---|---|
+| `run_record.json` | All settings, group assignment, hashes of input and output files, versions of R and packages |
+| `sessionInfo.txt` | R sessionInfo |
+| `DE_count_analysis.ipynb` / `.R` | The values passed to R and the functions called. The result can be recomputed without metis |
+| `counts_filtered.tsv` | The filtered counts sent to R |
+
+We recommend **keeping the whole zip together with the extracted results**, for writing Methods and for repeating the analysis later.
 """)
 
 # ============================================================
