@@ -48,6 +48,7 @@ logger.disabled = True
 
 import json
 import subprocess
+from metis_detach import detached_prefix
 from pathlib import Path
 from datetime import datetime
 from helper_func import clear_old_directories, server_file_tree_browser, ServerUploadedFile, SCALA_PF_ROOT
@@ -143,7 +144,7 @@ def submit_perm_job(config, adata):
     ]
     env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("cellchat-permutation") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

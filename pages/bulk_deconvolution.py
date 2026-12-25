@@ -28,6 +28,7 @@ import re
 import shutil
 import signal
 import subprocess
+from metis_detach import detached_prefix
 import sys
 import time
 import uuid
@@ -247,28 +248,6 @@ def _bdc_worker_runtime(r_pkg):
         _env["PATH"] = os.path.join(_envdir, "bin") + os.pathsep + _env.get("PATH", "")
         return _py, _env
     return None, None
-
-
-def _bdc_detach_prefix(job_id, env):
-    """Command prefix that starts the worker in its own systemd scope.
-    When the app runs as a systemd service, restarting the service
-    (KillMode=control-group) also kills the workers under it. Started through
-    `systemd-run --user --scope`, a worker sits in a separate cgroup and keeps
-    running across the restart.
-    Returns [] (plain direct launch) where systemd-run cannot be used."""
-    _sdrun = shutil.which("systemd-run")
-    if not _sdrun:
-        return []
-    _base = [_sdrun, "--user", "--scope", "--quiet", "--collect"]
-    try:
-        _ok = subprocess.run(_base + ["true"], env=env, timeout=10,
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL).returncode == 0
-    except Exception:
-        _ok = False
-    if not _ok:
-        return []
-    return _base + [f"--unit=metis-bulk-deconv-{job_id}"]
 
 
 def _deconv_job_monitor():
@@ -1308,7 +1287,7 @@ if run_clicked and _method_short in _WORKER_METHODS:
             _job_log = open(os.path.join(_job_dir, "nohup.out"), "w")
             # systemd-run --scope creates the scope and then execs the worker, so the
             # PID and process group (used for cancel) are the same as a direct launch
-            subprocess.Popen(_bdc_detach_prefix(_job_id, _worker_env)
+            subprocess.Popen(detached_prefix(f"bulk-deconv-{_job_id}")
                              + [_worker_py, BDC_WORKER, _job_dir],
                              stdout=_job_log, stderr=subprocess.STDOUT,
                              start_new_session=True, env=_worker_env,

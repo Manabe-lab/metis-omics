@@ -12,6 +12,7 @@ import os
 import tempfile
 import time
 import subprocess
+from metis_detach import detached_prefix
 import shutil
 import zipfile
 from io import BytesIO
@@ -588,7 +589,7 @@ if uploaded_h5ad is not None:
                             "finished_at": None, "error": None}, f, indent=2)
             log_file = open(os.path.join(job_dir, "nohup.out"), "w")
             subprocess.Popen(
-                [COMPASS_PYTHON, COMPASS_WORKER, job_dir],
+                detached_prefix("compass-analysis") + [COMPASS_PYTHON, COMPASS_WORKER, job_dir],
                 stdout=log_file, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )

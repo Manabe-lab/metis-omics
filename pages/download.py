@@ -12,6 +12,7 @@ import re
 import json
 import time
 import subprocess
+from metis_detach import detached_prefix
 from pathlib import Path
 from ftplib import FTP
 
@@ -266,7 +267,7 @@ def submit_job(config):
                    "finished_at": None, "error": None}, f, indent=2)
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     proc = subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("download") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
     )
     config["pid"] = proc.pid

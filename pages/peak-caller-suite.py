@@ -7,6 +7,7 @@ Omnipeak from a checklist and run them together.
 
 import streamlit as st
 import subprocess
+from metis_detach import detached_prefix
 import os
 import json
 import time
@@ -191,7 +192,7 @@ def submit_job(config):
     env["PATH"] = (os.pathsep.join(extra_paths) + os.pathsep
                    + env.get("PATH", ""))
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("peak-caller-suite") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

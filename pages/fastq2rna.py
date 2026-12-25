@@ -14,6 +14,7 @@ import os
 import json
 import time
 import subprocess
+from metis_detach import detached_prefix
 import stat as stat_module
 import re
 from pathlib import Path
@@ -619,7 +620,7 @@ def submit_job(config, force=False):
     ]
     env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     proc = subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("fastq2rna") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

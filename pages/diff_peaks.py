@@ -9,6 +9,7 @@ import json
 import time
 import shutil
 import subprocess
+from metis_detach import detached_prefix
 from pathlib import Path
 from datetime import datetime
 from helper_func import server_file_browser
@@ -220,7 +221,7 @@ def submit_job(config):
         "PATH", ""
     )
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("diff-peaks") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file,
         stderr=subprocess.STDOUT,
         start_new_session=True,

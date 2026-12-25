@@ -12,6 +12,7 @@ import json
 import time
 import shutil
 import subprocess
+from metis_detach import detached_prefix
 from pathlib import Path
 from datetime import datetime
 
@@ -85,7 +86,7 @@ def submit_job(config):
         os.path.join(_HOME, "Programs", "homer", "bin"),
         os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin"),
     ]) + os.pathsep + env.get("PATH", "")
-    subprocess.Popen([PYTHON_PATH, WORKER_SCRIPT, job_dir],
+    subprocess.Popen(detached_prefix("motif-tf-pipeline") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
                      stdout=log_file, stderr=subprocess.STDOUT,
                      start_new_session=True, env=env)
     return job_id

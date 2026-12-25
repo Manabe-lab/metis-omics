@@ -13,6 +13,7 @@ import json
 import time
 import shutil
 import subprocess
+from metis_detach import detached_prefix
 from pathlib import Path
 from datetime import datetime
 from helper_func import server_file_tree_browser
@@ -101,7 +102,7 @@ def submit_job(config):
     ]
     env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("bam2bedgraph") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )
