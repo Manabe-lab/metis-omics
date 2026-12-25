@@ -20,6 +20,7 @@ import scanpy as sc
 import os
 import json
 import subprocess
+from metis_detach import detached_prefix
 import tempfile
 import time
 import shutil
@@ -411,7 +412,7 @@ if st.button("🧬 Build GRN (background job)", type="primary"):
                    "progress_pct": 0, "started_at": None,
                    "finished_at": None, "error": None}, f, indent=2)
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
-    subprocess.Popen([CO_WORKER_PYTHON, CO_WORKER, job_dir],
+    subprocess.Popen(detached_prefix("celloracle-perturbation") + [CO_WORKER_PYTHON, CO_WORKER, job_dir],
                      stdout=log_file, stderr=subprocess.STDOUT,
                      start_new_session=True)
     st.success(f"✅ GRN build job submitted (ID: {job_id}). "

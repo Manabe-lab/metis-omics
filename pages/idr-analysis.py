@@ -4,6 +4,7 @@ IDR Analysis -- Irreproducible Discovery Rate for evaluating peak reproducibilit
 
 import streamlit as st
 import subprocess
+from metis_detach import detached_prefix
 import os
 import json
 import time
@@ -93,7 +94,7 @@ def submit_job(config):
                    os.path.join(_HOME, "anaconda3", "envs", "shiny", "bin")]
     env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("idr-analysis") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

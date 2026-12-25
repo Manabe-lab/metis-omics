@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+from metis_detach import detached_prefix
 import sys
 import time
 from datetime import datetime
@@ -241,7 +242,7 @@ def submit_job(config):
                    "started_at": None, "finished_at": None, "error": None}, f, indent=2)
 
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
-    proc = subprocess.Popen([PYTHON_PATH, WORKER_SCRIPT, job_dir],
+    proc = subprocess.Popen(detached_prefix("rhapsody2scrna") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
                             stdout=log_file, stderr=subprocess.STDOUT,
                             start_new_session=True)
     config["pid"] = proc.pid

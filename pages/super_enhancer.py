@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+from metis_detach import detached_prefix
 import sys
 import time
 from datetime import datetime
@@ -84,7 +85,7 @@ def submit_job(config):
                    "finished_at": None, "error": None}, f, indent=2)
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("super-enhancer") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
     )
     return job_id, job_dir
@@ -201,7 +202,7 @@ with tab_run:
                        "finished_at": None, "error": None}, f, indent=2)
         log_file = open(os.path.join(job_dir, "nohup.out"), "w")
         subprocess.Popen(
-            [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+            detached_prefix("super-enhancer") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
             stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         )
         st.success(f"Job submitted (ID: {job_id}). "

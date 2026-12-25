@@ -8,6 +8,7 @@ Tab 3: Filtering (blacklist + annotation-based)
 import streamlit as st
 import pandas as pd
 import subprocess
+from metis_detach import detached_prefix
 import os
 import zipfile
 import io
@@ -146,7 +147,7 @@ def submit_annotation_job(config):
     env["PATH"] = (os.pathsep.join(_EXTRA_PATHS) + os.pathsep
                    + env.get("PATH", ""))
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("bed-peak-filter") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

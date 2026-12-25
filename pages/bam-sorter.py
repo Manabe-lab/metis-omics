@@ -12,6 +12,7 @@ import json
 import time
 import shutil
 import subprocess
+from metis_detach import detached_prefix
 import multiprocessing
 import zipfile
 import tempfile
@@ -100,7 +101,7 @@ def submit_job(config):
     ]
     env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("bam-sorter") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
         env=env,
     )

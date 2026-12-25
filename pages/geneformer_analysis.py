@@ -788,6 +788,7 @@ if "geneformer_data_prepared" not in st.session_state:
 # ========================================
 import json
 import subprocess
+from metis_detach import detached_prefix
 from datetime import datetime
 
 _STREAMLIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -823,7 +824,7 @@ def submit_geneformer_job(task, config):
                   f, indent=2, ensure_ascii=False)
     log_file = open(os.path.join(job_dir, "nohup.out"), "w")
     subprocess.Popen(
-        [PYTHON_PATH, WORKER_SCRIPT, job_dir],
+        detached_prefix("geneformer-analysis") + [PYTHON_PATH, WORKER_SCRIPT, job_dir],
         stdout=log_file, stderr=subprocess.STDOUT,
         start_new_session=True,
         env=dict(os.environ),
