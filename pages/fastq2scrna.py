@@ -1549,7 +1549,15 @@ def common_cellranger_settings(key_prefix):
                  "Requires a 10x Genomics Cloud Access Token.",
         )
 
-    reference = REFERENCES[reference_name]
+    # None when no reference is installed (submission is blocked further down)
+    reference = REFERENCES.get(reference_name)
+    if reference is None:
+        st.error(
+            "No Cell Ranger reference was found."
+            f" Put a reference folder (e.g. `refdata-gex-GRCm39-2024-A`) in `{_CELLRANGER_REF_DIR}`,"
+            " or point the `CELLRANGER_REF_DIR` environment variable to the folder that holds them."
+            " count / multi jobs cannot be submitted until a reference is available."
+        )
 
     if also_run_count:
         st.info(
@@ -2632,6 +2640,8 @@ with tab_local:
         st.warning("First select a run directory.")
     elif not gex_sample_sheet.strip():
         st.warning("Please enter the GEX Sample Sheet.")
+    elif local_mode != "mkfastq only" and local_ref is None:
+        st.error("No Cell Ranger reference is available, so the job cannot be submitted (see Cell Ranger Settings above).")
     elif st.button("Submit Job", type="primary", key="local_submit"):
         config = {
             "data_source": "local_bcl" if local_input_source == "Local BCL run" else "sftp",
@@ -3812,6 +3822,8 @@ with tab_azenta:
             st.warning("First download from Google Drive.")
         else:
             st.warning("First acquire FASTQ files.")
+    elif az_ref is None:
+        st.error("No Cell Ranger reference is available, so the job cannot be submitted (see Cell Ranger Settings above).")
     elif st.button("Submit Job", type="primary", key="azenta_submit"):
         config = {
             **azenta_data_config,
