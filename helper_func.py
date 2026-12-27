@@ -1587,3 +1587,26 @@ def list_gene_set_files(dir_path):
                    "Download them on the **Gene set DB Manager** page, or use 'Your own GMT file'.")
         st.stop()
     return files
+
+
+def categorical_cmap_colors(cmap_name, n):
+    """Return n colors (RGBA tuples) of a matplotlib colormap for coloring categories.
+
+    Qualitative palettes (Set2, Set3, tab10, ...) are used **in order from the first color**,
+    cycling when there are more categories than colors, as ggplot2 / RColorBrewer / seaborn do.
+    Do not resample them with `plt.get_cmap(name, n)` or `cmap(np.linspace(0, 1, n))`: that
+    skips colors and breaks the design of the palette. Only continuous palettes (viridis, ...)
+    are sampled at equal intervals.
+    """
+    import numpy as np
+    import matplotlib.pyplot as plt
+    base = plt.get_cmap(cmap_name)
+    # Continuous palettes such as viridis are also ListedColormaps (256 colors), so having
+    # `colors` is not enough; qualitative palettes have at most 20 colors.
+    if hasattr(base, "colors") and base.N <= 24:
+        import matplotlib.colors as mcolors
+        cols = [mcolors.to_rgba(c) for c in base.colors]
+        return [cols[i % len(cols)] for i in range(max(n, 1))]
+    if n <= 1:
+        return [base(0.5)]
+    return [base(x) for x in np.linspace(0, 1, n)]

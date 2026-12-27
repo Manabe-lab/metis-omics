@@ -68,6 +68,8 @@ pyscenic>=0.12.0
 
 # Cell communication
 # cellchat  # Install from GitHub
+# cellchat_rs  # Build from rust/cellchat_rs with maturin (CellChat spatial and COMMOT pages)
+# commot       # Runs in its own conda env, commot_env (see the README)
 liana>=1.0.0
 SEACells>=0.3.0
 

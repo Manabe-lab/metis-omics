@@ -1,0 +1,22 @@
+[package]
+name = "cellchat_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust-native kernels for the metis CellChat page (permutation test, presto-compatible Wilcoxon, R-compatible sample.int)"
+
+[lib]
+name = "cellchat_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module", "abi3-py39"] }
+numpy = "0.22"
+ndarray = { version = "0.16", features = ["rayon"] }
+rayon = "1.10"
+libm = "0.2"
+nalgebra = "0.33"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

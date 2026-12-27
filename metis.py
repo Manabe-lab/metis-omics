@@ -873,6 +873,10 @@ _HOME_MD = """
     Between-condition comparison with LIANA
     - __CellChat:__
     CellChat analysis. Faithful Python implementation of the R version, from h5ad files
+    - __CellChat spatial (Visium HD):__
+    Spatial CellChat for Visium HD (port of the R CellChat 2.2.0 spatial analysis; distance-weighted, exact nearest neighbours)
+    - __COMMOT (spatial signaling direction):__
+    Location and direction of signaling in spatial data (Visium HD), inferred with COMMOT (optimal transport) for a selected region and LR pairs
     - __CellChat comparison:__
     Two-condition comparison, from an h5ad file containing both conditions
     - __CellChat permutation test:__
@@ -1222,6 +1226,8 @@ _ALL_PAGES = {
         st.Page("pages/liana_steady.py", title="LIANA LR analysis"),
         st.Page("pages/liana_comparison.py", title="LIANA comparison"),
         st.Page("pages/cellchat.py", title="CellChat"),
+        st.Page("pages/cellchat_spatial_rust.py", title="CellChat spatial (Visium HD)"),
+        st.Page("pages/commot_spatial_page.py", title="COMMOT (spatial signaling direction)"),
         st.Page("pages/cellchat_comparison.py", title="CellChat comparison"),
         st.Page("pages/cellchat_permutation.py", title="CellChat permutation test"),
         st.Page("pages/cellchatR2py.py", title="CellChat R qs to python"),

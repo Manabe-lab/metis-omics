@@ -1492,6 +1492,32 @@ apps:
   outputs: ''
   limitations: []
   related: []
+- name: CellChat spatial (Visium HD)
+  path: pages/cellchat_spatial_rust.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  - spatial
+  purpose: 'Spatial CellChat for Visium HD (port of the R CellChat 2.2.0 spatial analysis; distance-weighted, exact nearest neighbours)'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
+- name: COMMOT (spatial signaling direction)
+  path: pages/commot_spatial_page.py
+  category: Cell communication
+  tags:
+  - Cell communication
+  - spatial
+  purpose: 'Location and direction of signaling in spatial data (Visium HD), inferred with COMMOT (optimal transport) for a selected region and LR pairs'
+  use_cases: []
+  methods: []
+  inputs: ''
+  outputs: ''
+  limitations: []
+  related: []
 - name: CellChat comparison
   path: pages/cellchat_comparison.py
   category: Cell communication

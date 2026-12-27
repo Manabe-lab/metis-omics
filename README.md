@@ -70,6 +70,7 @@ Data locations are configurable via environment variables (each falls back to a 
 |----------|---------|
 | `ANTHROPIC_API_KEY` | Enables the home-page app assistant and LLM-assisted cluster naming |
 | `CELLORACLE_PYTHON` | Python interpreter of the CellOracle environment |
+| `COMMOT_PYTHON` | Python interpreter of the COMMOT environment (default `~/anaconda3/envs/commot_env/bin/python`) |
 | `METIS_VELOCYTO_BIN` | Path to the `velocyto` executable |
 
 Pages that shell out to a tool in a separate conda environment (pyVIA, UniTVelo,
@@ -92,7 +93,7 @@ are a good starting point if you are not sure which tool you need.
 | scRNA-seq Workflow Guide | Loading → QC → clustering → annotation → trajectory, velocity and cell communication |
 | ChIP/CUT&RUN/ATAC Workflow Guide | FASTQ → alignment → peak calling → QC → motif and downstream analysis |
 
-## Available Applications (150 tools in 20 categories)
+## Available Applications (152 tools in 20 categories)
 
 ### NGS Pipeline (5 apps)
 | Tool | Description |
@@ -260,12 +261,14 @@ are a good starting point if you are not sure which tool you need.
 | TFvelo to Dynamo | Convert TFvelo results to Dynamo format |
 | VeloViz | Velocity-informed 2D embedding |
 
-### Cell communication (6 apps)
+### Cell communication (8 apps)
 | Tool | Description |
 |------|-------------|
 | LIANA LR analysis | LIANA+ ligand-receptor interaction analysis |
 | LIANA comparison | Compare LIANA results between conditions |
 | CellChat | Python CellChat cell-cell communication analysis |
+| CellChat spatial (Visium HD) | Spatial CellChat for Visium HD (port of the R CellChat 2.2.0 spatial analysis; distance-weighted, exact nearest neighbours) |
+| COMMOT (spatial signaling direction) | Location and direction of signaling in spatial data (Visium HD), inferred with COMMOT (optimal transport) for a selected region and LR pairs |
 | CellChat comparison | Compare CellChat results between conditions |
 | CellChat permutation test | Statistical testing of CellChat comparisons |
 | CellChat R qs to python | Convert R CellChat results to Python format |
@@ -381,6 +384,27 @@ Several pages run a tool in its **own conda environment** rather than the main a
 environment, because of dependency conflicts: pyVIA, UniTVelo, noSpliceVelo, RegVelo,
 CellOracle, TFvelo and scFEA. Each page shows the interpreter path it will use and lets
 you change it; the defaults follow `~/anaconda3/envs/<name>_env/bin/python`.
+
+### Setup for the spatial cell communication pages
+
+**CellChat spatial** and **COMMOT** both need the Rust module `cellchat_rs`. Build it in the
+Python environment that runs metis (a [Rust toolchain](https://rustup.rs) is required):
+
+```bash
+pip install maturin
+cd rust/cellchat_rs && maturin develop --release
+```
+
+Both pages also read CellChatDB from the R package CellChat. **COMMOT** additionally runs in its
+own environment, `commot_env`. The GitHub version is required because the release on PyPI (0.0.3)
+does not support sparse distance matrices:
+
+```bash
+conda create -n commot_env -c conda-forge python=3.10 pip
+~/anaconda3/envs/commot_env/bin/python -m pip install "commot @ git+https://github.com/zcang/COMMOT.git@d117445bc07eaa19109c7609e97d9e35b26e99ca"
+```
+
+If the environment is elsewhere, set `COMMOT_PYTHON` to its interpreter.
 
 ## About the name and logo
 
