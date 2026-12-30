@@ -21,3 +21,6 @@ db/OmniPath_cache/
 
 # Working files written by the apps at run time
 temp/
+
+# API keys
+.env
